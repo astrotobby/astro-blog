@@ -21,7 +21,7 @@ import urllib.request
 from urllib.error import HTTPError, URLError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 CLOUDFLARED_VERSION = "2026.11.2"
 CLOUDFLARED_URL = (
