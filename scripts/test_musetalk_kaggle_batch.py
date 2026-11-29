@@ -76,6 +76,15 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             batch._push_kernel(Path("/tmp/kernel"), "astrotobby/musetalk-batch-abc123")
         command.assert_called_once()
 
+    def test_preview_workflow_uses_push_guard_and_omits_unsupported_bbox_control(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "musetalk-kaggle-preview.yml"
+        )
+        source = workflow.read_text(encoding="utf-8")
+        self.assertIn("batch._push_kernel", source)
+        self.assertNotIn("bbox_shift", source)
+
     def test_explicit_username_avoids_kaggle_config_lookup(self):
         with patch.dict(os.environ, {"KAGGLE_USERNAME": "AstroTobby"}, clear=True):
             with patch.object(batch.subprocess, "run") as command:
