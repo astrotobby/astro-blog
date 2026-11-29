@@ -716,30 +716,40 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         log(f"Trimmed initial narration to the 2,500-word ceiling: {words} words")
     log(f"Initial generated narration length: {words} words")
     if words<1850:
-        minimum_additions=1850-words
-        target_additions=min(1200,max(500,minimum_additions+200))
         source_context="\n\n".join(evidence)[:18000]
-        expansion_prompt=(
-            f"Write only {target_additions} additional spoken words to append to the existing narration. "
-            f"The current narration has {words} words; the final script must contain at least 1,850 words. "
-            "Continue naturally from its final sentence. Do not repeat its hook, timeline or any paragraph. "
-            "Add concrete, specific details supported by the source bundle below; do not invent dates, quotes, numbers, motives or events. "
-            "Return only the additional narration, with no headings, bullets, labels or preamble.\n\n"
-            f"EXISTING NARRATION:\n{narration}\n\nSOURCE BUNDLE:\n{source_context}"
-        )
-        expanded=_generate_text(expansion_prompt,system,model)
-        expanded=re.sub(r"\s+"," ",expanded).strip()
-        available_words=max(0,2500-words)
-        expanded_words=narration_word_count(expanded)
-        if expanded_words>available_words:
-            expanded=trim_narration_to_word_limit(expanded,available_words)
-            log(
-                f"Continuation overshot the {available_words}-word allowance; "
-                f"trimmed it to {narration_word_count(expanded)} words at a sentence boundary"
+        # Some fallback models return a materially shorter continuation than requested.
+        # Make one bounded follow-up request rather than failing an otherwise usable draft.
+        for attempt in range(2):
+            minimum_additions=1850-words
+            target_additions=(
+                min(1200,max(500,minimum_additions+200)) if attempt==0
+                else min(1200,max(350,minimum_additions+250))
             )
-        narration=f"{narration} {expanded}".strip()
-        words=narration_word_count(narration)
-        log(f"Appended sourced narration; final length: {words} words")
+            expansion_prompt=(
+                f"Write at least {target_additions} additional spoken words to append to the existing narration. "
+                f"The current narration has {words} words; the final script must contain at least 1,850 words. "
+                "Continue naturally from its final sentence. Do not repeat its hook, timeline or any paragraph. "
+                "Add concrete, specific details supported by the source bundle below; do not invent dates, quotes, numbers, motives or events. "
+                "Do not stop early: provide at least the requested number of words unless the source bundle cannot support that much detail. "
+                "Return only the additional narration, with no headings, bullets, labels or preamble.\n\n"
+                f"EXISTING NARRATION:\n{narration}\n\nSOURCE BUNDLE:\n{source_context}"
+            )
+            expanded=_generate_text(expansion_prompt,system,model)
+            expanded=re.sub(r"\s+"," ",expanded).strip()
+            available_words=max(0,2500-words)
+            expanded_words=narration_word_count(expanded)
+            if expanded_words>available_words:
+                expanded=trim_narration_to_word_limit(expanded,available_words)
+                log(
+                    f"Continuation overshot the {available_words}-word allowance; "
+                    f"trimmed it to {narration_word_count(expanded)} words at a sentence boundary"
+                )
+            narration=f"{narration} {expanded}".strip()
+            words=narration_word_count(narration)
+            log(f"Appended sourced narration; continuation attempt {attempt+1}/2; final length: {words} words")
+            if words>=1850:
+                break
+            log(f"Continuation attempt {attempt+1} remained below the 1,850-word minimum; requesting one bounded top-up")
     if not 1850<=words<=2500: raise RuntimeError(f"Script word count outside bounds: {words} (minimum 1,850)")
     title=re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip()[:95]
     desc=str(data.get("description") or "").strip()
