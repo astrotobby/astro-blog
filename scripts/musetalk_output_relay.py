@@ -29,6 +29,8 @@ CLOUDFLARED_URL = (
     f"{CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
 )
 MAX_UPLOAD_BYTES = 95 * 1024 * 1024
+RELAY_CHUNK_SIZE = 20 * 1024 * 1024
+MAX_RELAY_FILE_BYTES = 1024 * 1024 * 1024
 HEALTH_CHECK_TIMEOUT = 120
 HEALTH_CHECK_INTERVAL = 2
 HEALTH_REQUEST_TIMEOUT = 5
@@ -47,6 +49,7 @@ class OutputRelay:
         output_dir: Path,
         *,
         max_upload_bytes: int = MAX_UPLOAD_BYTES,
+        max_file_bytes: int = MAX_RELAY_FILE_BYTES,
     ) -> None:
         self.expected = set(expected_filenames)
         if not self.expected or any(not _safe_filename(name) for name in self.expected):
@@ -54,6 +57,9 @@ class OutputRelay:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.max_upload_bytes = int(max_upload_bytes)
+        self.max_file_bytes = int(max_file_bytes)
+        if self.max_upload_bytes < 1 or self.max_file_bytes < 1:
+            raise ValueError("Relay size limits must be positive.")
         self.route = os.urandom(24).hex()
         self.token = os.urandom(32).hex()
         self.base_url: str | None = None
@@ -64,6 +70,167 @@ class OutputRelay:
         self._tunnel_lines: queue.Queue[str] = queue.Queue()
         self._closed = False
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with Path(path).open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    def _store_chunk(
+        self,
+        filename: str,
+        chunk_index: int,
+        headers: Any,
+        body_stream: Any,
+        content_length: int,
+    ) -> tuple[int, dict]:
+        """Receive one bounded chunk and atomically assemble the verified MP4."""
+        try:
+            file_size = int(headers.get("X-File-Size", ""))
+            chunk_count = int(headers.get("X-Chunk-Count", ""))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("file size and chunk count are required") from exc
+
+        file_digest = str(headers.get("X-File-SHA256", "")).strip().lower()
+        chunk_digest = str(headers.get("X-Chunk-SHA256", "")).strip().lower()
+        if file_size < 1 or file_size > self.max_file_bytes:
+            raise ValueError("complete file size is outside the relay limit")
+        if not re.fullmatch(r"[0-9a-f]{64}", file_digest):
+            raise ValueError("valid X-File-SHA256 is required")
+        if not re.fullmatch(r"[0-9a-f]{64}", chunk_digest):
+            raise ValueError("valid X-Chunk-SHA256 is required")
+        expected_count = (file_size + RELAY_CHUNK_SIZE - 1) // RELAY_CHUNK_SIZE
+        if chunk_count != expected_count or not 0 <= chunk_index < chunk_count:
+            raise ValueError("chunk index/count does not match the declared file size")
+        expected_chunk_size = min(
+            RELAY_CHUNK_SIZE,
+            file_size - chunk_index * RELAY_CHUNK_SIZE,
+        )
+        if content_length != expected_chunk_size or content_length > self.max_upload_bytes:
+            raise ValueError("chunk size does not match the expected bounded chunk")
+
+        final_path = self.output_dir / filename
+        if final_path.is_file():
+            if final_path.stat().st_size == file_size and self._sha256_file(final_path) == file_digest:
+                return 201, {
+                    "ok": True,
+                    "file": filename,
+                    "bytes": file_size,
+                    "sha256": file_digest,
+                    "chunk_index": chunk_index,
+                    "complete": True,
+                    "already_received": True,
+                }
+            raise ValueError("a different completed output already exists for this filename")
+
+        chunks_dir = self.output_dir / f".{filename}.chunks"
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        metadata_path = chunks_dir / "manifest.json"
+        metadata = {
+            "file_size": file_size,
+            "file_sha256": file_digest,
+            "chunk_count": chunk_count,
+        }
+        with self._lock:
+            if metadata_path.exists():
+                try:
+                    existing_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError("stored chunk manifest is unreadable") from exc
+                if existing_metadata != metadata:
+                    raise ValueError("chunk metadata does not match the active upload")
+            else:
+                metadata_temp = chunks_dir / f".manifest.{os.urandom(8).hex()}.tmp"
+                metadata_temp.write_text(json.dumps(metadata), encoding="utf-8")
+                os.replace(metadata_temp, metadata_path)
+
+        chunk_path = chunks_dir / f"{chunk_index:05d}.part"
+        partial_path = chunks_dir / f".{chunk_index:05d}.{os.urandom(8).hex()}.tmp"
+        chunk_hash = hashlib.sha256()
+        remaining = content_length
+        try:
+            with partial_path.open("xb") as handle:
+                while remaining:
+                    block = body_stream.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise ConnectionError("chunk ended before Content-Length bytes arrived")
+                    handle.write(block)
+                    chunk_hash.update(block)
+                    remaining -= len(block)
+            if not hmac.compare_digest(chunk_hash.hexdigest(), chunk_digest):
+                raise ValueError("chunk SHA-256 does not match its contents")
+
+            with self._lock:
+                if final_path.is_file():
+                    partial_path.unlink(missing_ok=True)
+                    if final_path.stat().st_size == file_size and self._sha256_file(final_path) == file_digest:
+                        return 201, {
+                            "ok": True,
+                            "file": filename,
+                            "bytes": file_size,
+                            "sha256": file_digest,
+                            "chunk_index": chunk_index,
+                            "complete": True,
+                            "already_received": True,
+                        }
+                    raise ValueError("a different completed output already exists for this filename")
+
+                if chunk_path.exists():
+                    if (
+                        chunk_path.stat().st_size != content_length
+                        or self._sha256_file(chunk_path) != chunk_digest
+                    ):
+                        raise ValueError("a different chunk already exists at this index")
+                    partial_path.unlink(missing_ok=True)
+                else:
+                    os.replace(partial_path, chunk_path)
+
+                received_count = sum(
+                    1 for index in range(chunk_count)
+                    if (chunks_dir / f"{index:05d}.part").is_file()
+                )
+                if received_count < chunk_count:
+                    return 202, {
+                        "ok": True,
+                        "file": filename,
+                        "chunk_index": chunk_index,
+                        "received_chunks": received_count,
+                        "chunk_count": chunk_count,
+                        "complete": False,
+                    }
+
+                assembled_path = self.output_dir / f".{filename}.{os.urandom(8).hex()}.assembling"
+                whole_hash = hashlib.sha256()
+                total_bytes = 0
+                try:
+                    with assembled_path.open("xb") as output:
+                        for index in range(chunk_count):
+                            source = chunks_dir / f"{index:05d}.part"
+                            with source.open("rb") as part:
+                                for block in iter(lambda: part.read(1024 * 1024), b""):
+                                    output.write(block)
+                                    whole_hash.update(block)
+                                    total_bytes += len(block)
+                    if total_bytes != file_size or not hmac.compare_digest(whole_hash.hexdigest(), file_digest):
+                        raise ValueError("assembled file size or SHA-256 does not match the manifest")
+                    os.replace(assembled_path, final_path)
+                except Exception:
+                    assembled_path.unlink(missing_ok=True)
+                    raise
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+                return 201, {
+                    "ok": True,
+                    "file": filename,
+                    "bytes": total_bytes,
+                    "sha256": whole_hash.hexdigest(),
+                    "chunk_index": chunk_index,
+                    "complete": True,
+                }
+        finally:
+            partial_path.unlink(missing_ok=True)
 
     def start_local(self) -> str:
         """Start the receiver on loopback. This method is also used by unit tests."""
@@ -106,7 +273,20 @@ class OutputRelay:
                 if not self.path.startswith(prefix):
                     self._reply(404, {"ok": False, "error": "not_found"})
                     return
-                filename = self.path[len(prefix):]
+                route_parts = self.path[len(prefix):].split("/")
+                chunk_index = None
+                if len(route_parts) == 1:
+                    filename = route_parts[0]
+                elif (
+                    len(route_parts) == 3
+                    and route_parts[1] == "chunks"
+                    and route_parts[2].isdigit()
+                ):
+                    filename = route_parts[0]
+                    chunk_index = int(route_parts[2])
+                else:
+                    self._reply(404, {"ok": False, "error": "not_found"})
+                    return
                 if not _safe_filename(filename) or filename not in relay.expected:
                     self._reply(404, {"ok": False, "error": "file_not_allowed"})
                     return
@@ -121,6 +301,21 @@ class OutputRelay:
                 if content_length <= 0 or content_length > relay.max_upload_bytes:
                     self._reply(413, {"ok": False, "error": "file_size_not_allowed"})
                     return
+
+                if chunk_index is not None:
+                    try:
+                        status, receipt = relay._store_chunk(
+                            filename,
+                            chunk_index,
+                            self.headers,
+                            self.rfile,
+                            content_length,
+                        )
+                        self._reply(status, receipt)
+                    except Exception as exc:  # noqa: preserve HTTP server process
+                        self._reply(400, {"ok": False, "error": str(exc)[:180]})
+                    return
+
                 expected_hash = self.headers.get("X-Content-SHA256", "").strip().lower()
                 if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
                     self._reply(400, {"ok": False, "error": "sha256_required"})
@@ -153,6 +348,7 @@ class OutputRelay:
                         "file": filename,
                         "bytes": content_length,
                         "sha256": actual_hash,
+                        "complete": True,
                     })
                 except FileExistsError:
                     partial.unlink(missing_ok=True)
@@ -284,6 +480,8 @@ class OutputRelay:
             "route": self.route,
             "token": self.token,
             "max_upload_bytes": self.max_upload_bytes,
+            "max_file_bytes": self.max_file_bytes,
+            "chunk_size": RELAY_CHUNK_SIZE,
         }
 
     def _wait_for_authenticated_health(self, health_url: str) -> None:
