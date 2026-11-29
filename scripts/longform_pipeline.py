@@ -732,7 +732,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 f"EXISTING NARRATION:\n{narration}\n\nSOURCE BUNDLE:\n{source_context}"
             )
             expanded=_generate_text(expansion_prompt,system,model)
-            expanded=re.sub(r"\\s+"," ",expanded).strip()
+            expanded=re.sub(r"\s+"," ",expanded).strip()
             available_words=max(0,2500-words)
             expanded_words=narration_word_count(expanded)
             if expanded_words>available_words:
