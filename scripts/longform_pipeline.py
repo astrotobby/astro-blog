@@ -721,7 +721,10 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         # Make one bounded follow-up request rather than failing an otherwise usable draft.
         for attempt in range(2):
             minimum_additions=1850-words
-            target_additions=min(1200,max(350,minimum_additions+250))
+            target_additions=(
+                min(1200,max(500,minimum_additions+200)) if attempt==0
+                else min(1200,max(350,minimum_additions+250))
+            )
             expansion_prompt=(
                 f"Write at least {target_additions} additional spoken words to append to the existing narration. "
                 f"The current narration has {words} words; the final script must contain at least 1,850 words. "
