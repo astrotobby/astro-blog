@@ -221,6 +221,23 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 400)
         self.assertFalse((self.root / self.filename).exists())
 
+    def test_kaggle_notebook_uses_verified_chunked_relay_uploads(self):
+        root = Path(__file__).resolve().parents[1]
+        notebook = json.loads(
+            (root / "notebooks" / "musetalk_free_kaggle_test.ipynb").read_text(encoding="utf-8")
+        )
+        output_cell = next(
+            cell for cell in notebook["cells"]
+            if "Return the rendered MP4 directly to this one GitHub Actions runner."
+            in "".join(cell.get("source", []))
+        )
+        source = "".join(output_cell["source"])
+        compile(source, "musetalk_free_kaggle_test_output_cell", "exec")
+        self.assertIn("/chunks/{chunk_index}", source)
+        self.assertIn("'X-File-SHA256': digest", source)
+        self.assertIn("'X-Chunk-SHA256': chunk_digest", source)
+        self.assertIn("max_file_bytes", source)
+
     def test_accepts_allowlisted_upload_with_valid_bearer_and_digest(self):
         status, receipt = self._request()
         saved = self.root / self.filename
