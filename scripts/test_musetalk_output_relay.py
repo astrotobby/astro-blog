@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
+from unittest.mock import MagicMock, patch
 
 from musetalk_output_relay import OutputRelay
 
@@ -49,6 +50,57 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
         )
         with urlopen(request, timeout=5) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
+
+    def test_quick_tunnel_health_retries_transient_gateway_error(self):
+        self.relay._tunnel = MagicMock()
+        self.relay._tunnel.poll.return_value = None
+        ready = MagicMock()
+        ready.__enter__.return_value.status = 200
+        transient = HTTPError(
+            "https://example.invalid/health",
+            502,
+            "Bad Gateway",
+            None,
+            None,
+        )
+        health_url = f"https://example.invalid/health/{self.relay.route}"
+
+        with (
+            patch(
+                "musetalk_output_relay.urllib.request.urlopen",
+                side_effect=[transient, ready],
+            ) as open_url,
+            patch("musetalk_output_relay.time.sleep") as sleep,
+        ):
+            self.relay._wait_for_authenticated_health(health_url)
+
+        self.assertEqual(open_url.call_count, 2)
+        sleep.assert_called_once_with(2)
+
+    def test_quick_tunnel_health_fails_fast_on_invalid_bearer(self):
+        self.relay._tunnel = MagicMock()
+        self.relay._tunnel.poll.return_value = None
+        unauthorized = HTTPError(
+            "https://example.invalid/health",
+            401,
+            "Unauthorized",
+            None,
+            None,
+        )
+        with (
+            patch(
+                "musetalk_output_relay.urllib.request.urlopen",
+                side_effect=unauthorized,
+            ) as open_url,
+            patch("musetalk_output_relay.time.sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "non-retryable HTTP 401"):
+                self.relay._wait_for_authenticated_health(
+                    f"https://example.invalid/health/{self.relay.route}"
+                )
+
+        open_url.assert_called_once()
+        sleep.assert_not_called()
 
     def test_accepts_allowlisted_upload_with_valid_bearer_and_digest(self):
         status, receipt = self._request()

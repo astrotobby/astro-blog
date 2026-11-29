@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from urllib.error import HTTPError, URLError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterable
@@ -28,6 +29,9 @@ CLOUDFLARED_URL = (
     f"{CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
 )
 MAX_UPLOAD_BYTES = 95 * 1024 * 1024
+HEALTH_CHECK_TIMEOUT = 120
+HEALTH_CHECK_INTERVAL = 2
+HEALTH_REQUEST_TIMEOUT = 5
 
 
 def _safe_filename(value: str) -> bool:
@@ -267,23 +271,8 @@ class OutputRelay:
 
         self.base_url = public_url
         health_url = f"{public_url}/health/{self.route}"
-        health_ok = False
-        for _ in range(20):
-            if self._tunnel.poll() is not None:
-                break
-            try:
-                request = urllib.request.Request(
-                    health_url,
-                    headers={"Authorization": f"Bearer {self.token}"},
-                )
-                with urllib.request.urlopen(request, timeout=8) as response:
-                    health_ok = response.status == 200
-                if health_ok:
-                    break
-            except Exception:
-                time.sleep(2)
-        if not health_ok:
-            raise RuntimeError("Cloudflare Quick Tunnel did not pass the authenticated health check.")
+        self._wait_for_authenticated_health(health_url)
+
 
         print(
             "Temporary authenticated output relay is ready; route hostname is "
@@ -296,6 +285,59 @@ class OutputRelay:
             "token": self.token,
             "max_upload_bytes": self.max_upload_bytes,
         }
+
+    def _wait_for_authenticated_health(self, health_url: str) -> None:
+        """Wait for Quick Tunnel DNS/edge propagation before abandoning the relay.
+
+        Cloudflare may print a public hostname before its edge can route requests.
+        Retry transport failures and transient gateway/rate-limit responses for a
+        bounded period. Authentication/configuration errors fail immediately.
+        """
+        deadline = time.monotonic() + HEALTH_CHECK_TIMEOUT
+        last_health_error = "no response received"
+
+        while time.monotonic() < deadline:
+            if self._tunnel is not None and self._tunnel.poll() is not None:
+                last_health_error = f"cloudflared exited with code {self._tunnel.returncode}"
+                break
+
+            try:
+                request = urllib.request.Request(
+                    health_url,
+                    headers={"Authorization": f"Bearer {self.token}"},
+                )
+                with urllib.request.urlopen(
+                    request,
+                    timeout=HEALTH_REQUEST_TIMEOUT,
+                ) as response:
+                    if response.status == 200:
+                        return
+                    last_health_error = f"HTTP {response.status}"
+            except HTTPError as exc:
+                last_health_error = f"HTTP {exc.code}"
+                transient_status = (
+                    exc.code in {403, 404, 408, 425, 429}
+                    or 500 <= exc.code <= 599
+                )
+                if not transient_status:
+                    raise RuntimeError(
+                        "Cloudflare Quick Tunnel health check returned a "
+                        f"non-retryable HTTP {exc.code}."
+                    ) from exc
+            except (URLError, TimeoutError, OSError) as exc:
+                # Never include the request URL: its path contains the private
+                # per-run route. Exception type is enough to diagnose DNS/edge
+                # propagation without leaking the bearer-protected route.
+                last_health_error = type(exc).__name__
+
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(HEALTH_CHECK_INTERVAL, remaining))
+
+        raise RuntimeError(
+            "Cloudflare Quick Tunnel did not pass the authenticated health check "
+            f"within {HEALTH_CHECK_TIMEOUT} seconds (last result: {last_health_error})."
+        )
 
     def wait_for_outputs(self, filenames: Iterable[str], timeout: int = 300) -> bool:
         expected = set(filenames)
