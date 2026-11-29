@@ -192,11 +192,9 @@ jobs:
           for stale_kernel in \
             "$OWNER/musetalk-preview-46280563078" \
             "$OWNER/musetalk-preview-46262301333"; do
-            stale_status="$(kaggle kernels status "$stale_kernel" 2>&1 || true)"
-            if echo "$stale_status" | grep -Eqi 'QUEUED|RUNNING'; then
-              echo "Removing stale controlled preview kernel: $stale_kernel"
-              kaggle kernels delete -y "$stale_kernel" || true
-            fi
+            echo "Cleaning stale controlled preview kernel: $stale_kernel"
+            kaggle kernels status "$stale_kernel" 2>&1 || true
+            kaggle kernels delete -y "$stale_kernel" 2>&1 || true
           done
 
           # Kaggle datasets are private by default; intentionally do not pass --public.
