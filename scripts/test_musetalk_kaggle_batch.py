@@ -114,6 +114,44 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
                     batch._wait_for_dataset("astrotobby/musetalk-input-test", {"presenter_0.mp4"})
         self.assertEqual(command.call_count, 30)
 
+    def test_kernel_status_429_hands_off_to_private_relay_without_two_hour_wait(self):
+        rate_limited = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="429 Too Many Requests",
+        )
+        with patch.object(batch, "_run", return_value=rate_limited) as command:
+            with patch.object(batch.time, "sleep") as sleep:
+                completed = batch._wait_for_kernel(
+                    "astrotobby/musetalk-batch-rate-limited",
+                    relay_available=True,
+                )
+        command.assert_called_once()
+        self.assertFalse(completed)
+        sleep.assert_not_called()
+
+    def test_kernel_status_429_without_relay_keeps_polling_until_complete(self):
+        rate_limited = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="429 Too Many Requests",
+        )
+        complete = SimpleNamespace(
+            returncode=0,
+            stdout="Kernel state: COMPLETE",
+            stderr="",
+        )
+        with patch.object(batch, "_run", side_effect=[rate_limited, complete]) as command:
+            with patch.object(batch.time, "sleep") as sleep:
+                with patch.object(batch, "KAGGLE_TIMEOUT", 120):
+                    completed = batch._wait_for_kernel(
+                        "astrotobby/musetalk-batch-no-relay",
+                        relay_available=False,
+                    )
+        self.assertTrue(completed)
+        self.assertEqual(command.call_count, 2)
+        sleep.assert_called_once_with(batch.STATUS_INTERVAL)
+
     def test_private_kernel_status_permission_uses_signed_relay(self):
         denied = SimpleNamespace(
             returncode=1,

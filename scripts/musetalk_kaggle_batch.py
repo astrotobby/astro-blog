@@ -258,6 +258,18 @@ def _wait_for_kernel(kernel_id: str, *, relay_available: bool = False) -> bool:
         status = (result.stdout + "\n" + result.stderr).strip()
         if result.returncode:
             if re.search(r"429|too many requests|rate.?limit", status, re.I):
+                if relay_available:
+                    # The run-scoped relay receives each MP4 directly from the private
+                    # Kaggle notebook. Do not spend the two-hour GPU window polling a
+                    # throttled status endpoint; the caller will wait for the exact
+                    # expected files on the authenticated relay, then use the CLI as
+                    # a bounded fallback if the relay does not receive them.
+                    print(
+                        "Kaggle status API is rate-limited; switching to the "
+                        "run-scoped private output relay for completion.",
+                        flush=True,
+                    )
+                    return False
                 print(f"Kaggle status is rate-limited; pausing {STATUS_INTERVAL}s.", flush=True)
                 time.sleep(STATUS_INTERVAL)
                 continue
