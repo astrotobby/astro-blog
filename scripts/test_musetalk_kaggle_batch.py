@@ -84,6 +84,8 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         source = workflow.read_text(encoding="utf-8")
         self.assertIn("batch._push_kernel", source)
         self.assertNotIn("bbox_shift", source)
+        self.assertIn("AI video is currently leading the AI revolution.", source)
+        self.assertNotIn("Welcome back. Create, learn, and grow together.", source)
 
     def test_explicit_username_avoids_kaggle_config_lookup(self):
         with patch.dict(os.environ, {"KAGGLE_USERNAME": "AstroTobby"}, clear=True):

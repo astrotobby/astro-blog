@@ -17,9 +17,9 @@ on:
         default: "assets/influencer/kling/kling_20261125_VIDEO_A_medium_s_613_0.mp4"
         type: string
       narration_text:
-        description: "Short test sentence to speak (aim for 4–8 seconds)"
+        description: "Short reference-matched line (aim for 3–4 seconds; must fit the selected presenter clip)"
         required: true
-        default: "Welcome back. Create, learn, and grow together."
+        default: "AI video is currently leading the AI revolution."
         type: string
       voice:
         description: "Free Edge TTS voice used only to create the short test narration"
@@ -60,7 +60,7 @@ jobs:
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           PRESENTER_VIDEO_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.presenter_video_path || 'assets/influencer/kling/kling_20261125_VIDEO_A_medium_s_613_0.mp4' }}
-          NARRATION_TEXT: ${{ github.event_name == 'workflow_dispatch' && inputs.narration_text || 'Welcome back. Create, learn, and grow together.' }}
+          NARRATION_TEXT: ${{ github.event_name == 'workflow_dispatch' && inputs.narration_text || 'AI video is currently leading the AI revolution.' }}
           TTS_VOICE: ${{ github.event_name == 'workflow_dispatch' && inputs.voice || 'en-US-GuyNeural' }}
           RUN_ID: ${{ github.run_id }}
           RUN_WORK: ${{ runner.temp }}/musetalk-work
