@@ -131,7 +131,7 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
 
     def test_chunked_upload_assembles_large_file_and_verifies_full_digest(self):
         file_digest = hashlib.sha256(self.payload).hexdigest()
-        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+        self.relay.chunk_size = 70_000
             first_status, first_receipt = self._chunk_request(
                 self.payload[:70_000],
                 index=0,
@@ -160,7 +160,7 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
 
     def test_chunked_upload_is_idempotent_when_a_chunk_is_retried(self):
         file_digest = hashlib.sha256(self.payload).hexdigest()
-        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+        self.relay.chunk_size = 70_000
             first = self._chunk_request(
                 self.payload[:70_000],
                 index=0,
@@ -191,7 +191,7 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
 
     def test_chunked_upload_rejects_a_corrupted_chunk_digest(self):
         file_digest = hashlib.sha256(self.payload).hexdigest()
-        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+        self.relay.chunk_size = 70_000
             with self.assertRaises(HTTPError) as caught:
                 self._chunk_request(
                     self.payload[:70_000],
@@ -209,7 +209,7 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
     def test_chunked_upload_rejects_file_larger_than_configured_limit(self):
         file_digest = hashlib.sha256(self.payload).hexdigest()
         self.relay.max_file_bytes = len(self.payload) - 1
-        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+        self.relay.chunk_size = 70_000
             with self.assertRaises(HTTPError) as caught:
                 self._chunk_request(
                     self.payload[:70_000],
