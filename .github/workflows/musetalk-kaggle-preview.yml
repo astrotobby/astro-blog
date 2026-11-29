@@ -185,6 +185,20 @@ jobs:
           mkdir -p "$KERNEL_DIR" "$OUTPUT_DIR"
           export KERNEL_DIR
 
+          # Previous controlled preview runs can remain QUEUED after their
+          # GitHub wait window ends, consuming Kaggle's two batch-GPU slots.
+          # Clean up only the two known stale preview kernels created by this
+          # pipeline; do not touch unrelated user kernels.
+          for stale_kernel in \
+            "$OWNER/musetalk-preview-46280563078" \
+            "$OWNER/musetalk-preview-46262301333"; do
+            stale_status="$(kaggle kernels status "$stale_kernel" 2>&1 || true)"
+            if echo "$stale_status" | grep -Eqi 'QUEUED|RUNNING'; then
+              echo "Removing stale controlled preview kernel: $stale_kernel"
+              kaggle kernels delete -y "$stale_kernel" || true
+            fi
+          done
+
           # Kaggle datasets are private by default; intentionally do not pass --public.
           kaggle datasets create -p "$DATA_DIR"
 
