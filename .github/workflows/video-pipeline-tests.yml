@@ -38,6 +38,9 @@ on:
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
       - "scripts/avatar_lipsync.py"
+      - "scripts/musetalk_output_relay.py"
+      - "scripts/test_musetalk_output_relay.py"
+      - "notebooks/musetalk_free_kaggle_test.ipynb"
       - ".github/workflows/video-pipeline-tests.yml"
   workflow_dispatch:
 
