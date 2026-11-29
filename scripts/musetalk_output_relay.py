@@ -50,6 +50,7 @@ class OutputRelay:
         *,
         max_upload_bytes: int = MAX_UPLOAD_BYTES,
         max_file_bytes: int = MAX_RELAY_FILE_BYTES,
+        chunk_size: int = RELAY_CHUNK_SIZE,
     ) -> None:
         self.expected = set(expected_filenames)
         if not self.expected or any(not _safe_filename(name) for name in self.expected):
@@ -58,8 +59,10 @@ class OutputRelay:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.max_upload_bytes = int(max_upload_bytes)
         self.max_file_bytes = int(max_file_bytes)
-        if self.max_upload_bytes < 1 or self.max_file_bytes < 1:
+        configured_chunk_size = int(chunk_size)
+        if self.max_upload_bytes < 1 or self.max_file_bytes < 1 or configured_chunk_size < 1:
             raise ValueError("Relay size limits must be positive.")
+        self.chunk_size = min(configured_chunk_size, self.max_upload_bytes)
         self.route = os.urandom(24).hex()
         self.token = os.urandom(32).hex()
         self.base_url: str | None = None
@@ -102,12 +105,12 @@ class OutputRelay:
             raise ValueError("valid X-File-SHA256 is required")
         if not re.fullmatch(r"[0-9a-f]{64}", chunk_digest):
             raise ValueError("valid X-Chunk-SHA256 is required")
-        expected_count = (file_size + RELAY_CHUNK_SIZE - 1) // RELAY_CHUNK_SIZE
+        expected_count = (file_size + self.chunk_size - 1) // self.chunk_size
         if chunk_count != expected_count or not 0 <= chunk_index < chunk_count:
             raise ValueError("chunk index/count does not match the declared file size")
         expected_chunk_size = min(
-            RELAY_CHUNK_SIZE,
-            file_size - chunk_index * RELAY_CHUNK_SIZE,
+            self.chunk_size,
+            file_size - chunk_index * self.chunk_size,
         )
         if content_length != expected_chunk_size or content_length > self.max_upload_bytes:
             raise ValueError("chunk size does not match the expected bounded chunk")
@@ -481,7 +484,7 @@ class OutputRelay:
             "token": self.token,
             "max_upload_bytes": self.max_upload_bytes,
             "max_file_bytes": self.max_file_bytes,
-            "chunk_size": RELAY_CHUNK_SIZE,
+            "chunk_size": self.chunk_size,
         }
 
     def _wait_for_authenticated_health(self, health_url: str) -> None:
