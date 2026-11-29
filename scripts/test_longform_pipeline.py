@@ -280,6 +280,45 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertTrue(package["narration"].endswith("supported."))
 
 
+    def test_short_continuation_gets_one_bounded_sourced_top_up(self):
+        first_narration = " ".join(["verified"] * 1555)
+        first_continuation = " ".join(["additional"] * 244)
+        second_continuation = " ".join(["contextual"] * 100)
+        first_response = json.dumps({
+            "title": "Verified technology story",
+            "description": "A sourced long-form report.",
+            "tags": ["technology", "news", "analysis"],
+            "narration": first_narration,
+        })
+        source = {
+            "publisher": "Example Publisher",
+            "published_at": "2026-11-19T00:00:00Z",
+            "title": "Primary report about the event",
+            "url": "https://news.example/report",
+            "article_text": "The verified report describes the event, the people involved and the documented timeline.",
+            "summary": "A corroborating summary.",
+        }
+        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(
+                pipeline, "_generate_text",
+                side_effect=[first_response, first_continuation, second_continuation],
+            ) as generate:
+                package = pipeline.create_package(
+                    "digital_nomad",
+                    {"title": "Verified lead story", "url": "https://news.example/lead"},
+                    [source],
+                )
+
+        self.assertEqual(package["word_count"], 1899)
+        self.assertEqual(generate.call_count, 3)
+        top_up_prompt = generate.call_args_list[2].args[0]
+        self.assertIn("Write at least 350 additional spoken words", top_up_prompt)
+        self.assertIn("EXISTING NARRATION:", top_up_prompt)
+        self.assertIn("additional", top_up_prompt)
+        self.assertIn("SOURCE BUNDLE:", top_up_prompt)
+
+
 class EdgeTtsWordTimingTests(unittest.TestCase):
     def test_edge_tts_stream_keeps_native_word_boundaries(self):
         class FakeCommunicate:
