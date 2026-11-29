@@ -246,13 +246,28 @@ jobs:
           # Reuse the production-tested guard: Kaggle can exit 0 even when it
           # rejects a push because the account has reached its GPU-session cap.
           # Never poll a kernel slug unless the CLI confirms successful submission.
-          KERNEL_ID="$KERNEL_ID" python - <<'PY'
+          # Slot release can lag behind kernel deletion, so retry the same
+          # controlled submission for up to 20 minutes before failing.
+          pushed=0
+          for push_attempt in $(seq 1 20); do
+            if KERNEL_ID="$KERNEL_ID" python - <<'PY'
           import os, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
           import musetalk_kaggle_batch as batch
           batch._push_kernel(Path(os.environ["KERNEL_DIR"]), os.environ["KERNEL_ID"])
           PY
+            then
+              pushed=1
+              break
+            fi
+            echo "Kaggle GPU submission slot unavailable ($push_attempt/20); retrying in 60 seconds."
+            sleep 60
+          done
+          if [[ "$pushed" -ne 1 ]]; then
+            echo "::error::Kaggle did not accept the MuseTalk submission after 20 slot retries."
+            exit 1
+          fi
 
           # Validate submitted metadata locally: kernels.pull -m uses GetKernel,
           # which returned 403 for an owner-created private kernel after push.
