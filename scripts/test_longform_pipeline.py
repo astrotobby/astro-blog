@@ -246,7 +246,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", continuation_prompt)
         self.assertIn("Publisher: Example Publisher", continuation_prompt)
         self.assertIn("Primary report about the event", continuation_prompt)
-        self.assertIn("Write only 500 additional spoken words", continuation_prompt)
+        self.assertIn("Write at least 500 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
         first_narration = " ".join(["verified"] * 1700)
