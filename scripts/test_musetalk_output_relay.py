@@ -102,6 +102,125 @@ class MuseTalkOutputRelayTests(unittest.TestCase):
         open_url.assert_called_once()
         sleep.assert_not_called()
 
+    def _chunk_request(
+        self,
+        payload,
+        *,
+        index,
+        count,
+        file_size,
+        file_digest,
+        chunk_digest=None,
+    ):
+        chunk_digest = hashlib.sha256(payload).hexdigest() if chunk_digest is None else chunk_digest
+        request = Request(
+            f"{self.local_url}/upload/{self.relay.route}/{self.filename}/chunks/{index}",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.relay.token}",
+                "Content-Type": "application/octet-stream",
+                "X-File-Size": str(file_size),
+                "X-File-SHA256": file_digest,
+                "X-Chunk-Count": str(count),
+                "X-Chunk-SHA256": chunk_digest,
+            },
+            method="PUT",
+        )
+        with urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+
+    def test_chunked_upload_assembles_large_file_and_verifies_full_digest(self):
+        file_digest = hashlib.sha256(self.payload).hexdigest()
+        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+            first_status, first_receipt = self._chunk_request(
+                self.payload[:70_000],
+                index=0,
+                count=2,
+                file_size=len(self.payload),
+                file_digest=file_digest,
+            )
+            second_status, second_receipt = self._chunk_request(
+                self.payload[70_000:],
+                index=1,
+                count=2,
+                file_size=len(self.payload),
+                file_digest=file_digest,
+            )
+
+        saved = self.root / self.filename
+        self.assertEqual(first_status, 202)
+        self.assertFalse(first_receipt["complete"])
+        self.assertEqual(second_status, 201)
+        self.assertTrue(second_receipt["complete"])
+        self.assertEqual(second_receipt["sha256"], file_digest)
+        self.assertEqual(second_receipt["bytes"], len(self.payload))
+        self.assertTrue(saved.is_file())
+        self.assertEqual(saved.read_bytes(), self.payload)
+        self.assertFalse((self.root / f".{self.filename}.chunks").exists())
+
+    def test_chunked_upload_is_idempotent_when_a_chunk_is_retried(self):
+        file_digest = hashlib.sha256(self.payload).hexdigest()
+        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+            first = self._chunk_request(
+                self.payload[:70_000],
+                index=0,
+                count=2,
+                file_size=len(self.payload),
+                file_digest=file_digest,
+            )
+            retry = self._chunk_request(
+                self.payload[:70_000],
+                index=0,
+                count=2,
+                file_size=len(self.payload),
+                file_digest=file_digest,
+            )
+            last = self._chunk_request(
+                self.payload[70_000:],
+                index=1,
+                count=2,
+                file_size=len(self.payload),
+                file_digest=file_digest,
+            )
+
+        self.assertEqual(first[0], 202)
+        self.assertEqual(retry[0], 202)
+        self.assertEqual(retry[1]["received_chunks"], 1)
+        self.assertEqual(last[0], 201)
+        self.assertTrue((self.root / self.filename).is_file())
+
+    def test_chunked_upload_rejects_a_corrupted_chunk_digest(self):
+        file_digest = hashlib.sha256(self.payload).hexdigest()
+        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+            with self.assertRaises(HTTPError) as caught:
+                self._chunk_request(
+                    self.payload[:70_000],
+                    index=0,
+                    count=2,
+                    file_size=len(self.payload),
+                    file_digest=file_digest,
+                    chunk_digest="0" * 64,
+                )
+        self.assertEqual(caught.exception.code, 400)
+        self.assertFalse((self.root / self.filename).exists())
+        chunk_dir = self.root / f".{self.filename}.chunks"
+        self.assertFalse(any(chunk_dir.glob("*.part")))
+
+    def test_chunked_upload_rejects_file_larger_than_configured_limit(self):
+        file_digest = hashlib.sha256(self.payload).hexdigest()
+        self.relay.max_file_bytes = len(self.payload) - 1
+        with patch("musetalk_output_relay.RELAY_CHUNK_SIZE", 70_000):
+            with self.assertRaises(HTTPError) as caught:
+                self._chunk_request(
+                    self.payload[:70_000],
+                    index=0,
+                    count=2,
+                    file_size=len(self.payload),
+                    file_digest=file_digest,
+                )
+        self.assertEqual(caught.exception.code, 400)
+        self.assertFalse((self.root / self.filename).exists())
+
     def test_accepts_allowlisted_upload_with_valid_bearer_and_digest(self):
         status, receipt = self._request()
         saved = self.root / self.filename
