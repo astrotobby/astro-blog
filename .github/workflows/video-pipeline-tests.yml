@@ -13,6 +13,10 @@ on:
       - "scripts/musetalk_output_relay.py"
       - "scripts/test_musetalk_kaggle_batch.py"
       - "scripts/test_musetalk_output_relay.py"
+      - "scripts/git_push_with_rebase_retry.py"
+      - "scripts/test_git_push_with_rebase_retry.py"
+      - ".github/workflows/fill-post-images.yml"
+      - ".github/workflows/video-pipeline-tests.yml"
       - "scripts/test_video_pipeline.py"
       - "tests/test_kling_influencer_assets.py"
       - "scripts/longform_pipeline.py"
@@ -40,6 +44,9 @@ on:
       - "scripts/avatar_lipsync.py"
       - "scripts/musetalk_output_relay.py"
       - "scripts/test_musetalk_output_relay.py"
+      - "scripts/git_push_with_rebase_retry.py"
+      - "scripts/test_git_push_with_rebase_retry.py"
+      - ".github/workflows/fill-post-images.yml"
       - "notebooks/musetalk_free_kaggle_test.ipynb"
       - ".github/workflows/video-pipeline-tests.yml"
   workflow_dispatch:
@@ -91,6 +98,8 @@ jobs:
         run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/motion_cards.py
       - name: Compile modified presenter pipeline modules
         run: python -m py_compile scripts/influencer.py scripts/musetalk_kaggle_batch.py scripts/musetalk_output_relay.py scripts/kaggle_mcp_download_output.py scripts/test_kaggle_mcp_download_output.py scripts/test_video_pipeline.py scripts/test_musetalk_output_relay.py
+      - name: Test bounded GitHub Actions branch-push retries
+        run: python -m unittest discover -s scripts -p 'test_git_push_with_rebase_retry.py' -v
       - name: Test continuous presenter coverage and PiP composition
         run: python -m unittest scripts.test_video_pipeline.PersistentInfluencerLayoutTests -v
       - name: Test story-aware topic classification and licensed-image fallback queries
