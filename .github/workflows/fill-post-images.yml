@@ -25,6 +25,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Rebase must have a common ancestor if a different workflow advances main.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -45,5 +48,4 @@ jobs:
           git config user.email "chanzeratobias@gmail.com"
           git add src/content/blog
           git commit -m "Add Pexels header images to new posts"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push
+          python scripts/git_push_with_rebase_retry.py --branch "${GITHUB_REF_NAME}" --attempts 4
