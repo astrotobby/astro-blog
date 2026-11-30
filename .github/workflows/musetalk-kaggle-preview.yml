@@ -152,6 +152,14 @@ jobs:
 
           shutil.copy2(staged_video, dataset / "presenter.mp4")
           shutil.copy2(audio, dataset / "narration.mp3")
+          shutil.copy2(root / "scripts" / "musetalk_streaming_patch.py", dataset / "musetalk_streaming_patch.py")
+          (dataset / "musetalk_manifest.json").write_text(json.dumps({
+              "tasks": [{
+                  "video": "presenter.mp4",
+                  "audio": "narration.mp3",
+                  "result_name": "musetalk_preview.mp4",
+              }]
+          }, indent=2))
           owner = os.environ["KAGGLE_OWNER"]
           run_id = os.environ["RUN_ID"]
           metadata = {
