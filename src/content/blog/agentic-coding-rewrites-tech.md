@@ -2,8 +2,7 @@
 title: "Agentic Coding Rewrites 2026 Tech Landscape, Per Vergecast Review"
 description: "The Vergecast's year-end review identifies agentic coding as 2026's top tech story, profoundly reshaping software development and raising new AI safety and policy challenges."
 pubDate: 2026-11-30
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "abstract AI code"
+image: "https://images.pexels.com/photos/18069696/pexels-photo-18069696.png?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, ai-agents, coding, tech-news, policy]
 author: "Astro Tobby"
 ---
