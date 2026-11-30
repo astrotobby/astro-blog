@@ -1,0 +1,81 @@
+name: Retrieve MuseTalk preview output
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "Completed private Kaggle kernel owner/slug"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  retrieve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Kaggle client and FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install --upgrade pip kaggle
+
+      - name: Retrieve completed private MP4
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KERNEL_REF: ${{ inputs.kernel_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          found=0
+          for attempt in $(seq 1 12); do
+            echo "Kaggle output retrieval attempt $attempt/12"
+            if kaggle kernels output "$KERNEL_REF" --path output --file-pattern ".*(musetalk_preview|presenter_narration)[.]mp4$" >"output/kaggle-output-$attempt.log" 2>&1; then
+              if find output -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | grep -q .; then
+                found=1
+                break
+              fi
+            fi
+            cat "output/kaggle-output-$attempt.log"
+            sleep 300
+          done
+          if [[ "$found" -ne 1 ]]; then
+            echo "::error::Kaggle output was not downloadable after 12 attempts."
+            exit 1
+          fi
+          mapfile -t files < <(find output -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | sort)
+          if [[ "${#files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one preview MP4, found ${#files[@]}."
+            exit 1
+          fi
+          ffprobe -v error -show_streams -show_format "${files[0]}" > output/ffprobe.txt
+          python - "${files[0]}" <<'PY'
+          import json, subprocess, sys
+          path = sys.argv[1]
+          probe = json.loads(subprocess.check_output([
+              "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path
+          ], text=True))
+          streams = {s.get("codec_type") for s in probe.get("streams", [])}
+          duration = float(probe.get("format", {}).get("duration", 0))
+          size = int(probe.get("format", {}).get("size", 0))
+          if not {"video", "audio"}.issubset(streams):
+              raise SystemExit(f"Preview is missing audio/video streams: {streams}")
+          if size < 100_000 or not 2 <= duration <= 30:
+              raise SystemExit(f"Invalid preview size/duration: {size} bytes, {duration:.2f}s")
+          print(json.dumps({"file": path, "bytes": size, "duration_seconds": duration, "streams": sorted(streams)}, indent=2))
+          PY
+
+      - name: Upload verified preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: musetalk-preview-${{ inputs.kernel_ref }}
+          path: output/
+          retention-days: 7
