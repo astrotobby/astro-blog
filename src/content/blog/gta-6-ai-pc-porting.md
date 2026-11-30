@@ -2,8 +2,7 @@
 title: "AI Tools Aid Unofficial Grand Theft Auto 6 PC Porting Efforts"
 description: "Fireship reports that AI, including Claude and numerous AI agents, are being leveraged by developers to unofficially port Grand Theft Auto 6 to PC, challenging copyright and business strategies."
 pubDate: 2026-12-01
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "ai coding gaming"
+image: "https://images.pexels.com/photos/18548425/pexels-photo-18548425.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, ai-agents, tech-news, coding]
 author: "Astro Tobby"
 ---
