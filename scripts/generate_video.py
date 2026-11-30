@@ -1425,31 +1425,37 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
     # dark title panel would otherwise make two different illustrations look alike.
     panel_overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     panel_draw = ImageDraw.Draw(panel_overlay)
-    tile_cols, tile_rows = 6, 4
+    # Use 48 run-scoped cells with a deliberate luminance spread. The earlier
+    # six-by-four low-contrast texture could leave adjacent illustrations within
+    # the pHash distance threshold when the same story title and topic motif were
+    # repeated. A stronger, still behind-the-artwork pattern makes the full frame
+    # and its crop variants materially different without changing the no-repeat
+    # threshold or bypassing the permanent visual-history check.
+    tile_cols, tile_rows = 8, 6
+    tile_values = hashlib.shake_256(pattern_bytes).digest(tile_cols * tile_rows)
     tile_w, tile_h = width / tile_cols, height / tile_rows
     for row in range(tile_rows):
         for col in range(tile_cols):
             cell = row * tile_cols + col
-            value = pattern_bytes[cell]
+            value = tile_values[cell]
             x1, y1 = int(col * tile_w), int(row * tile_h)
             x2, y2 = int((col + 1) * tile_w), int((row + 1) * tile_h)
-            # Higher-contrast, per-cell tones alter the full-frame pHash,
-            # including the same left/center/right crops used by the registry.
-            tone = 24 + (value % 8) * 23
+            # Seeded light/dark values change the low-frequency luminance pattern
+            # as well as the decorative color, which is what pHash measures.
+            tone = 24 + (((value >> (cell % 8)) & 1) * 190)
+            tone = max(12, min(238, tone + (value % 19) - 9))
             if value & 1:
-                fill = (min(255, tone + 18), min(255, tone + 36),
-                        min(255, tone + 52), 150 + (value % 4) * 25)
+                fill = (tone, min(255, tone + 10), min(255, tone + 24), 165)
             else:
-                fill = (max(0, tone - 18), max(0, tone - 8),
-                        max(0, tone + 8), 145 + (value % 4) * 26)
+                fill = (max(0, tone - 18), tone, min(255, tone + 16), 165)
             panel_draw.rectangle((x1, y1, x2, y2), fill=fill)
-            if value & 1:
-                panel_draw.line((x1, y2, x2, y1), fill=(*accent, 65 + value % 45),
+            if value & 2:
+                panel_draw.line((x1, y2, x2, y1), fill=(*accent, 95 + value % 55),
                                 width=max(3, int(height * 0.008)))
             else:
                 inset = max(6, int(min(tile_w, tile_h) * 0.18))
                 panel_draw.ellipse((x1 + inset, y1 + inset, x2 - inset, y2 - inset),
-                                   outline=(*accent, 45 + value % 55),
+                                   outline=(*accent, 75 + value % 70),
                                    width=max(2, int(height * 0.004)))
     image = Image.alpha_composite(image.convert("RGBA"), panel_overlay)
 
