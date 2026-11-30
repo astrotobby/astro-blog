@@ -2,8 +2,7 @@
 title: "AI Experts Forecast Superhuman Research, Major Job Shifts By 2027"
 description: "Leading AI experts from Anthropic, OpenAI, Google, and Microsoft predict significant AI progress, including superhuman research capabilities and job market disruption, as soon as 2027."
 pubDate: 2026-11-30
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic AI brain connections"
+image: "https://images.pexels.com/photos/17483868/pexels-photo-17483868.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, tech-news, research, policy]
 author: "Astro Tobby"
 ---
