@@ -2,8 +2,7 @@
 title: "Anthropic Crypto Tweet Sparks Encryption Security Debate"
 description: "An Anthropic security engineer's cryptic post signals a potential AI-driven cryptography shift, prompting industry discussion on internet security implications."
 pubDate: 2026-12-02
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "digital padlock circuit"
+image: "https://images.pexels.com/photos/3520692/pexels-photo-3520692.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, tech-news, research, anthropic]
 author: "Astro Tobby"
 ---
