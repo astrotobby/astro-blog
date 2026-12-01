@@ -1275,55 +1275,122 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             "fingerprint_count": len(seen_hashes), "policy": "global-zero-reuse"}
 
 
+def _thumbnail_candidate_timestamps(duration, seed, attempts=8):
+    """Return deterministic, well-spaced frames to try before rejecting a reused thumbnail."""
+    if duration < 2:
+        raise RuntimeError("Thumbnail generation requires a valid rendered video")
+    if attempts < 1:
+        raise ValueError("Thumbnail candidate attempts must be positive")
+    start_fraction = 0.18 + (seed % 6000) / 10000
+    minimum_fraction = 0.12
+    fraction_span = 0.76
+    timestamps = []
+    for index in range(attempts):
+        fraction = minimum_fraction + (
+            (start_fraction - minimum_fraction + index * 0.11) % fraction_span
+        )
+        timestamp = max(0.5, min(duration - 0.5, duration * fraction))
+        if not any(abs(timestamp - previous) < 0.05 for previous in timestamps):
+            timestamps.append(timestamp)
+    return timestamps
+
+
+def _select_unique_thumbnail_candidate(candidate_timestamps, render_candidate, prior_video_history):
+    """Keep the global no-repeat guard strict while trying alternate frames from this render."""
+    last_duplicate = None
+    for attempt, timestamp in enumerate(candidate_timestamps, 1):
+        frame, thumb = render_candidate(timestamp)
+        hashes = renderer._visual_hashes(thumb)
+        duplicate = renderer._find_visual_duplicate(hashes, prior_video_history)
+        if duplicate:
+            last_duplicate = str(duplicate.get("id") or "unknown")
+            log(
+                f"Thumbnail candidate {attempt}/{len(candidate_timestamps)} at "
+                f"{timestamp:.1f}s matched prior visual {last_duplicate}; trying another frame"
+            )
+            continue
+        return timestamp, frame, thumb, hashes
+    raise RuntimeError(
+        f"All {len(candidate_timestamps)} thumbnail frame candidates matched previously "
+        f"used visuals; refusing upload (last duplicate: {last_duplicate or 'unknown'})"
+    )
+
+
 def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_sources):
-    """Create and fingerprint a one-off cinematic thumbnail; reject reused visuals."""
+    """Create a unique cinematic thumbnail, trying alternate frames without weakening no-repeat."""
     from PIL import Image, ImageDraw, ImageFont
+
     duration = renderer.ffprobe_duration(video_path)
     if duration < 2:
         raise RuntimeError("Thumbnail generation requires a valid rendered video")
     seed = int(hashlib.sha256(f"{channel}:{job_id}".encode()).hexdigest()[:8], 16)
-    timestamp = max(0.5, min(duration - 0.5, duration * (0.18 + (seed % 6000) / 10000)))
     frame = OUT / f"thumb-frame-{job_id}.jpg"
     thumb = OUT / f"thumb-{job_id}.jpg"
-    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{timestamp:.3f}",
-        "-i", str(video_path), "-frames:v", "1", "-vf",
-        "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1", "-q:v", "2", str(frame)],
-        check=True, timeout=120)
-    image = Image.open(frame).convert("RGB")
-    if image.size != (1280, 720):
-        raise RuntimeError("Thumbnail frame has unexpected dimensions")
-    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    for x in range(1280):
-        alpha = int(190 * max(0, 1 - x / 1280) ** 0.72)
-        draw.line((x, 0, x, 720), fill=(5, 9, 18, alpha))
-    draw.rounded_rectangle((48, 48, 420, 104), radius=18, fill=(255, 255, 255, 35), outline=(255, 255, 255, 100), width=2)
-    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    small = ImageFont.truetype(font_path, 25)
-    draw.text((72, 62), "ASTRO TOBBY" if channel == "astrotobby" else "DIJITOL NOMAD", font=small, fill=(255,255,255,255))
-    label = " ".join(re.findall(r"[A-Za-z0-9$%']+", title.upper())[:7])
-    font = ImageFont.truetype(font_path, 66)
-    while draw.textbbox((0,0), label, font=font, stroke_width=1)[2] > 900 and font.size > 38:
-        font = ImageFont.truetype(font_path, font.size - 3)
-    draw.text((64, 475), label, font=font, fill=(255,255,255,255), stroke_width=2, stroke_fill=(0,0,0,220))
-    Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB").save(thumb, "JPEG", quality=91, optimize=True)
-    if thumb.stat().st_size > 2_000_000:
-        raise RuntimeError("Generated thumbnail exceeds YouTube's 2 MB limit")
-    hashes = renderer._visual_hashes(thumb)
     history = renderer._load_footage_history()
     # The thumbnail is a frame from this video's own footage, so the current
     # video's scene assets are allowed as its thumbnail source. All assets from
     # every earlier video, both channels, and all earlier thumbnails remain
-    # excluded. The thumbnail itself is then added to the global ledger.
+    # excluded. Only the first non-duplicate candidate is added to the registry.
     current_ids = {str(item.get("id")) for item in current_scene_sources if item.get("id")}
     prior_video_history = [item for item in history if str(item.get("id") or "") not in current_ids]
-    duplicate = renderer._find_visual_duplicate(hashes, prior_video_history)
-    if duplicate:
-        raise RuntimeError(f"Thumbnail visual duplicates previously used asset {duplicate.get('id')}; refusing upload")
-    record = renderer._history_record(f"thumbnail:{hashes[0]}", "youtube-custom-thumbnail", hashes, slug=job_id, variant="thumbnail")
+
+    def render_candidate(timestamp):
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{timestamp:.3f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf",
+                "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1",
+                "-q:v", "2", str(frame),
+            ],
+            check=True,
+            timeout=120,
+        )
+        image = Image.open(frame).convert("RGB")
+        if image.size != (1280, 720):
+            raise RuntimeError("Thumbnail frame has unexpected dimensions")
+        overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        for x in range(1280):
+            alpha = int(190 * max(0, 1 - x / 1280) ** 0.72)
+            draw.line((x, 0, x, 720), fill=(5, 9, 18, alpha))
+        draw.rounded_rectangle(
+            (48, 48, 420, 104), radius=18,
+            fill=(255, 255, 255, 35), outline=(255, 255, 255, 100), width=2,
+        )
+        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        small = ImageFont.truetype(font_path, 25)
+        draw.text(
+            (72, 62), "ASTRO TOBBY" if channel == "astrotobby" else "DIJITOL NOMAD",
+            font=small, fill=(255, 255, 255, 255),
+        )
+        label = " ".join(re.findall(r"[A-Za-z0-9$%']+", title.upper())[:7])
+        font = ImageFont.truetype(font_path, 66)
+        while draw.textbbox((0, 0), label, font=font, stroke_width=1)[2] > 900 and font.size > 38:
+            font = ImageFont.truetype(font_path, font.size - 3)
+        draw.text(
+            (64, 475), label, font=font, fill=(255, 255, 255, 255),
+            stroke_width=2, stroke_fill=(0, 0, 0, 220),
+        )
+        Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB").save(
+            thumb, "JPEG", quality=91, optimize=True,
+        )
+        if thumb.stat().st_size > 2_000_000:
+            raise RuntimeError("Generated thumbnail exceeds YouTube's 2 MB limit")
+        return frame, thumb
+
+    selected_timestamp, frame, thumb, hashes = _select_unique_thumbnail_candidate(
+        _thumbnail_candidate_timestamps(duration, seed),
+        render_candidate,
+        prior_video_history,
+    )
+    log(f"Selected unique thumbnail frame at {selected_timestamp:.1f}s")
+    record = renderer._history_record(
+        f"thumbnail:{hashes[0]}", "youtube-custom-thumbnail", hashes,
+        slug=job_id, variant="thumbnail",
+    )
     renderer._save_footage_history(history + [record])
     return thumb, {"id": record["id"], "provider": record["provider"], "visual_hashes": hashes}
-
 
 def set_and_verify_thumbnail(yt, video_id, thumbnail_path):
     from googleapiclient.http import MediaFileUpload

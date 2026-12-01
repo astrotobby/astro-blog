@@ -18,7 +18,9 @@ on:
       - ".github/workflows/fill-post-images.yml"
       - ".github/workflows/video-pipeline-tests.yml"
       - "scripts/test_video_pipeline.py"
+      - "scripts/build_script.py"
       - "tests/test_kling_influencer_assets.py"
+      - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/longform_pipeline.py"
       - "config.yaml"
       - ".github/workflows/video-pipeline-tests.yml"
@@ -32,6 +34,7 @@ on:
       - "scripts/test_kaggle_mcp_download_output.py"
       - "scripts/kaggle_mcp_download_output.py"
       - "scripts/test_video_pipeline.py"
+      - "scripts/build_script.py"
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"
@@ -39,6 +42,7 @@ on:
       - "tests/test_influencer_ltx.py"
       - "tests/test_voicestudio_endpoint.py"
       - "tests/test_kling_influencer_assets.py"
+      - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
       - "scripts/avatar_lipsync.py"
@@ -112,6 +116,8 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_kaggle_mcp_download_output.py' -v
       - name: Test private MuseTalk output relay authentication and integrity
         run: python -m unittest discover -s scripts -p 'test_musetalk_output_relay.py' -v
+      - name: Test long-form thumbnail duplicate fallback
+        run: python -m unittest discover -s tests -p 'test_longform_thumbnail_fallback.py' -v
       - name: Test LTX and VoiceStudio integration contracts
         run: |
           python -m unittest discover -s tests -p 'test_influencer_ltx.py' -v

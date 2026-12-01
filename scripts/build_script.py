@@ -244,6 +244,12 @@ FOOTAGE_BROLL_PROFILES = {
             "record label executive office meeting",
         ),
         "matches": (
+            (("fashion", "runway", "red carpet", "designer", "couture", "style"),
+             "fashion awards red carpet arrivals"),
+            (("gotham", "award", "awards", "nomination", "nominee", "winner", "trophy", "ceremony"),
+             "film awards ceremony and trophy stage"),
+            (("documentary", "non-fiction", "contenders", "screening", "filmmaker", "independent film"),
+             "independent film screening and documentary Q&A"),
             (("record label", "music industry", "universal music", "warner music",
               "sony music", "music executive"), "record label executive office"),
             (("singer", "vocalist", "artist", "album", "song", "recording"),
@@ -294,8 +300,8 @@ CONCRETE_FOOTAGE_MATCHES = (
     (("commodity", "commodities", "futures", "metal prices"), "commodities trading floor and market screens"),
     (("elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway", "vertical transport"), "elevator mechanic servicing a lift"),
     (("hydraulic cylinder", "elevator motor", "lift machinery", "elevator machine room"), "elevator machine room hydraulic components"),
-    (("veo", "kling", "runway", "luma", "sora", "ai video", "video generator", "text to video", "rendering", "rendered video"), "AI video generation interface"),
-    (("price", "pricing", "cost", "cents per second", "subscription", "credits", "budget"), "digital invoice video production pricing"),
+    (("veo", "kling", "runway ml", "runway gen", "luma", "sora", "ai video", "video generator", "text to video"), "AI video generation interface"),
+    (("cents per second", "video production pricing", "render cost", "gpu budget", "ai video subscription", "generation credits"), "digital invoice video production pricing"),
     (("smart thermostat", "smart home", "home automation", "intelligent environment"), "smart home thermostat"),
     (("industrial iot", "iot sensor", "factory sensor", "predictive maintenance"), "industrial factory automation"),
     (("supply chain", "warehouse", "logistics", "fulfillment"), "warehouse automation workers"),
@@ -316,6 +322,30 @@ FOOTAGE_VARIETY_POOL = (
     "hands typing keyboard", "startup team whiteboard", "circuit board close up",
     "woman working on laptop cafe", "network cables server room", "presentation in conference room",
 )
+
+# Repeated queries must stay inside the article's subject category. The general
+# technology pool is reserved for AI/model stories rather than leaking into culture.
+FOOTAGE_VARIETY_POOLS = {
+    "general_ai": FOOTAGE_VARIETY_POOL,
+    "llm_model": FOOTAGE_VARIETY_POOL,
+    "entertainment": (
+        "red carpet arrivals and press photographers",
+        "award ceremony trophy close-up on stage",
+        "independent film screening audience",
+        "film director reviewing a scene monitor",
+        "cinematographer operating a camera on set",
+        "actor interview backstage at a premiere",
+        "fashion runway show and audience",
+        "orchestra performance in a concert hall",
+        "live concert stage and audience",
+        "film editor working in a post-production suite",
+        "movie theater marquee and premiere crowd",
+        "documentary film crew filming an interview",
+        "costume designer preparing wardrobe backstage",
+        "award nominees at a press wall",
+        "cinema audience applauding at a screening",
+    ),
+}
 
 # Scene type modifiers — applied on top of the topic visual language.
 # Each type shapes the composition and energy of the image prompt.
@@ -811,6 +841,11 @@ def make_scenes(post, cfg, narration=None):
     for i, segment in enumerate(segments):
         scene_type = _classify_scene(i, n, segment, full_narration)
         type_modifier = SCENE_TYPE_MODIFIERS[scene_type]
+        if cat == "entertainment" and scene_type == "DATA":
+            type_modifier = (
+                "award-season results display with trophy silhouettes, elegant gold typography, "
+                "cinematic film-festival stage lighting, editorial realism"
+            )
         kb_preset = SCENE_TYPE_KENBURNS[scene_type]
         dur_mult = SCENE_TYPE_DURATION[scene_type]
 
@@ -831,7 +866,13 @@ def make_scenes(post, cfg, narration=None):
                 fallback_query = _metadata_value(f"{story_terms} {fallback_query}")
         if broll_query in used_queries:
             profile_pool = FOOTAGE_BROLL_PROFILES.get(cat, FOOTAGE_BROLL_PROFILES["general_ai"])["fallbacks"]
-            pool = [q for q in (*profile_pool, *FOOTAGE_VARIETY_POOL) if q not in used_queries]
+            variety_pool = FOOTAGE_VARIETY_POOLS.get(cat, profile_pool)
+            candidate_pool = tuple(dict.fromkeys((*profile_pool, *variety_pool)))
+            pool = [q for q in candidate_pool if q not in used_queries]
+            if not pool:
+                # Query reuse is safer than switching to a different subject category;
+                # the visual fingerprint gate still rejects any repeated asset.
+                pool = list(candidate_pool)
             if pool:
                 fallback_query = broll_query
                 broll_query = pool[(i * 7) % len(pool)]
