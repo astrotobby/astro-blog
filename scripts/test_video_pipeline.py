@@ -333,9 +333,9 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(build_script.detect_topic_category(post), "entertainment")
         prompts = build_script.make_scenes(post, cfg, narration=narration)
         brolls = [
-            re.search(r"\\|broll:([^|]+)", prompt).group(1)
+            prompt.split("|broll:", 1)[1].split("|", 1)[0]
             for prompt in prompts
-            if re.search(r"\\|broll:([^|]+)", prompt)
+            if "|broll:" in prompt
         ]
         self.assertTrue(brolls)
         off_topic = (
