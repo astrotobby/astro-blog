@@ -294,6 +294,65 @@ class FootageBriefTests(unittest.TestCase):
         self.assertFalse(any("software developer laptop" in prompt.lower()
                              for prompt in prompts))
 
+    def test_entertainment_award_and_fashion_terms_use_relevant_footage(self):
+        award, _fallback = build_script._footage_brief(
+            "Gotham Awards winners and nominees accept trophies at the ceremony.",
+            "entertainment",
+            "EXPLAIN",
+        )
+        fashion, _fallback = build_script._footage_brief(
+            "Fashion Awards red carpet runway designers and couture.",
+            "entertainment",
+            "EXPLAIN",
+        )
+        self.assertIn("film awards ceremony", award)
+        self.assertIn("fashion awards red carpet", fashion)
+        self.assertNotIn("AI video generation", fashion)
+        self.assertNotIn("digital invoice", fashion)
+
+    def test_entertainment_repeated_queries_keep_category_relevant_visuals(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["visuals"]["scenes"] = 10
+        post = {
+            "slug": "gotham-awards-2026",
+            "title": "Gotham Awards 2026 Winners and Fashion Awards Red Carpet",
+            "description": "Independent film awards, nominees, winners, fashion and culture.",
+            "body": (
+                "The Gotham Awards celebrate independent film, actors, directors and winners. "
+                "The Fashion Awards bring designers, couture and red carpet style together."
+            ),
+            "url": "https://example.test/gotham-awards-2026",
+            "tags": ["entertainment"],
+        }
+        narration = (
+            "At the 2026 Gotham Awards, forty nominees and twelve winners celebrate independent "
+            "film, actors, directors and red carpet fashion. The Fashion Awards bring designers "
+            "and couture to the stage. "
+        ) * 18
+
+        self.assertEqual(build_script.detect_topic_category(post), "entertainment")
+        prompts = build_script.make_scenes(post, cfg, narration=narration)
+        brolls = [
+            re.search(r"\\|broll:([^|]+)", prompt).group(1)
+            for prompt in prompts
+            if re.search(r"\\|broll:([^|]+)", prompt)
+        ]
+        self.assertTrue(brolls)
+        off_topic = (
+            "programmer typing code", "data center server racks", "computer microchip macro",
+            "robotic arm factory", "analytics dashboard screen", "circuit board close up",
+            "network cables server room", "digital invoice video production pricing",
+            "AI video generation interface",
+        )
+        self.assertFalse(
+            [query for query in brolls if any(term.lower() in query.lower() for term in off_topic)],
+            brolls,
+        )
+        data_prompts = [prompt for prompt in prompts if "scene_type:DATA" in prompt]
+        self.assertTrue(data_prompts)
+        self.assertTrue(all("award-season results display" in prompt for prompt in data_prompts))
+        self.assertFalse(any("sci-fi interface" in prompt for prompt in data_prompts))
+
     def test_commons_context_adds_story_specific_elevator_queries(self):
         queries = generate_video._commons_search_queries({
             "topic_context": "The Looming Shortage of Wizard Elevator Mechanics",
