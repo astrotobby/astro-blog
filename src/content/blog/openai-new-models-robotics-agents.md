@@ -2,8 +2,7 @@
 title: "OpenAI Unveils New Models, API, Advancing Robotics and AI Agents"
 description: "OpenAI announces GBT 6.2 Astra, Soul, GBT 6.1 Terra models, the Decisions API, and Chbt images 2.6, significantly boosting AI capabilities in robotics and real-world tasks."
 pubDate: 2026-12-02
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "robot hands building"
+image: "https://images.pexels.com/photos/8386369/pexels-photo-8386369.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, ai-agents, llm, openai, robotics, tech-news]
 author: "Astro Tobby"
 ---
