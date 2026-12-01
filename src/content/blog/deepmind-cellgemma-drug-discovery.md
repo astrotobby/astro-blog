@@ -2,8 +2,7 @@
 title: "DeepMind's CellGemma AI Predicts Drug Effects In Silico"
 description: "Google DeepMind introduces CellGemma, an AI simulation system that predicts how cells respond to drugs, drastically reducing preclinical research time and cost."
 pubDate: 2026-12-02
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "cellular drug simulation"
+image: "https://images.pexels.com/photos/12214777/pexels-photo-12214777.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, google, research, tech-news]
 author: "Astro Tobby"
 ---
