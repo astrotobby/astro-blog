@@ -325,7 +325,7 @@ class FootageBriefTests(unittest.TestCase):
             "tags": ["entertainment"],
         }
         narration = (
-            "At the 2026 Gotham Awards, forty nominees and twelve winners celebrate independent "
+            "At the 2026 Gotham Awards, 40 nominees and 12 winners celebrate independent "
             "film, actors, directors and red carpet fashion. The Fashion Awards bring designers "
             "and couture to the stage. "
         ) * 18
