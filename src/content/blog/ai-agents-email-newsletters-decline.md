@@ -2,8 +2,7 @@
 title: "AI Agents Reshape Inboxes, Threatening Email Newsletter Future"
 description: "The Verge discusses how AI agents and inbox features, alongside rising content fatigue and video's dominance, threaten the future of email newsletters and personal inboxes."
 pubDate: 2026-12-01
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "AI email inbox"
+image: "https://images.pexels.com/photos/5744249/pexels-photo-5744249.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, tech-news, ai-agents]
 author: "Astro Tobby"
 ---
