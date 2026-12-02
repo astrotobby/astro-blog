@@ -1,4 +1,4 @@
-# Two approved Kling clips that passed Wav2Lip face-detection preflight.
+# The approved Kling clip that passed Wav2Lip face-detection preflight.
 # The side-profile original remains archived in the source folder, but is excluded
 # from speaking shots because its face is not detected reliably in every frame.
 # No new still-image or video generation is used by this library.
@@ -7,13 +7,6 @@ looks:
     location: studio_front
     outfit: "black collared shirt"
     clip: assets/influencer/kling/kling_20261125_VIDEO_A_medium_s_613_0.mp4
-    lip_sync: true
-    face_cx: 0.50
-    face_cy: 0.34
-  - id: kling_studio_monitor
-    location: studio_monitor
-    outfit: "black collared shirt"
-    clip: assets/influencer/kling/kling_20261125_VIDEO_The_young__745_0.mp4
     lip_sync: true
     face_cx: 0.50
     face_cy: 0.34

@@ -194,7 +194,7 @@ influencer:
   enabled: true
   lipsync_backend: "musetalk"      # MuseTalk 1.5 on Kaggle free GPU; no silent Wav2Lip fallback
   looks_file: "assets/influencer/looks.yaml"
-  looks_per_video: 2               # two approved moving looks for the same presenter identity
+  looks_per_video: 1               # one approved natural moving look for the same presenter identity
   aroll_seconds: [4.0, 5.5]        # on-camera segment length range
   broll_seconds: [12.0, 20.0]       # supporting visuals play with the presenter kept in PiP
   min_segment: 4.0                 # never leave a shorter sliver at the end

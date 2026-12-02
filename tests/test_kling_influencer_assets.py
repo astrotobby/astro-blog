@@ -26,12 +26,12 @@ class KlingInfluencerAssetsTests(unittest.TestCase):
         inf = self.cfg["influencer"]
         self.assertTrue(inf["enabled"])
         self.assertFalse(inf["ltx"], "LTX video generation must remain disabled")
-        self.assertEqual(len(self.looks), 2)
-        self.assertEqual({row['id'] for row in self.looks}, {'kling_studio_front', 'kling_studio_monitor'})
-        self.assertEqual(self.cfg['influencer']['looks_per_video'], 2)
-        # The committed approval library currently contains two unique views of
-        # the same presenter; do not invent or substitute an unapproved third clip.
-        self.assertEqual(len({row["clip"] for row in self.looks}), 2)
+        self.assertEqual(len(self.looks), 1)
+        self.assertEqual({row['id'] for row in self.looks}, {'kling_studio_front'})
+        self.assertEqual(self.cfg['influencer']['looks_per_video'], 1)
+        # Keep only the natural front-facing black-shirt clip; the robotic denim
+        # variant is intentionally excluded from the approval library.
+        self.assertEqual(len({row["clip"] for row in self.looks}), 1)
         for row in self.looks:
             self.assertTrue(row["clip"].endswith(".mp4"))
             self.assertTrue((ROOT / row["clip"]).is_file(), row["clip"])
