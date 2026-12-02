@@ -22,9 +22,35 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
     def test_missing_kaggle_token_fails_closed_before_remote_calls(self):
         with patch.dict(os.environ, {}, clear=True):
             with patch.object(batch, "_run") as kaggle_call:
-                with self.assertRaisesRegex(RuntimeError, "KAGGLE_API_TOKEN is missing"):
+                with self.assertRaisesRegex(RuntimeError, "KAGGLE_API_TOKEN is missing") as raised:
                     batch.generate_batch([])
+                self.assertIn("repository running this workflow", str(raised.exception))
                 kaggle_call.assert_not_called()
+
+    def test_blog_to_video_workflow_passes_kaggle_secret_to_render_pipeline(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "blog-to-video.yml"
+        ).read_text(encoding="utf-8")
+        lines = workflow.splitlines()
+        step_start = next(
+            index for index, line in enumerate(lines)
+            if line.strip() == "- name: Run pipeline"
+        )
+        step_end = next(
+            (
+                index for index in range(step_start + 1, len(lines))
+                if lines[index].startswith("      - name:")
+            ),
+            len(lines),
+        )
+        run_step = "\\n".join(lines[step_start:step_end])
+        self.assertIn(
+            "KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}",
+            run_step,
+        )
 
     def test_kaggle_kernel_title_must_resolve_to_submitted_id_slug(self):
         kernel_id = "astrotobby/musetalk-batch-abcdef1234"
