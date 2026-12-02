@@ -34,9 +34,19 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             / "workflows"
             / "blog-to-video.yml"
         ).read_text(encoding="utf-8")
-        marker = "      - name: Run pipeline\\n"
-        self.assertIn(marker, workflow)
-        run_step = workflow.split(marker, 1)[1].split("\\n      - name:", 1)[0]
+        lines = workflow.splitlines()
+        step_start = next(
+            index for index, line in enumerate(lines)
+            if line.strip() == "- name: Run pipeline"
+        )
+        step_end = next(
+            (
+                index for index in range(step_start + 1, len(lines))
+                if lines[index].startswith("      - name:")
+            ),
+            len(lines),
+        )
+        run_step = "\\n".join(lines[step_start:step_end])
         self.assertIn(
             "KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}",
             run_step,
