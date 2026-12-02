@@ -590,7 +590,7 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
     if not token:
         raise RuntimeError(
             "MuseTalk production lip-sync is selected, but KAGGLE_API_TOKEN is missing. "
-            "Add the same Kaggle token as an Actions secret in astrotobby/AI-GEMS "
+            "Add the same Kaggle token as an Actions secret in the repository running this workflow "
             "(Settings → Secrets and variables → Actions). Do not paste it into chat. "
             "The pipeline will not silently fall back to unsynchronized or Wav2Lip footage."
         )
