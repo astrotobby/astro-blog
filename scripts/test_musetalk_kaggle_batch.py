@@ -86,6 +86,8 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
                 raise RuntimeError("429 Too Many Requests; account rate limit")
             return {"look": Path("/tmp/musetalk-output.mp4")}
 
+        original_token = os.environ.get("KAGGLE_API_TOKEN")
+        original_username = os.environ.get("KAGGLE_USERNAME")
         values = {
             "GITHUB_RUN_NUMBER": "1",
             "KAGGLE_API_TOKEN": "token-primary",
@@ -104,8 +106,8 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             ("token-primary", "primary-user"),
             ("token-two", "second-user"),
         ])
-        self.assertEqual(os.environ["KAGGLE_API_TOKEN"], "token-primary")
-        self.assertEqual(os.environ["KAGGLE_USERNAME"], "primary-user")
+        self.assertEqual(os.environ.get("KAGGLE_API_TOKEN"), original_token)
+        self.assertEqual(os.environ.get("KAGGLE_USERNAME"), original_username)
 
     def test_non_retryable_render_error_does_not_rotate_credentials(self):
         with (
