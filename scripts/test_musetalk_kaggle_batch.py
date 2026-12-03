@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 import musetalk_kaggle_batch as batch
+import musetalk_preview_envelope as envelope
 
 
 class MuseTalkKaggleBatchTests(unittest.TestCase):
@@ -86,6 +87,64 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         self.assertNotIn("bbox_shift", source)
         self.assertIn("AI video is currently leading the AI revolution.", source)
         self.assertNotIn("Welcome back. Create, learn, and grow together.", source)
+
+    def test_retrieval_workflow_uploads_only_encrypted_preview_material(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "musetalk-retrieve-output.yml"
+        )
+        source = workflow.read_text(encoding="utf-8")
+        self.assertIn("recipient_public_key", source)
+        self.assertIn("musetalk_preview_envelope.py seal", source)
+        self.assertRegex(source, r"(?m)^\s+path:\s*output/encrypted/\s*$")
+        self.assertNotRegex(source, r"(?m)^\s+path:\s*output/\s*$")
+        self.assertIn("retention-days: 1", source)
+        self.assertIn('rm -f "${files[0]}"', source)
+
+    def test_preview_envelope_round_trips_and_rejects_tampering(self):
+        try:
+            subprocess.run(
+                ["openssl", "version"], check=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            self.skipTest("OpenSSL is not available")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            private_key = root / "private.pem"
+            public_key = root / "public.pem"
+            source = root / "preview.mp4"
+            payload = b"short synthetic preview test payload" * 100
+            source.write_bytes(payload)
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt",
+                 "rsa_keygen_bits:2048", "-out", str(private_key)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(private_key), "-pubout",
+                 "-out", str(public_key)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            encrypted, mac_file, wrapped_key = envelope.seal(
+                source, public_key, root / "sealed"
+            )
+            self.assertNotEqual(encrypted.read_bytes(), payload)
+            restored = envelope.unseal(
+                encrypted, mac_file, wrapped_key, private_key, root / "restored.mp4"
+            )
+            self.assertEqual(restored.read_bytes(), payload)
+
+            altered = bytearray(encrypted.read_bytes())
+            altered[0] ^= 1
+            encrypted.write_bytes(altered)
+            tampered_output = root / "tampered.mp4"
+            with self.assertRaisesRegex(RuntimeError, "authentication failed"):
+                envelope.unseal(
+                    encrypted, mac_file, wrapped_key, private_key, tampered_output
+                )
+            self.assertFalse(tampered_output.exists())
 
     def test_explicit_username_avoids_kaggle_config_lookup(self):
         with patch.dict(os.environ, {"KAGGLE_USERNAME": "AstroTobby"}, clear=True):

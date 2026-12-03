@@ -7,6 +7,10 @@ on:
         description: "Completed private Kaggle kernel owner/slug"
         required: true
         type: string
+      recipient_public_key:
+        description: "RSA public key used to encrypt the MP4 before artifact upload"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +20,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -27,31 +36,46 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
           python -m pip install --upgrade pip kaggle
 
-      - name: Retrieve completed private MP4
+      - name: Retrieve and encrypt completed private MP4
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KERNEL_REF: ${{ inputs.kernel_ref }}
+          RECIPIENT_PUBLIC_KEY: ${{ inputs.recipient_public_key }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p output
+          if [[ -z "${KAGGLE_API_TOKEN:-}" ]]; then
+            echo "::error::Missing repository secret KAGGLE_API_TOKEN."
+            exit 1
+          fi
+          if [[ ! "$KERNEL_REF" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Kernel reference must be owner/kernel-slug."
+            exit 1
+          fi
+          if [[ -z "${RECIPIENT_PUBLIC_KEY:-}" ]]; then
+            echo "::error::Provide an RSA PEM public key; the plaintext MP4 will not be uploaded."
+            exit 1
+          fi
+
+          mkdir -p output/downloads output/encrypted
           found=0
           for attempt in $(seq 1 12); do
             echo "Kaggle output retrieval attempt $attempt/12"
-            if kaggle kernels output "$KERNEL_REF" --path output --file-pattern ".*(musetalk_preview|presenter_narration)[.]mp4$" >"output/kaggle-output-$attempt.log" 2>&1; then
-              if find output -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | grep -q .; then
+            if kaggle kernels output "$KERNEL_REF" --path output/downloads --file-pattern ".*(musetalk_preview|presenter_narration)[.]mp4$" >"output/downloads/kaggle-output-$attempt.log" 2>&1; then
+              if find output/downloads -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | grep -q .; then
                 found=1
                 break
               fi
             fi
-            cat "output/kaggle-output-$attempt.log"
+            cat "output/downloads/kaggle-output-$attempt.log"
             sleep 300
           done
           if [[ "$found" -ne 1 ]]; then
             echo "::error::Kaggle output was not downloadable after 12 attempts."
             exit 1
           fi
-          mapfile -t files < <(find output -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | sort)
+
+          mapfile -t files < <(find output/downloads -type f -size +100k \( -name 'musetalk_preview*.mp4' -o -name 'presenter_narration.mp4' \) | sort)
           if [[ "${#files[@]}" -ne 1 ]]; then
             echo "::error::Expected exactly one preview MP4, found ${#files[@]}."
             exit 1
@@ -70,12 +94,31 @@ jobs:
               raise SystemExit(f"Preview is missing audio/video streams: {streams}")
           if size < 100_000 or not 2 <= duration <= 30:
               raise SystemExit(f"Invalid preview size/duration: {size} bytes, {duration:.2f}s")
-          print(json.dumps({"file": path, "bytes": size, "duration_seconds": duration, "streams": sorted(streams)}, indent=2))
+          print(json.dumps({"bytes": size, "duration_seconds": duration, "streams": sorted(streams)}, indent=2))
           PY
 
-      - name: Upload verified preview
+          public_key="$RUNNER_TEMP/musetalk-recipient-public.pem"
+          printf '%s\n' "$RECIPIENT_PUBLIC_KEY" > "$public_key"
+          python scripts/musetalk_preview_envelope.py seal \
+            --input "${files[0]}" \
+            --public-key "$public_key" \
+            --output-dir output/encrypted
+          rm -f "${files[0]}" "$public_key" output/ffprobe.txt output/downloads/kaggle-output-*.log
+          if find output/encrypted -type f -name '*.mp4' | grep -q .; then
+            echo "::error::Plain MP4 detected in the artifact directory; refusing upload."
+            exit 1
+          fi
+          encrypted_count=$(find output/encrypted -maxdepth 1 -type f | wc -l)
+          if [[ "$encrypted_count" -ne 3 ]]; then
+            echo "::error::Expected exactly three encrypted envelope files, found $encrypted_count."
+            exit 1
+          fi
+          echo "Only ciphertext, an authentication tag, and an RSA-wrapped key will be uploaded."
+
+      - name: Upload encrypted preview envelope
         uses: actions/upload-artifact@v4
         with:
-          name: musetalk-preview-${{ inputs.kernel_ref }}
-          path: output/
-          retention-days: 7
+          name: musetalk-preview-encrypted-${{ github.run_id }}
+          path: output/encrypted/
+          if-no-files-found: error
+          retention-days: 1
