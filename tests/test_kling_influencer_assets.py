@@ -104,7 +104,7 @@ class KlingInfluencerAssetsTests(unittest.TestCase):
         pipeline = (ROOT / "scripts/longform_pipeline.py").read_text(encoding="utf-8")
         self.assertIn('cfg["influencer"]["enabled"]=True', pipeline)
         self.assertIn('cfg["influencer"]["ltx"]=False', pipeline)
-        self.assertIn('cfg["influencer"]["lipsync_backend"]="sync_labs"', pipeline)
+        self.assertIn('cfg["influencer"]["lipsync_backend"]="musetalk"', pipeline)
         self.assertNotIn('cfg["influencer"]["enabled"]=False', pipeline)
 
 
