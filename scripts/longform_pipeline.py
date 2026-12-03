@@ -1510,23 +1510,26 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=load_config()
-    cfg["influencer"]["lipsync_backend"]="sync_labs"
-    if cfg["influencer"].get("require_lipsync", True) and not os.environ.get("SYNC_API_KEY"):
-        raise RuntimeError(
-            "The production influencer backend is Sync Labs Sync-3, but AI-GEMS is missing "
-            "the SYNC_API_KEY Actions secret. Add it to astrotobby/AI-GEMS Settings > "
-            "Secrets and variables > Actions. No Wav2Lip or unsynchronized fallback is permitted."
-        )
+    # Production long-form lip-sync uses the owner-authorized Kaggle MuseTalk GPU path.
+    # The batch runner rotates through the configured token/account pairs, but never
+    # falls back to paid Sync Labs or to unsynchronized presenter footage.
+    cfg["influencer"]["lipsync_backend"]="musetalk"
     if cfg["influencer"].get("require_lipsync", True):
-        try:
-            spend_ceiling = float(os.environ.get("SYNC_LABS_MAX_SPEND_USD_PER_RUN", "0") or "0")
-        except ValueError as exc:
-            raise RuntimeError("SYNC_LABS_MAX_SPEND_USD_PER_RUN must be a number") from exc
-        if spend_ceiling <= 0:
+        kaggle_slots = []
+        for slot in range(1, 7):
+            token_name = "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
+            username_name = "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
+            has_token = bool(os.environ.get(token_name, "").strip())
+            has_username = bool(os.environ.get(username_name, "").strip())
+            if has_token and (slot == 1 or has_username):
+                kaggle_slots.append(slot)
+        if not kaggle_slots:
             raise RuntimeError(
-                "Sync Labs production is disabled until SYNC_LABS_MAX_SPEND_USD_PER_RUN is "
-                "set to an explicit positive USD ceiling. No generation request was submitted."
+                "MuseTalk production requires at least one authorized Kaggle token/account pair. "
+                "Configure KAGGLE_API_TOKEN with KAGGLE_USERNAME and optionally matched "
+                "KAGGLE_API_TOKEN_2.._6 / KAGGLE_USERNAME_2.._6 Actions secrets."
             )
+        log(f"MuseTalk free-GPU credential pool ready: {len(kaggle_slots)} profile(s); secrets remain hidden.")
         from influencer import warm_face_cache
         warm_face_cache(cfg)
     cfg["visuals"]["scenes"]=28; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=6.5
