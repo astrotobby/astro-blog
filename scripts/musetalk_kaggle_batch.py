@@ -33,6 +33,85 @@ STATUS_INTERVAL = 60
 OUTPUT_COOLDOWN = 90
 MUSE_TALK_INPUT_FPS = 25
 
+# Kaggle credential slots are paired by index: token 1 with username 1, etc.
+# The secrets remain in the Actions environment and are never written to disk.
+KAGGLE_TOKEN_ENV_NAMES = tuple(
+    "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
+    for slot in range(1, 7)
+)
+KAGGLE_USERNAME_ENV_NAMES = tuple(
+    "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
+    for slot in range(1, 7)
+)
+_REDACTION_TOKENS: tuple[str, ...] = ()
+
+
+def _credential_profiles() -> list[dict[str, Any]]:
+    """Return configured token/username pairs without exposing token values."""
+    profiles: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    for slot, (token_name, username_name) in enumerate(
+        zip(KAGGLE_TOKEN_ENV_NAMES, KAGGLE_USERNAME_ENV_NAMES), start=1
+    ):
+        token = os.environ.get(token_name, "").strip()
+        username = os.environ.get(username_name, "").strip()
+        if not token or token in seen_tokens:
+            continue
+        # Numbered credentials must have their matching account name. For the
+        # primary token only, preserve the existing Kaggle CLI config lookup.
+        if slot > 1 and not username:
+            continue
+        profiles.append({"slot": slot, "token": token, "username": username})
+        seen_tokens.add(token)
+    return profiles
+
+
+def _ordered_credential_profiles(
+    profiles: list[dict[str, Any]], run_number: str | int | None = None
+) -> list[dict[str, Any]]:
+    """Rotate the first credential by GitHub workflow run number."""
+    if not profiles:
+        return []
+    try:
+        index = max(0, int(run_number or 1) - 1) % len(profiles)
+    except (TypeError, ValueError):
+        index = 0
+    return profiles[index:] + profiles[:index]
+
+
+def _redact_kaggle_secrets(value: str) -> str:
+    """Ensure a CLI/API error can never echo any configured Kaggle token."""
+    redacted = str(value)
+    tokens = set(_REDACTION_TOKENS)
+    tokens.update(
+        os.environ.get(name, "").strip()
+        for name in KAGGLE_TOKEN_ENV_NAMES
+        if os.environ.get(name, "").strip()
+    )
+    for token in tokens:
+        redacted = redacted.replace(token, "[REDACTED]")
+    return redacted
+
+
+def _is_credential_or_capacity_failure(exc: Exception) -> bool:
+    """Only retry another account for auth, rate-limit, quota, or transport faults."""
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, requests.Timeout,
+                        requests.ConnectionError)):
+        return True
+    message = str(exc)
+    return bool(re.search(
+        r"\\b(?:401|403|429|500|502|503|504)\\b|unauthori[sz]ed|forbidden|"
+        r"permission.{0,50}denied|rate.?limit|too many requests|quota|"
+        r"maximum batch gpu session count|gpu.{0,30}(?:limit|quota|capacity|unavailable)|"
+        r"capacity.{0,30}(?:unavailable|exhausted)|service unavailable|"
+        r"temporarily unavailable|connection reset|connection aborted|timed? out|timeout",
+        message,
+        re.I,
+    ))
+
+
+def _run(
+
 
 def _run(
     args: list[str],
@@ -52,9 +131,9 @@ def _run(
         timeout=timeout,
     )
     if result.stdout:
-        print(result.stdout[-6000:], flush=True)
+        print(_redact_kaggle_secrets(result.stdout[-6000:]), flush=True)
     if result.returncode and result.stderr:
-        print(result.stderr[-6000:], file=sys.stderr, flush=True)
+        print(_redact_kaggle_secrets(result.stderr[-6000:]), file=sys.stderr, flush=True)
     if check and result.returncode:
         raise RuntimeError(
             f"Kaggle command failed (exit {result.returncode}): "
@@ -580,7 +659,7 @@ def _download_outputs(kernel_id: str, filenames: set[str], destination: Path) ->
         )
 
 
-def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) -> dict[str, Path]:
+def _generate_batch_once(tasks: list[dict[str, Any]], output_dir: Path | None = None) -> dict[str, Path]:
     """Run the supplied presenter/audio pairs as one private Kaggle GPU job.
 
     Each task must include id, video, audio, and output paths. The return value
@@ -785,3 +864,71 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
 
         print(f"MuseTalk batch complete: https://www.kaggle.com/code/{kernel_id}", flush=True)
         return {task["id"]: task["output"] for task in clean_tasks}
+
+
+def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) -> dict[str, Path]:
+    """Run MuseTalk with round-robin Kaggle credentials and bounded failover.
+
+    Each attempt uses one matched token/account pair for the complete private
+    dataset -> GPU kernel -> output retrieval lifecycle. If an account is
+    temporarily blocked by authentication, rate limits, quota, or capacity,
+    the whole attempt restarts under the next authorized profile. Model,
+    input, and quality failures are not masked by credential rotation.
+    """
+    global _REDACTION_TOKENS
+    profiles = _credential_profiles()
+    if not profiles:
+        raise RuntimeError(
+            "MuseTalk requires at least one configured Kaggle token/account pair. "
+            "Set KAGGLE_API_TOKEN with KAGGLE_USERNAME, and optionally add matching "
+            "KAGGLE_API_TOKEN_2.._6 / KAGGLE_USERNAME_2.._6 GitHub Actions secrets."
+        )
+
+    ordered = _ordered_credential_profiles(profiles, os.environ.get("GITHUB_RUN_NUMBER"))
+    original_token = os.environ.get("KAGGLE_API_TOKEN")
+    original_username = os.environ.get("KAGGLE_USERNAME")
+    had_token = "KAGGLE_API_TOKEN" in os.environ
+    had_username = "KAGGLE_USERNAME" in os.environ
+    _REDACTION_TOKENS = tuple(profile["token"] for profile in profiles)
+    failures: list[str] = []
+    try:
+        for index, profile in enumerate(ordered):
+            os.environ["KAGGLE_API_TOKEN"] = profile["token"]
+            if profile["username"]:
+                os.environ["KAGGLE_USERNAME"] = profile["username"]
+            else:
+                os.environ.pop("KAGGLE_USERNAME", None)
+
+            print(
+                f"Using authorized Kaggle credential slot {profile['slot']} "
+                f"({index + 1}/{len(ordered)} configured profiles).",
+                flush=True,
+            )
+            try:
+                return _generate_batch_once(tasks, output_dir)
+            except Exception as exc:
+                safe_message = _redact_kaggle_secrets(str(exc))[:1200]
+                failures.append(f"slot {profile['slot']}: {type(exc).__name__}: {safe_message}")
+                has_next = index + 1 < len(ordered)
+                if not has_next or not _is_credential_or_capacity_failure(exc):
+                    raise RuntimeError(
+                        f"Kaggle MuseTalk attempt on credential slot {profile['slot']} failed: "
+                        f"{safe_message}"
+                    ) from None
+                next_profile = ordered[index + 1]
+                print(
+                    f"Kaggle credential slot {profile['slot']} hit an authorized-account "
+                    f"or temporary-capacity failure; retrying with slot {next_profile['slot']}.",
+                    flush=True,
+                )
+        raise RuntimeError("All configured Kaggle credential slots failed: " + " | ".join(failures))
+    finally:
+        if had_token:
+            os.environ["KAGGLE_API_TOKEN"] = original_token or ""
+        else:
+            os.environ.pop("KAGGLE_API_TOKEN", None)
+        if had_username:
+            os.environ["KAGGLE_USERNAME"] = original_username or ""
+        else:
+            os.environ.pop("KAGGLE_USERNAME", None)
+        _REDACTION_TOKENS = ()
