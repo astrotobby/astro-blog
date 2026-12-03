@@ -18,6 +18,8 @@ on:
       - ".github/workflows/fill-post-images.yml"
       - ".github/workflows/blog-to-video.yml"
       - ".github/workflows/video-pipeline-tests.yml"
+      - ".github/workflows/musetalk-kaggle-preview.yml"
+      - "scripts/test_musetalk_preview_workflow_guard.py"
       - "scripts/test_video_pipeline.py"
       - "scripts/build_script.py"
       - "tests/test_kling_influencer_assets.py"
@@ -55,6 +57,8 @@ on:
       - ".github/workflows/fill-post-images.yml"
       - ".github/workflows/blog-to-video.yml"
       - "notebooks/musetalk_free_kaggle_test.ipynb"
+      - ".github/workflows/musetalk-kaggle-preview.yml"
+      - "scripts/test_musetalk_preview_workflow_guard.py"
       - ".github/workflows/video-pipeline-tests.yml"
   workflow_dispatch:
 
@@ -113,6 +117,8 @@ jobs:
         run: python -m unittest scripts.test_video_pipeline.FootageBriefTests -v
       - name: Test MuseTalk Kaggle batch authentication and fail-closed behavior
         run: python -m unittest discover -s scripts -p 'test_musetalk_kaggle_batch.py' -v
+      - name: Test MuseTalk preview manual-only and quota stop guard
+        run: python -m unittest discover -s scripts -p 'test_musetalk_preview_workflow_guard.py' -v
       - name: Test MuseTalk bounded-disk streaming patch
         run: python -m unittest discover -s scripts -p 'test_musetalk_streaming_patch.py' -v
       - name: Test Kaggle MCP session-output retrieval without private kernel metadata
