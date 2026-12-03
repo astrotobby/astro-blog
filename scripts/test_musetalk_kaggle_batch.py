@@ -52,6 +52,89 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             run_step,
         )
 
+    def test_credential_profiles_pair_tokens_with_their_account_usernames(self):
+        values = {
+            "KAGGLE_API_TOKEN": "token-primary",
+            "KAGGLE_USERNAME": "primary-user",
+            "KAGGLE_API_TOKEN_2": "token-two",
+            "KAGGLE_USERNAME_2": "second-user",
+            "KAGGLE_API_TOKEN_3": "token-three",
+            # A numbered token without its matching username must not be selected.
+        }
+        with patch.dict(os.environ, values, clear=True):
+            profiles = batch._credential_profiles()
+        self.assertEqual(
+            [(p["slot"], p["token"], p["username"]) for p in profiles],
+            [(1, "token-primary", "primary-user"), (2, "token-two", "second-user")],
+        )
+
+    def test_credential_order_rotates_by_workflow_run_number(self):
+        profiles = [
+            {"slot": 1, "token": "a", "username": "u1"},
+            {"slot": 2, "token": "b", "username": "u2"},
+            {"slot": 3, "token": "c", "username": "u3"},
+        ]
+        ordered = batch._ordered_credential_profiles(profiles, "2")
+        self.assertEqual([item["slot"] for item in ordered], [2, 3, 1])
+
+    def test_batch_retries_next_kaggle_profile_after_rate_limit(self):
+        seen = []
+
+        def attempt(tasks, output_dir=None):
+            seen.append((os.environ.get("KAGGLE_API_TOKEN"), os.environ.get("KAGGLE_USERNAME")))
+            if os.environ.get("KAGGLE_API_TOKEN") == "token-primary":
+                raise RuntimeError("429 Too Many Requests; account rate limit")
+            return {"look": Path("/tmp/musetalk-output.mp4")}
+
+        values = {
+            "GITHUB_RUN_NUMBER": "1",
+            "KAGGLE_API_TOKEN": "token-primary",
+            "KAGGLE_USERNAME": "primary-user",
+            "KAGGLE_API_TOKEN_2": "token-two",
+            "KAGGLE_USERNAME_2": "second-user",
+        }
+        with (
+            patch.dict(os.environ, values, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=attempt),
+            patch("builtins.print"),
+        ):
+            result = batch.generate_batch([{"id": "look"}])
+        self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
+        self.assertEqual(seen, [
+            ("token-primary", "primary-user"),
+            ("token-two", "second-user"),
+        ])
+        self.assertEqual(os.environ["KAGGLE_API_TOKEN"], "token-primary")
+        self.assertEqual(os.environ["KAGGLE_USERNAME"], "primary-user")
+
+    def test_non_retryable_render_error_does_not_rotate_credentials(self):
+        with (
+            patch.dict(os.environ, {
+                "KAGGLE_API_TOKEN": "token-primary",
+                "KAGGLE_USERNAME": "primary-user",
+                "KAGGLE_API_TOKEN_2": "token-two",
+                "KAGGLE_USERNAME_2": "second-user",
+            }, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=RuntimeError("invalid local input file")) as attempt,
+            patch("builtins.print"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "invalid local input file"):
+                batch.generate_batch([{"id": "look"}])
+        attempt.assert_called_once()
+
+    def test_kaggle_token_values_are_redacted_from_errors(self):
+        with patch.dict(os.environ, {
+            "KAGGLE_API_TOKEN": "token-primary",
+            "KAGGLE_API_TOKEN_2": "token-two",
+        }, clear=True):
+            previous = batch._REDACTION_TOKENS
+            try:
+                batch._REDACTION_TOKENS = ("token-primary", "token-two")
+                safe = batch._redact_kaggle_secrets("failed with token-primary and token-two")
+            finally:
+                batch._REDACTION_TOKENS = previous
+        self.assertEqual(safe, "failed with [REDACTED] and [REDACTED]")
+
     def test_kaggle_kernel_title_must_resolve_to_submitted_id_slug(self):
         kernel_id = "astrotobby/musetalk-batch-abcdef1234"
         self.assertEqual(
