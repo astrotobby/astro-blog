@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          python -m pip install --upgrade pip kaggle
+          python -m pip install --upgrade pip kaggle six
 
       - name: Retrieve and encrypt completed private MP4
         env:

@@ -223,6 +223,7 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         source = workflow.read_text(encoding="utf-8")
         self.assertIn("recipient_public_key", source)
         self.assertIn("musetalk_preview_envelope.py seal", source)
+        self.assertIn("python -m pip install --upgrade pip kaggle six", source)
         self.assertRegex(source, r"(?m)^\s+path:\s*output/encrypted/\s*$")
         self.assertNotRegex(source, r"(?m)^\s+path:\s*output/\s*$")
         self.assertIn("retention-days: 1", source)
