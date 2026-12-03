@@ -68,6 +68,14 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             [(1, "token-primary", "primary-user"), (2, "token-two", "second-user")],
         )
 
+    def test_unresolved_primary_account_identity_is_retryable(self):
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError("Kaggle authenticated, but the CLI did not expose the account username.")
+        ))
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError("Kaggle CLI could not read its authenticated account configuration.")
+        ))
+
     def test_credential_order_rotates_by_workflow_run_number(self):
         profiles = [
             {"slot": 1, "token": "a", "username": "u1"},
