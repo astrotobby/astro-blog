@@ -68,6 +68,14 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             [(1, "token-primary", "primary-user"), (2, "token-two", "second-user")],
         )
 
+    def test_kaggle_active_batch_gpu_session_limit_is_retryable(self):
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError(
+                "Kaggle rejected this MuseTalk submission because the account already "
+                "has the maximum of two batch GPU sessions active."
+            )
+        ))
+
     def test_unresolved_primary_account_identity_is_retryable(self):
         self.assertTrue(batch._is_credential_or_capacity_failure(
             RuntimeError("Kaggle authenticated, but the CLI did not expose the account username.")
