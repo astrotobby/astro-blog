@@ -4,7 +4,7 @@
 
 Sync-3 runs on Sync Labs' hosted infrastructure. The long-form runner no longer needs
 an NVIDIA GPU, CUDA, a 15 GB checkpoint download, or a dedicated self-hosted GPU
-machine. The pipeline continues to use only the two approved Kling presenter clips.
+machine. The pipeline continues to use only the approved natural black-shirt Kling presenter clip.
 
 The integration processes each presenter shot against its own narration excerpt. It
 does not concatenate unrelated speech, loop/boomerang the Kling source, or fall back
