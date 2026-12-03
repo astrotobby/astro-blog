@@ -69,14 +69,15 @@ def _credential_profiles() -> list[dict[str, Any]]:
 def _ordered_credential_profiles(
     profiles: list[dict[str, Any]], run_number: str | int | None = None
 ) -> list[dict[str, Any]]:
-    """Rotate the first credential by GitHub workflow run number."""
-    if not profiles:
-        return []
-    try:
-        index = max(0, int(run_number or 1) - 1) % len(profiles)
-    except (TypeError, ValueError):
-        index = 0
-    return profiles[index:] + profiles[:index]
+    """Return credentials in the owner's fixed preferred order.
+
+    Keep the secondary Kaggle accounts ahead of the primary account so every
+    workflow run tries 2 -> 3 -> 4 -> 5 -> 6 -> 1. The run number is accepted
+    for backwards compatibility but never changes this priority.
+    """
+    del run_number
+    priority = {2: 0, 3: 1, 4: 2, 5: 3, 6: 4, 1: 5}
+    return sorted(profiles, key=lambda profile: priority.get(int(profile.get("slot", 999)), 999))
 
 
 def _redact_kaggle_secrets(value: str) -> str:
