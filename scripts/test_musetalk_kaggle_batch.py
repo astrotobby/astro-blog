@@ -22,9 +22,9 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
     def test_missing_kaggle_token_fails_closed_before_remote_calls(self):
         with patch.dict(os.environ, {}, clear=True):
             with patch.object(batch, "_run") as kaggle_call:
-                with self.assertRaisesRegex(RuntimeError, "KAGGLE_API_TOKEN is missing") as raised:
+                with self.assertRaisesRegex(RuntimeError, "requires at least one configured Kaggle token/account pair") as raised:
                     batch.generate_batch([])
-                self.assertIn("repository running this workflow", str(raised.exception))
+                self.assertIn("KAGGLE_API_TOKEN", str(raised.exception))
                 kaggle_call.assert_not_called()
 
     def test_blog_to_video_workflow_passes_kaggle_secret_to_render_pipeline(self):
