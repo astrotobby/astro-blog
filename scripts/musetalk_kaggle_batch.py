@@ -104,7 +104,8 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         r"permission.{0,50}denied|rate.?limit|too many requests|quota|"
         r"maximum batch gpu session count|gpu.{0,30}(?:limit|quota|capacity|unavailable)|"
         r"capacity.{0,30}(?:unavailable|exhausted)|service unavailable|"
-        r"temporarily unavailable|connection reset|connection aborted|timed? out|timeout",
+        r"temporarily unavailable|connection reset|connection aborted|timed? out|timeout|"
+        r"could not read its authenticated account configuration|did not expose the account username",
         message,
         re.I,
     ))
