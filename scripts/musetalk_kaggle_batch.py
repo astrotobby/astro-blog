@@ -132,9 +132,11 @@ def _run(
     if result.returncode and result.stderr:
         print(_redact_kaggle_secrets(result.stderr[-6000:]), file=sys.stderr, flush=True)
     if check and result.returncode:
+        detail = _redact_kaggle_secrets((result.stderr or result.stdout or "").strip())
         raise RuntimeError(
             f"Kaggle command failed (exit {result.returncode}): "
             + " ".join(command[:3])
+            + (f" — {detail[-1200:]}" if detail else "")
         )
     return result
 
@@ -223,7 +225,11 @@ def _username() -> str:
             timeout=30,
         )
         if result.returncode:
-            raise RuntimeError("Kaggle CLI could not read its authenticated account configuration.")
+            detail = _redact_kaggle_secrets((result.stderr or result.stdout or "").strip())
+            raise RuntimeError(
+                "Kaggle CLI could not read its authenticated account configuration."
+                + (f" {detail[-800:]}" if detail else "")
+            )
         match = re.search(
             r"(?im)^\s*-?\s*username\s*:\s*([^\s]+)",
             result.stdout,
