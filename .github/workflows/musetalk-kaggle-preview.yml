@@ -17,19 +17,14 @@ on:
         default: "assets/influencer/kling/kling_20261125_VIDEO_A_medium_s_613_0.mp4"
         type: string
       narration_text:
-        description: "Short test sentence to speak (aim for 4–8 seconds)"
+        description: "Short reference-matched line (aim for 3–4 seconds; must fit the selected presenter clip)"
         required: true
-        default: "Welcome back. Create, learn, and grow together."
+        default: "AI video is currently leading the AI revolution."
         type: string
       voice:
         description: "Free Edge TTS voice used only to create the short test narration"
         required: true
         default: "en-US-GuyNeural"
-        type: string
-      bbox_shift:
-        description: "MuseTalk mouth openness adjustment (-9 to +9; positive values generally increase mouth opening)"
-        required: true
-        default: "0"
         type: string
 
 permissions:
@@ -65,9 +60,8 @@ jobs:
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           PRESENTER_VIDEO_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.presenter_video_path || 'assets/influencer/kling/kling_20261125_VIDEO_A_medium_s_613_0.mp4' }}
-          NARRATION_TEXT: ${{ github.event_name == 'workflow_dispatch' && inputs.narration_text || 'Welcome back. Create, learn, and grow together.' }}
+          NARRATION_TEXT: ${{ github.event_name == 'workflow_dispatch' && inputs.narration_text || 'AI video is currently leading the AI revolution.' }}
           TTS_VOICE: ${{ github.event_name == 'workflow_dispatch' && inputs.voice || 'en-US-GuyNeural' }}
-          BBOX_SHIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.bbox_shift || '0' }}
           RUN_ID: ${{ github.run_id }}
           RUN_WORK: ${{ runner.temp }}/musetalk-work
           DATA_DIR: ${{ runner.temp }}/musetalk-dataset
@@ -158,15 +152,14 @@ jobs:
 
           shutil.copy2(staged_video, dataset / "presenter.mp4")
           shutil.copy2(audio, dataset / "narration.mp3")
-          bbox_shift = int(os.environ.get("BBOX_SHIFT", "4"))
-          if not -9 <= bbox_shift <= 9:
-              raise SystemExit(f"bbox_shift must be between -9 and +9; got {bbox_shift}.")
-          (dataset / "lip_sync_settings.json").write_text(json.dumps({
-              "bbox_shift": bbox_shift,
-              "mouth_shape_policy": "preserve natural lip proportions; no post-render stretching",
-              "target": "slightly fuller vowel/jaw opening while keeping lip width natural"
+          shutil.copy2(root / "scripts" / "musetalk_streaming_patch.py", dataset / "musetalk_streaming_patch.py")
+          (dataset / "musetalk_manifest.json").write_text(json.dumps({
+              "tasks": [{
+                  "video": "presenter.mp4",
+                  "audio": "narration.mp3",
+                  "result_name": "musetalk_preview.mp4",
+              }]
           }, indent=2))
-          print(f"Prepared mouth-openness setting: bbox_shift={bbox_shift}")
           owner = os.environ["KAGGLE_OWNER"]
           run_id = os.environ["RUN_ID"]
           metadata = {
@@ -200,15 +193,27 @@ jobs:
           mkdir -p "$KERNEL_DIR" "$OUTPUT_DIR"
           export KERNEL_DIR
 
+          # Previous controlled preview runs can remain QUEUED after their
+          # GitHub wait window ends, consuming Kaggle's two batch-GPU slots.
+          # Clean up only the two known stale preview kernels created by this
+          # pipeline; do not touch unrelated user kernels.
+          for stale_kernel in \
+            "$OWNER/musetalk-preview-46280563078" \
+            "$OWNER/musetalk-preview-46262301333"; do
+            echo "Cleaning stale controlled preview kernel: $stale_kernel"
+            kaggle kernels status "$stale_kernel" 2>&1 || true
+            kaggle kernels delete -y "$stale_kernel" 2>&1 || true
+          done
+
           # Kaggle datasets are private by default; intentionally do not pass --public.
           kaggle datasets create -p "$DATA_DIR"
 
           # Dataset creation is asynchronous. Do not submit the notebook until Kaggle
-          # confirms the presenter, narration and mouth-openness settings are visible.
+          # confirms the presenter and narration files are visible.
           DATASET_READY=0
           for attempt in $(seq 1 30); do
             if FILES_OUTPUT="$(kaggle datasets files "$DATASET_ID" --page-size 20 2>&1)"; then
-              if echo "$FILES_OUTPUT" | grep -q "presenter.mp4" && echo "$FILES_OUTPUT" | grep -q "narration.mp3" && echo "$FILES_OUTPUT" | grep -q "lip_sync_settings.json"; then
+              if echo "$FILES_OUTPUT" | grep -q "presenter.mp4" && echo "$FILES_OUTPUT" | grep -q "narration.mp3"; then
                 DATASET_READY=1
                 echo "Private input dataset is ready:"
                 echo "$FILES_OUTPUT"
@@ -245,7 +250,32 @@ jobs:
               json.dumps(meta, indent=2)
           )
           PY
-          kaggle kernels push -p "$KERNEL_DIR" --accelerator NvidiaTeslaT4
+
+          # Reuse the production-tested guard: Kaggle can exit 0 even when it
+          # rejects a push because the account has reached its GPU-session cap.
+          # Never poll a kernel slug unless the CLI confirms successful submission.
+          # Slot release can lag behind kernel deletion, so retry the same
+          # controlled submission for up to 20 minutes before failing.
+          pushed=0
+          for push_attempt in $(seq 1 20); do
+            if KERNEL_ID="$KERNEL_ID" python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import musetalk_kaggle_batch as batch
+          batch._push_kernel(Path(os.environ["KERNEL_DIR"]), os.environ["KERNEL_ID"])
+          PY
+            then
+              pushed=1
+              break
+            fi
+            echo "Kaggle GPU submission slot unavailable ($push_attempt/20); retrying in 60 seconds."
+            sleep 60
+          done
+          if [[ "$pushed" -ne 1 ]]; then
+            echo "::error::Kaggle did not accept the MuseTalk submission after 20 slot retries."
+            exit 1
+          fi
 
           # Validate submitted metadata locally: kernels.pull -m uses GetKernel,
           # which returned 403 for an owner-created private kernel after push.
