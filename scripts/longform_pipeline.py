@@ -1510,13 +1510,25 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=load_config()
-    cfg["influencer"]["lipsync_backend"]="musetalk"
-    if cfg["influencer"].get("require_lipsync", True) and not os.environ.get("KAGGLE_API_TOKEN"):
+    cfg["influencer"]["lipsync_backend"]="sync_labs"
+    if cfg["influencer"].get("require_lipsync", True) and not os.environ.get("SYNC_API_KEY"):
         raise RuntimeError(
-            "The production influencer backend is MuseTalk 1.5, but AI-GEMS is missing "
-            "the KAGGLE_API_TOKEN Actions secret. Add the Kaggle token to astrotobby/AI-GEMS "
-            "Settings > Secrets and variables > Actions. No Wav2Lip or unsynchronized fallback is permitted."
+            "The production influencer backend is Sync Labs Sync-3, but AI-GEMS is missing "
+            "the SYNC_API_KEY Actions secret. Add it to astrotobby/AI-GEMS Settings > "
+            "Secrets and variables > Actions. No Wav2Lip or unsynchronized fallback is permitted."
         )
+    if cfg["influencer"].get("require_lipsync", True):
+        try:
+            spend_ceiling = float(os.environ.get("SYNC_LABS_MAX_SPEND_USD_PER_RUN", "0") or "0")
+        except ValueError as exc:
+            raise RuntimeError("SYNC_LABS_MAX_SPEND_USD_PER_RUN must be a number") from exc
+        if spend_ceiling <= 0:
+            raise RuntimeError(
+                "Sync Labs production is disabled until SYNC_LABS_MAX_SPEND_USD_PER_RUN is "
+                "set to an explicit positive USD ceiling. No generation request was submitted."
+            )
+        from influencer import warm_face_cache
+        warm_face_cache(cfg)
     cfg["visuals"]["scenes"]=28; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=6.5
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=True; cfg["influencer"]["ltx"]=False; cfg["motion_cards"]["enabled"]=False

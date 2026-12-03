@@ -95,7 +95,7 @@ class KlingInfluencerAssetsTests(unittest.TestCase):
         self.assertIn("presented = compose(montage, voiced, word_timings", renderer)
         self.assertNotIn("presented = compose(montage, voice, word_timings", renderer)
 
-    def test_longform_pipeline_uses_the_musetalk_25fps_cadence(self):
+    def test_longform_pipeline_uses_the_hosted_lipsync_25fps_cadence(self):
         pipeline = (ROOT / "scripts/longform_pipeline.py").read_text(encoding="utf-8")
         self.assertIn('cfg["video"]["fps"]=25', pipeline)
         self.assertNotIn('cfg["video"]["fps"]=24', pipeline)
@@ -104,7 +104,7 @@ class KlingInfluencerAssetsTests(unittest.TestCase):
         pipeline = (ROOT / "scripts/longform_pipeline.py").read_text(encoding="utf-8")
         self.assertIn('cfg["influencer"]["enabled"]=True', pipeline)
         self.assertIn('cfg["influencer"]["ltx"]=False', pipeline)
-        self.assertIn('cfg["influencer"]["lipsync_backend"]="musetalk"', pipeline)
+        self.assertIn('cfg["influencer"]["lipsync_backend"]="sync_labs"', pipeline)
         self.assertNotIn('cfg["influencer"]["enabled"]=False', pipeline)
 
 

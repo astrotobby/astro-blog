@@ -130,6 +130,43 @@ def plan_timeline(dur, looks, cfg, slug, words=None):
         near = [g for g in gaps if abs(g - t) <= 0.7]
         return min(near, key=lambda g: abs(g - t)) if near else t
 
+    backend = str(inf.get("lipsync_backend", "wav2lip")).strip().lower()
+    if backend == "sync_labs":
+        sync_cfg = inf.get("sync_labs", {})
+        max_segments = max(1, int(sync_cfg.get("max_segments_per_variant", 2)))
+        a_min, a_max = float(a_rng[0]), float(a_rng[1])
+        opening = min(a_max, max(a_min, snap(rng.uniform(a_min, a_max))))
+        a_rolls = [{"kind": "A", "t0": 0.0, "t1": opening}]
+        if max_segments >= 2 and dur >= 2 * a_min + min_seg:
+            closing_duration = rng.uniform(a_min, a_max)
+            closing_start = dur - closing_duration
+            candidates = [
+                gap for gap in gaps
+                if a_min <= dur - gap <= a_max
+                and gap - opening >= min_seg
+                and abs(gap - closing_start) <= 0.7
+            ]
+            if candidates:
+                closing_start = min(candidates, key=lambda gap: abs(gap - (dur - closing_duration)))
+            closing_start = min(dur - a_min, max(opening + min_seg, closing_start))
+            a_rolls.append({"kind": "A", "t0": closing_start, "t1": dur})
+        segs = [a_rolls[0]]
+        if len(a_rolls) == 2:
+            segs.extend([
+                {"kind": "B", "t0": a_rolls[0]["t1"], "t1": a_rolls[1]["t0"]},
+                a_rolls[1],
+            ])
+        elif a_rolls[0]["t1"] < dur:
+            segs.append({"kind": "B", "t0": a_rolls[0]["t1"], "t1": dur})
+        for index, segment in enumerate(a_rolls):
+            segment["look"] = looks[index % len(looks)] if looks else None
+            segment["close"] = index == len(a_rolls) - 1
+        log("timeline: " + " | ".join(
+            f"{s['kind']}{'/' + s['look']['id'] if s['kind'] == 'A' and s.get('look') else ''} "
+            f"{s['t1'] - s['t0']:.1f}s" for s in segs
+        ))
+        return segs
+
     segs, t, kind = [], 0.0, "A"
     while dur - t > 0.05:
         lo, hi = a_rng if kind == "A" else b_rng
@@ -367,6 +404,28 @@ def render_talking(plans, voices, cfg, fps):
     is split back into the timeline's frame-exact segments.
     """
     inf_cfg = cfg.get("influencer", {})
+    backend = str(inf_cfg.get("lipsync_backend", "wav2lip")).strip().lower()
+    if backend == "sync_labs":
+        from sync_labs_lipsync import build_jobs, generate_batch
+
+        jobs = build_jobs(plans, voices)
+        if not jobs:
+            raise RuntimeError("Sync Labs was selected but the timeline has no A-roll segments")
+        outputs = generate_batch(jobs, cfg)
+        talking = {
+            (job["tag"], int(job["index"])): outputs[job["id"]]
+            for job in jobs
+        }
+        if len(talking) != len(jobs):
+            raise RuntimeError("Sync Labs did not return every requested presenter segment")
+        log(f"Sync Labs {inf_cfg.get('sync_labs', {}).get('model', 'sync-3')}: "
+            f"{len(talking)} independent A-roll clips completed")
+        return talking
+    if backend not in {"musetalk", "wav2lip"}:
+        raise ValueError(
+            f"Unsupported influencer.lipsync_backend={backend!r}; "
+            "choose 'musetalk', 'sync_labs' or 'wav2lip'."
+        )
     talking = _render_ltx(plans, voices, cfg)
     by_look = {}
     for tag, segments in plans.items():
@@ -616,6 +675,8 @@ def compose(montage, voice, words, total, size, fps, cfg, slug, tag, out):
     retained as a compact picture-in-picture. There is no presenter-free interval.
     """
     inf = cfg.get("influencer", {})
+    backend = str(inf.get("lipsync_backend", "wav2lip")).strip().lower()
+    sync_labs_mode = backend == "sync_labs"
     looks = pick_looks(load_looks(cfg), slug, int(inf.get("looks_per_video", 3)))
     if not looks:
         if inf.get("require_lipsync", False):
@@ -629,7 +690,7 @@ def compose(montage, voice, words, total, size, fps, cfg, slug, tag, out):
         )
 
     segs = plan_timeline(total, looks, cfg, f"{slug}|{tag}", words)
-    if inf.get("require_lipsync", False):
+    if inf.get("require_lipsync", False) and not sync_labs_mode:
         missing = [i for i, segment in enumerate(segs) if not segment.get("look")]
         if missing:
             raise RuntimeError(f"Presenter must be present in every segment; missing indexes: {missing}")
@@ -654,6 +715,15 @@ def compose(montage, voice, words, total, size, fps, cfg, slug, tag, out):
             build_aroll(presenter, segment["look"], size, fps, seg_dur,
                         segment.get("close", False), dst, cfg)
         else:
+            if sync_labs_mode:
+                _run([
+                    "ffmpeg", "-y", "-v", "error", "-ss", f"{f0 / fps:.3f}",
+                    "-i", str(montage), "-an", "-frames:v", str(frames),
+                    "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "16", "-pix_fmt", "yuv420p", dst.name,
+                ], cwd=OUT)
+                files.append((dst, frames))
+                continue
             if presenter is None:
                 if inf.get("require_lipsync", False):
                     raise RuntimeError(f"Presenter PiP segment {tag}/{i} has no synchronized clip")
@@ -665,7 +735,7 @@ def compose(montage, voice, words, total, size, fps, cfg, slug, tag, out):
             build_broll_with_presenter(
                 montage, presenter, size, fps, segment["t0"], seg_dur, dst, cfg
             )
-        if inf.get("require_lipsync", False) and (
+        if inf.get("require_lipsync", False) and not sync_labs_mode and (
             not dst.is_file() or dst.stat().st_size < 1000
         ):
             raise RuntimeError(f"Presenter composition failed for segment {tag}/{i}")
@@ -690,7 +760,7 @@ def compose(montage, voice, words, total, size, fps, cfg, slug, tag, out):
         "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", out.name,
     ], cwd=OUT)
     presenter_frames = sum(frames for _, frames in files)
-    if inf.get("require_lipsync", False) and presenter_frames != total_frames:
+    if inf.get("require_lipsync", False) and not sync_labs_mode and presenter_frames != total_frames:
         raise RuntimeError(
             f"Presenter coverage is incomplete: {presenter_frames}/{total_frames} frames"
         )
@@ -707,9 +777,13 @@ def warm_face_cache(cfg):
     """Detect and cache the face boxes of every look's moving clip (committed under
     assets/influencer/facecache), so renders lip-sync without re-running detection.
     Builds each face source exactly as render_talking() does, so the cache keys match."""
+    backend = str(cfg.get("influencer", {}).get("lipsync_backend", "wav2lip")).lower()
+    if backend == "sync_labs":
+        from sync_labs_lipsync import preflight
+        preflight(cfg, load_looks(cfg))
+        return
     from avatar_lipsync import warm_face_cache as warm
     fps = cfg["video"]["fps"]
-    backend = str(cfg.get("influencer", {}).get("lipsync_backend", "wav2lip")).lower()
     if backend == "musetalk":
         log("MuseTalk uses original frames directly; Wav2Lip face-cache warmup is skipped.")
         return

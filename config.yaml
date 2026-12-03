@@ -192,10 +192,10 @@ avatar:
 # Wav2Lip settings (timeout) come from the avatar: section above.
 influencer:
   enabled: true
-  lipsync_backend: "musetalk"      # MuseTalk 1.5 on Kaggle free GPU; no silent Wav2Lip fallback
+  lipsync_backend: "sync_labs"     # hosted Sync-3; no Kaggle GPU or silent fallback
   looks_file: "assets/influencer/looks.yaml"
   looks_per_video: 1               # one approved natural moving look for the same presenter identity
-  aroll_seconds: [4.0, 5.5]        # on-camera segment length range
+  aroll_seconds: [4.0, 4.8]        # keep excerpts within the ~5.04s approved Kling clip
   broll_seconds: [12.0, 20.0]       # supporting visuals play with the presenter kept in PiP
   min_segment: 4.0                 # never leave a shorter sliver at the end
   pip_height_frac: 0.36            # presenter inset is ~36% of frame height
@@ -206,9 +206,15 @@ influencer:
   push_in: 0.025                   # slow push-in over each on-camera shot
   handheld_px: 4                   # subtle handheld drift (0 = locked-off tripod)
   require_lipsync: true             # fail the render rather than show a visibly mismatched narrator
+  sync_labs:
+    model: "sync-3"
+    max_segments_per_variant: 2     # opening and closing only; middle remains ordinary B-roll
+    max_unit_rate_usd: 0.1334
+    input_limit_seconds: 15.0
+    local_input_limit_mb: 20
   # Use only the approved Kling clips in assets/influencer/looks.yaml.
-  # MuseTalk 1.5 synchronizes every A-roll and B-roll PiP presenter interval on Kaggle's free GPU.
-  # The presenter is full-screen for A-roll and remains visible in a compact inset during B-roll.
+  # Sync-3 synchronizes the opening and closing A-roll clips on hosted infrastructure.
+  # The middle of each master remains ordinary B-roll; no unsynchronized presenter is shown.
   ltx: false
   ltx_max_segments: 0
 
