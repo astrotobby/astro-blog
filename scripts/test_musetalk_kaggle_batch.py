@@ -85,21 +85,30 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             RuntimeError("Kaggle CLI could not read its authenticated account configuration.")
         ))
 
-    def test_credential_order_rotates_by_workflow_run_number(self):
+    def test_credential_order_is_fixed_and_independent_of_workflow_run_number(self):
         profiles = [
             {"slot": 1, "token": "a", "username": "u1"},
-            {"slot": 2, "token": "b", "username": "u2"},
+            {"slot": 6, "token": "f", "username": "u6"},
             {"slot": 3, "token": "c", "username": "u3"},
+            {"slot": 5, "token": "e", "username": "u5"},
+            {"slot": 2, "token": "b", "username": "u2"},
+            {"slot": 4, "token": "d", "username": "u4"},
         ]
-        ordered = batch._ordered_credential_profiles(profiles, "2")
-        self.assertEqual([item["slot"] for item in ordered], [2, 3, 1])
+        for run_number in ("1", "2", "206", "999"):
+            ordered = batch._ordered_credential_profiles(profiles, run_number)
+            self.assertEqual([item["slot"] for item in ordered], [2, 3, 4, 5, 6, 1])
+
+        sparse = batch._ordered_credential_profiles(
+            [{"slot": 1}, {"slot": 4}, {"slot": 2}, {"slot": 6}]
+        )
+        self.assertEqual([item["slot"] for item in sparse], [2, 4, 6, 1])
 
     def test_batch_retries_next_kaggle_profile_after_rate_limit(self):
         seen = []
 
         def attempt(tasks, output_dir=None):
             seen.append((os.environ.get("KAGGLE_API_TOKEN"), os.environ.get("KAGGLE_USERNAME")))
-            if os.environ.get("KAGGLE_API_TOKEN") == "token-primary":
+            if os.environ.get("KAGGLE_API_TOKEN") == "token-two":
                 raise RuntimeError("429 Too Many Requests; account rate limit")
             return {"look": Path("/tmp/musetalk-output.mp4")}
 
@@ -111,6 +120,8 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             "KAGGLE_USERNAME": "primary-user",
             "KAGGLE_API_TOKEN_2": "token-two",
             "KAGGLE_USERNAME_2": "second-user",
+            "KAGGLE_API_TOKEN_3": "token-three",
+            "KAGGLE_USERNAME_3": "third-user",
         }
         with (
             patch.dict(os.environ, values, clear=True),
@@ -120,8 +131,8 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             result = batch.generate_batch([{"id": "look"}])
         self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
         self.assertEqual(seen, [
-            ("token-primary", "primary-user"),
             ("token-two", "second-user"),
+            ("token-three", "third-user"),
         ])
         self.assertEqual(os.environ.get("KAGGLE_API_TOKEN"), original_token)
         self.assertEqual(os.environ.get("KAGGLE_USERNAME"), original_username)
