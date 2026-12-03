@@ -100,7 +100,7 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         return True
     message = str(exc)
     return bool(re.search(
-        r"\\b(?:401|403|429|500|502|503|504)\\b|unauthori[sz]ed|forbidden|"
+        r"\b(?:401|403|429|500|502|503|504)\b|unauthori[sz]ed|forbidden|"
         r"permission.{0,50}denied|rate.?limit|too many requests|quota|"
         r"maximum batch gpu session count|gpu.{0,30}(?:limit|quota|capacity|unavailable)|"
         r"capacity.{0,30}(?:unavailable|exhausted)|service unavailable|"
@@ -108,9 +108,6 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         message,
         re.I,
     ))
-
-
-def _run(
 
 
 def _run(
