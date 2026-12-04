@@ -2,7 +2,7 @@
 
 ## Current project status
 
-The production config currently keeps the old Hugging Face LTX-2 Gradio path disabled (\`influencer.ltx: false\`, \`ltx_max_segments: 0\`). That path is not proof of LTX-2.5 support. The established MuseTalk 1.5 path remains the production lip-sync route when a free Kaggle GPU session is actually available.
+The production config currently keeps the old Hugging Face LTX-2 Gradio path disabled (`influencer.ltx: false`, `ltx_max_segments: 0`). That path is not proof of LTX-2.5 support. The established MuseTalk 1.5 path remains the production lip-sync route when a free Kaggle GPU session is actually available.
 
 ## Official LTX-2.5 requirements
 
@@ -29,14 +29,14 @@ These are third-party notebook implementations. Their advertised dual-T4 support
 
 Run:
 
-\`\`\`bash
+```bash
 python scripts/ltx25_preflight.py --json
-\`\`\`
+```
 
 The report distinguishes:
-- \`official_minimum_met\`: one GPU has at least 32 GiB VRAM, with 32 GiB RAM and 100 GiB free disk.
-- \`community_dual_gpu_trial_candidate\`: two GPUs have at least 14 GiB each, with 32 GiB RAM and 100 GiB free disk. This is only a manual experiment candidate; aggregate VRAM is not official compatibility proof.
-- \`not_ready\`: the environment does not meet either profile.
+- `official_minimum_met`: one GPU has at least 32 GiB VRAM, with 32 GiB RAM and 100 GiB free disk.
+- `community_dual_gpu_trial_candidate`: two GPUs have at least 14 GiB each, with 32 GiB RAM and 100 GiB free disk. This is only a manual experiment candidate; aggregate VRAM is not official compatibility proof.
+- `not_ready`: the environment does not meet either profile.
 
 A successful preflight still does not prove that model loading or a render works.
 
