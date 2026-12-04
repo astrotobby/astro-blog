@@ -7,9 +7,9 @@ The project now includes [`notebooks/musetalk_free_colab_fallback.ipynb`](notebo
 1. Open the notebook in [Google Colab](https://colab.research.google.com/github/astrotobby/astro-blog/blob/main/notebooks/musetalk_free_colab_fallback.ipynb) while signed into the Google account whose Drive should hold the assets.
 2. Select **Runtime → Change runtime type → T4 GPU** if the account is offered one.
 3. Run notebook cells in order and authorize the Google Drive mount.
-4. Place the approved presenter MP4 and narration WAV/MP3 under `MyDrive/LongformStudio/input`.
-5. For multiple presenter/audio pairs, place a `musetalk_manifest.json` in that same folder. The manifest stores relative file paths; it contains no tokens.
-6. Download/copy validated renders from `MyDrive/LongformStudio/outputs/<run_id>` into the private production handoff only after human QA.
+4. For the quickest quality check, leave `MyDrive/LongformStudio/input` empty. The notebook will download the project's already-approved `kling_studio_front` presenter clip and generate a short free Edge TTS narration sample. The clip is public repository media; the generated narration and result remain in your private Drive.
+5. To test your own presenter, place an MP4 plus its matching WAV/MP3 in the input folder. For multiple pairs, add a `musetalk_manifest.json` with relative paths; it contains no tokens.
+6. Watch the validated MP4 displayed at the end of the notebook or open it from `MyDrive/LongformStudio/outputs/<run_id>`. Review it before copying it into the private production handoff.
 
 ## What this does and does not do
 
