@@ -179,6 +179,32 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             + [("token-primary", "primary-user")],
         )
 
+    def test_all_retryable_profile_failures_are_reported_as_pool_exhaustion(self):
+        values = {
+            "KAGGLE_API_TOKEN_2": "token-two",
+            "KAGGLE_USERNAME_2": "second-user",
+            "KAGGLE_API_TOKEN_3": "token-three",
+            "KAGGLE_USERNAME_3": "third-user",
+        }
+        with (
+            patch.dict(os.environ, values, clear=True),
+            patch.object(
+                batch,
+                "_generate_batch_once",
+                side_effect=RuntimeError("Maximum weekly GPU quota reached"),
+            ) as attempt,
+            patch("builtins.print"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "All configured Kaggle credential slots failed"
+            ) as raised:
+                batch.generate_batch([{"id": "look"}])
+
+        self.assertEqual(attempt.call_count, 2)
+        self.assertIn("slot 2", str(raised.exception))
+        self.assertIn("slot 3", str(raised.exception))
+        self.assertIn("Maximum weekly GPU quota reached", str(raised.exception))
+
     def test_non_retryable_render_error_does_not_rotate_credentials(self):
         with (
             patch.dict(os.environ, {
