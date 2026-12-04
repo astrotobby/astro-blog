@@ -916,7 +916,16 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
                 safe_message = _redact_kaggle_secrets(str(exc))[:1200]
                 failures.append(f"slot {profile['slot']}: {type(exc).__name__}: {safe_message}")
                 has_next = index + 1 < len(ordered)
-                if not has_next or not _is_credential_or_capacity_failure(exc):
+                retryable = _is_credential_or_capacity_failure(exc)
+                if not has_next and retryable:
+                    # Record pool-wide exhaustion explicitly so the AI-GEMS
+                    # scheduler can distinguish one account's quota failure
+                    # from every configured account being unavailable.
+                    raise RuntimeError(
+                        "All configured Kaggle credential slots failed: "
+                        + " | ".join(failures)
+                    ) from None
+                if not has_next or not retryable:
                     raise RuntimeError(
                         f"Kaggle MuseTalk attempt on credential slot {profile['slot']} failed: "
                         f"{safe_message}"
