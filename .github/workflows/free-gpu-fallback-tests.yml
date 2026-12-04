@@ -1,0 +1,46 @@
+name: Free GPU fallback contract tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/ltx25_preflight.py"
+      - "scripts/test_ltx25_preflight.py"
+      - "scripts/test_colab_notebook_contract.py"
+      - "notebooks/musetalk_free_colab_fallback.ipynb"
+      - "LTX25_EXPERIMENT_READINESS.md"
+      - "COLAB_FREE_FALLBACK.md"
+      - ".github/workflows/free-gpu-fallback-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/ltx25_preflight.py"
+      - "scripts/test_ltx25_preflight.py"
+      - "scripts/test_colab_notebook_contract.py"
+      - "notebooks/musetalk_free_colab_fallback.ipynb"
+      - "LTX25_EXPERIMENT_READINESS.md"
+      - "COLAB_FREE_FALLBACK.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile preflight and test scripts
+        run: |
+          python -m py_compile \
+            scripts/ltx25_preflight.py \
+            scripts/test_ltx25_preflight.py \
+            scripts/test_colab_notebook_contract.py
+      - name: Test LTX-2.5 hardware classification
+        run: python -m unittest discover -s scripts -p "test_ltx25_preflight.py" -v
+      - name: Test the Colab notebook safety contract
+        run: python scripts/test_colab_notebook_contract.py

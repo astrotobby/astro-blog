@@ -55,3 +55,8 @@ This automated job is a repeatable **preview pipeline**, not yet an unattended d
 The notebook creates a seeded Python 3.10 virtual environment (including `pip`), installs the pinned PyTorch CUDA 11.8 build, MuseTalk requirements, and documented OpenMMLab components. The upstream `musetalk/whisper` source folder has no Python package metadata, so the workflow does not attempt an editable pip install; inference uses `transformers.WhisperModel`. It adds `musetalk/utils` to `PYTHONPATH` for MuseTalk's bundled `face_detection` module, and validates CUDA and imports before downloading weights or starting inference.
 
 The notebook uses the official MuseTalk repository and MuseTalk 1.5 inference entry point: https://github.com/TMElyralab/MuseTalk
+
+
+## Manual Google Colab fallback
+
+A private, user-started Google Colab alternative is documented in [COLAB_FREE_FALLBACK.md](COLAB_FREE_FALLBACK.md). It reuses MuseTalk 1.5 and Drive-based inputs/outputs; it is not an unattended GitHub Actions worker and does not publish to YouTube. Kaggle remains the primary production GPU path.
