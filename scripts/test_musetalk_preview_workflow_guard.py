@@ -23,7 +23,7 @@ class MuseTalkPreviewWorkflowGuardTests(unittest.TestCase):
         start = self.source.index('PUSH_LOG="$RUNNER_TEMP/kaggle-kernel-push.log"')
         end = self.source.index('if [[ "$pushed" -ne 1 ]]; then', start)
         submit_loop = self.source[start:end]
-        self.assertIn("maximum weekly GPU quota", submit_loop.lower())
+        self.assertIn("maximum weekly gpu quota", submit_loop.lower())
         self.assertIn("weekly GPU quota", submit_loop)
         self.assertRegex(submit_loop, r"(?s)if grep .*weekly GPU quota.*?exit 1\s+fi")
         self.assertLess(
