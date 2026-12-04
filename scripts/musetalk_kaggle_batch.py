@@ -37,11 +37,11 @@ MUSE_TALK_INPUT_FPS = 25
 # The secrets remain in the Actions environment and are never written to disk.
 KAGGLE_TOKEN_ENV_NAMES = tuple(
     "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
-    for slot in range(1, 7)
+    for slot in range(1, 13)
 )
 KAGGLE_USERNAME_ENV_NAMES = tuple(
     "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
-    for slot in range(1, 7)
+    for slot in range(1, 13)
 )
 _REDACTION_TOKENS: tuple[str, ...] = ()
 
@@ -72,11 +72,11 @@ def _ordered_credential_profiles(
     """Return credentials in the owner's fixed preferred order.
 
     Keep the secondary Kaggle accounts ahead of the primary account so every
-    workflow run tries 2 -> 3 -> 4 -> 5 -> 6 -> 1. The run number is accepted
-    for backwards compatibility but never changes this priority.
+    workflow run tries slots 2 through 12, then slot 1. The run number is
+    accepted for backwards compatibility but never changes this priority.
     """
     del run_number
-    priority = {2: 0, 3: 1, 4: 2, 5: 3, 6: 4, 1: 5}
+    priority = {slot: index for index, slot in enumerate([*range(2, 13), 1])}
     return sorted(profiles, key=lambda profile: priority.get(int(profile.get("slot", 999)), 999))
 
 
@@ -887,7 +887,7 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
         raise RuntimeError(
             "MuseTalk requires at least one configured Kaggle token/account pair. "
             "Set KAGGLE_API_TOKEN with KAGGLE_USERNAME, and optionally add matching "
-            "KAGGLE_API_TOKEN_2.._6 / KAGGLE_USERNAME_2.._6 GitHub Actions secrets."
+            "KAGGLE_API_TOKEN_2.._12 / KAGGLE_USERNAME_2.._12 GitHub Actions secrets."
         )
 
     ordered = _ordered_credential_profiles(profiles, os.environ.get("GITHUB_RUN_NUMBER"))
