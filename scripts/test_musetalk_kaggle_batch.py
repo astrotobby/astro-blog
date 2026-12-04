@@ -69,6 +69,19 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             [(1, "token-primary", "primary-user"), (2, "token-two", "second-user")],
         )
 
+    def test_credential_pool_supports_all_twelve_matched_profiles(self):
+        values = {}
+        for slot in range(1, 13):
+            token_name = "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
+            username_name = "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
+            values[token_name] = f"token-{slot}"
+            values[username_name] = f"user-{slot}"
+        with patch.dict(os.environ, values, clear=True):
+            profiles = batch._credential_profiles()
+            ordered = batch._ordered_credential_profiles(profiles)
+        self.assertEqual([p["slot"] for p in profiles], list(range(1, 13)))
+        self.assertEqual([p["slot"] for p in ordered], [*range(2, 13), 1])
+
     def test_kaggle_active_batch_gpu_session_limit_is_retryable(self):
         self.assertTrue(batch._is_credential_or_capacity_failure(
             RuntimeError(
@@ -96,7 +109,7 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ]
         for run_number in ("1", "2", "206", "999"):
             ordered = batch._ordered_credential_profiles(profiles, run_number)
-            self.assertEqual([item["slot"] for item in ordered], [2, 3, 4, 5, 6, 1])
+            self.assertEqual([item["slot"] for item in ordered], [*range(2, 13), 1])
 
         sparse = batch._ordered_credential_profiles(
             [{"slot": 1}, {"slot": 4}, {"slot": 2}, {"slot": 6}]
