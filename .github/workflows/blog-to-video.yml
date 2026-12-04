@@ -160,6 +160,37 @@ jobs:
           restore-keys: |
             blog2video-state-
 
+      # Read the canonical AI-GEMS quota ledger so both automatic long-form
+      # entry points share the same owner-confirmed free-GPU safety lock.
+      - name: Checkout AI-GEMS quota ledger
+        uses: actions/checkout@v4
+        with:
+          repository: astrotobby/AI-GEMS
+          ref: main
+          path: ai-gems
+          persist-credentials: false
+
+      - name: Check free Kaggle GPU quota quarantine
+        id: kaggle_quota_guard
+        env:
+          MUSE_TALK_GPU_QUOTA_RESET_AT: ${{ vars.MUSE_TALK_GPU_QUOTA_RESET_AT }}
+        working-directory: ai-gems
+        run: |
+          set +e
+          python .github/scripts/check_musetalk_quota_guard.py
+          guard_status=$?
+          set -e
+          if [ "$guard_status" -eq 0 ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            echo "Blog-to-video was safely skipped: the shared AI-GEMS ledger still records Kaggle weekly GPU quota exhaustion and no newer owner-confirmed reset." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install Kaggle CLI for required MuseTalk inference
+        if: steps.kaggle_quota_guard.outputs.allowed == 'true'
+        run: python -m pip install --disable-pip-version-check kaggle
+
       - name: Determine changed posts
         id: diff
         run: |
@@ -180,8 +211,10 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
 
       - name: Run pipeline
+        if: steps.kaggle_quota_guard.outputs.allowed == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KAGGLE_USERNAME: ${{ vars.KAGGLE_USERNAME }}
           # MuseTalk is mandatory for presenter lip-sync; never fall back if absent.
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           # Accept the correct name OR the earlier mis-typed name (correct wins).

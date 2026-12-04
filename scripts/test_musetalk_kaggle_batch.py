@@ -53,6 +53,62 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             run_step,
         )
 
+    def test_blog_to_video_installs_kaggle_cli_and_maps_primary_account_username(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "blog-to-video.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}",
+            workflow,
+        )
+        self.assertIn(
+            "KAGGLE_USERNAME: ${{ vars.KAGGLE_USERNAME }}",
+            workflow,
+        )
+        self.assertIn(
+            "python -m pip install --disable-pip-version-check kaggle",
+            workflow,
+        )
+        run_start = next(
+            index for index, line in enumerate(workflow.splitlines())
+            if line.strip() == "- name: Run pipeline"
+        )
+        lines = workflow.splitlines()
+        run_end = next(
+            (
+                index for index in range(run_start + 1, len(lines))
+                if lines[index].startswith("      - name:")
+            ),
+            len(lines),
+        )
+        run_step = "\\n".join(lines[run_start:run_end])
+        self.assertIn(
+            "if: steps.kaggle_quota_guard.outputs.allowed == 'true'",
+            run_step,
+        )
+
+    def test_blog_to_video_checks_shared_quota_guard_before_kaggle_cli_or_pipeline(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "blog-to-video.yml"
+        ).read_text(encoding="utf-8")
+        checkout = workflow.index("repository: astrotobby/AI-GEMS")
+        guard = workflow.index("python .github/scripts/check_musetalk_quota_guard.py")
+        install = workflow.index("python -m pip install --disable-pip-version-check kaggle")
+        pipeline = workflow.index("- name: Run pipeline")
+        self.assertLess(checkout, guard)
+        self.assertLess(guard, install)
+        self.assertLess(install, pipeline)
+        self.assertIn(
+            "MUSE_TALK_GPU_QUOTA_RESET_AT: ${{ vars.MUSE_TALK_GPU_QUOTA_RESET_AT }}",
+            workflow,
+        )
+
     def test_credential_profiles_pair_tokens_with_their_account_usernames(self):
         values = {
             "KAGGLE_API_TOKEN": "token-primary",
