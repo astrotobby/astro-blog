@@ -1,15 +1,15 @@
 # Manual free Google Colab fallback for MuseTalk 1.5
 
-The project now includes [\`notebooks/musetalk_free_colab_fallback.ipynb\`](notebooks/musetalk_free_colab_fallback.ipynb), a user-started alternative for the current MuseTalk 1.5 inference stage.
+The project now includes [`notebooks/musetalk_free_colab_fallback.ipynb`](notebooks/musetalk_free_colab_fallback.ipynb), a user-started alternative for the current MuseTalk 1.5 inference stage.
 
 ## Run it
 
 1. Open the notebook in [Google Colab](https://colab.research.google.com/github/astrotobby/astro-blog/blob/main/notebooks/musetalk_free_colab_fallback.ipynb) while signed into the Google account whose Drive should hold the assets.
 2. Select **Runtime → Change runtime type → T4 GPU** if the account is offered one.
 3. Run notebook cells in order and authorize the Google Drive mount.
-4. Place the approved presenter MP4 and narration WAV/MP3 under \`MyDrive/LongformStudio/input\`.
-5. For multiple presenter/audio pairs, place a \`musetalk_manifest.json\` in that same folder. The manifest stores relative file paths; it contains no tokens.
-6. Download/copy validated renders from \`MyDrive/LongformStudio/outputs/<run_id>\` into the private production handoff only after human QA.
+4. Place the approved presenter MP4 and narration WAV/MP3 under `MyDrive/LongformStudio/input`.
+5. For multiple presenter/audio pairs, place a `musetalk_manifest.json` in that same folder. The manifest stores relative file paths; it contains no tokens.
+6. Download/copy validated renders from `MyDrive/LongformStudio/outputs/<run_id>` into the private production handoff only after human QA.
 
 ## What this does and does not do
 
