@@ -67,17 +67,31 @@ def _credential_profiles() -> list[dict[str, Any]]:
 
 
 def _ordered_credential_profiles(
-    profiles: list[dict[str, Any]], run_number: str | int | None = None
+    profiles: list[dict[str, Any]],
+    run_number: str | int | None = None,
+    preferred_username: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return credentials in the owner's fixed preferred order.
+    """Prefer a known GPU-eligible account, then retain the fixed failover order.
 
-    Keep the secondary Kaggle accounts ahead of the primary account so every
-    workflow run tries slots 2 through 12, then slot 1. The run number is
-    accepted for backwards compatibility but never changes this priority.
+    The preferred account is configured by KAGGLE_PREFERRED_USERNAME. All other
+    profiles keep the existing order: slots 2 through 12, then slot 1. The run
+    number is accepted for backwards compatibility but does not change priority.
     """
     del run_number
+    preferred = (
+        preferred_username
+        if preferred_username is not None
+        else os.environ.get("KAGGLE_PREFERRED_USERNAME", "")
+    )
+    preferred = str(preferred or "").strip().casefold()
     priority = {slot: index for index, slot in enumerate([*range(2, 13), 1])}
-    return sorted(profiles, key=lambda profile: priority.get(int(profile.get("slot", 999)), 999))
+    return sorted(
+        profiles,
+        key=lambda profile: (
+            0 if preferred and str(profile.get("username") or "").strip().casefold() == preferred else 1,
+            priority.get(int(profile.get("slot", 999)), 999),
+        ),
+    )
 
 
 def _redact_kaggle_secrets(value: str) -> str:
@@ -106,6 +120,7 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         r"maximum batch gpu session count|maximum.{0,50}batch gpu sessions?|batch gpu sessions?|"
         r"gpu.{0,30}(?:limit|quota|capacity|unavailable)|"
         r"capacity.{0,30}(?:unavailable|exhausted)|service unavailable|"
+        r"phone.{0,30}verif(?:ication|y)|verif(?:y|ication).{0,30}phone|"
         r"temporarily unavailable|connection reset|connection aborted|timed? out|timeout|"
         r"could not read its authenticated account configuration|did not expose the account username",
         message,
