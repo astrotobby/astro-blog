@@ -1516,7 +1516,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["influencer"]["lipsync_backend"]="musetalk"
     if cfg["influencer"].get("require_lipsync", True):
         kaggle_slots = []
-        for slot in range(1, 7):
+        for slot in range(1, 13):
             token_name = "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
             username_name = "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
             has_token = bool(os.environ.get(token_name, "").strip())
@@ -1527,7 +1527,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
             raise RuntimeError(
                 "MuseTalk production requires at least one authorized Kaggle token/account pair. "
                 "Configure KAGGLE_API_TOKEN with KAGGLE_USERNAME and optionally matched "
-                "KAGGLE_API_TOKEN_2.._6 / KAGGLE_USERNAME_2.._6 Actions secrets."
+                "KAGGLE_API_TOKEN_2.._12 / KAGGLE_USERNAME_2.._12 Actions secrets."
             )
         log(f"MuseTalk free-GPU credential pool ready: {len(kaggle_slots)} profile(s); secrets remain hidden.")
         from influencer import warm_face_cache
