@@ -39,6 +39,14 @@ class ColabNotebookContractTests(unittest.TestCase):
         self.assertIn("len(task_specs) > 4", code)
         self.assertIn("result_name", code)
 
+    def test_empty_drive_input_builds_an_approved_presenter_quality_demo(self):
+        code = source(self.cells[4])
+        self.assertIn("not video_candidates and not audio_candidates", code)
+        self.assertIn("kling_20261125_VIDEO_A_medium_s_613_0.mp4", code)
+        self.assertIn("edge-tts>=7.0", code)
+        self.assertIn("en-US-GuyNeural", code)
+        self.assertIn("musetalk_preview_quality_demo.mp4", code)
+
     def test_private_output_is_validated_before_copy(self):
         code = source(self.cells[7])
         for marker in ("ffprobe", "Fraction(25, 1)", '{"video", "audio"}',
