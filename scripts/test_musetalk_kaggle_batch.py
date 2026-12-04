@@ -105,13 +105,35 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             for slot in slots
         ]
         for run_number in ("1", "2", "206", "999"):
-            ordered = batch._ordered_credential_profiles(profiles, run_number)
+            ordered = batch._ordered_credential_profiles(
+                profiles, run_number, preferred_username=""
+            )
             self.assertEqual([item["slot"] for item in ordered], [*range(2, 13), 1])
 
         sparse = batch._ordered_credential_profiles(
-            [{"slot": 1}, {"slot": 4}, {"slot": 2}, {"slot": 6}]
+            [{"slot": 1}, {"slot": 4}, {"slot": 2}, {"slot": 6}],
+            preferred_username="",
         )
         self.assertEqual([item["slot"] for item in sparse], [2, 4, 6, 1])
+
+    def test_verified_preferred_username_is_attempted_first_case_insensitively(self):
+        profiles = [
+            {"slot": 2, "token": "token-two", "username": "other-two"},
+            {"slot": 8, "token": "token-eight", "username": "TobbyGee"},
+            {"slot": 4, "token": "token-four", "username": "other-four"},
+            {"slot": 1, "token": "token-primary", "username": "primary"},
+        ]
+        with patch.dict(os.environ, {"KAGGLE_PREFERRED_USERNAME": "tobbygee"}, clear=True):
+            ordered = batch._ordered_credential_profiles(profiles)
+        self.assertEqual([item["slot"] for item in ordered], [8, 2, 4, 1])
+
+    def test_phone_verification_requirement_is_retryable_for_next_account(self):
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError("Phone verification is required before using Kaggle GPU accelerators.")
+        ))
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError("Please verify your phone number to enable GPU access.")
+        ))
 
     def test_batch_retries_next_kaggle_profile_after_rate_limit(self):
         seen = []
