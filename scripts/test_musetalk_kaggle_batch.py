@@ -99,13 +99,10 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ))
 
     def test_credential_order_is_fixed_and_independent_of_workflow_run_number(self):
+        slots = [1, 6, 3, 5, 2, 4, 12, 8, 10, 7, 11, 9]
         profiles = [
-            {"slot": 1, "token": "a", "username": "u1"},
-            {"slot": 6, "token": "f", "username": "u6"},
-            {"slot": 3, "token": "c", "username": "u3"},
-            {"slot": 5, "token": "e", "username": "u5"},
-            {"slot": 2, "token": "b", "username": "u2"},
-            {"slot": 4, "token": "d", "username": "u4"},
+            {"slot": slot, "token": f"token-{slot}", "username": f"user-{slot}"}
+            for slot in slots
         ]
         for run_number in ("1", "2", "206", "999"):
             ordered = batch._ordered_credential_profiles(profiles, run_number)
@@ -149,6 +146,38 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ])
         self.assertEqual(os.environ.get("KAGGLE_API_TOKEN"), original_token)
         self.assertEqual(os.environ.get("KAGGLE_USERNAME"), original_username)
+
+    def test_batch_fails_over_through_all_twelve_profiles_in_fixed_order(self):
+        seen = []
+
+        def attempt(tasks, output_dir=None):
+            token = os.environ.get("KAGGLE_API_TOKEN")
+            username = os.environ.get("KAGGLE_USERNAME")
+            seen.append((token, username))
+            if token != "token-primary":
+                raise RuntimeError("Kaggle weekly GPU quota exhausted")
+            return {"look": Path("/tmp/musetalk-output.mp4")}
+
+        values = {}
+        for slot in range(1, 13):
+            token_name = "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
+            username_name = "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
+            values[token_name] = "token-primary" if slot == 1 else f"token-{slot}"
+            values[username_name] = "primary-user" if slot == 1 else f"user-{slot}"
+
+        with (
+            patch.dict(os.environ, values, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=attempt),
+            patch("builtins.print"),
+        ):
+            result = batch.generate_batch([{"id": "look"}])
+
+        self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
+        self.assertEqual(
+            seen,
+            [(f"token-{slot}", f"user-{slot}") for slot in range(2, 13)]
+            + [("token-primary", "primary-user")],
+        )
 
     def test_non_retryable_render_error_does_not_rotate_credentials(self):
         with (
