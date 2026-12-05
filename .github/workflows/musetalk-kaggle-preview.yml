@@ -2,13 +2,8 @@
 name: MuseTalk free Kaggle preview
 
 on:
-  # One controlled private regression preview is triggered by this workflow update;
-  # subsequent GPU previews remain manual to protect free Kaggle quota.
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/musetalk-kaggle-preview.yml
-      - notebooks/musetalk_free_kaggle_test.ipynb
+  # GPU previews are manual-only. Merging code or CI changes must never submit
+  # another Kaggle kernel automatically, especially while free quota is constrained.
   workflow_dispatch:
     inputs:
       presenter_video_path:
@@ -257,8 +252,9 @@ jobs:
           # Slot release can lag behind kernel deletion, so retry the same
           # controlled submission for up to 20 minutes before failing.
           pushed=0
+          PUSH_LOG="$RUNNER_TEMP/kaggle-kernel-push.log"
           for push_attempt in $(seq 1 20); do
-            if KERNEL_ID="$KERNEL_ID" python - <<'PY'
+            if KERNEL_ID="$KERNEL_ID" python - <<'PY' >"$PUSH_LOG" 2>&1
           import os, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
@@ -269,7 +265,15 @@ jobs:
               pushed=1
               break
             fi
-            echo "Kaggle GPU submission slot unavailable ($push_attempt/20); retrying in 60 seconds."
+
+            # A weekly quota rejection is a hard account limit, not a temporary
+            # batch-slot race. Stop immediately: never repeat GPU submissions.
+            if grep -Eqi 'maximum weekly GPU quota|weekly GPU quota.{0,80}(reached|exhausted)|GPU quota.{0,80}(reached|exhausted)' "$PUSH_LOG"; then
+              echo "::error::Kaggle reports the weekly GPU quota is exhausted. Stopping without another submission attempt."
+              exit 1
+            fi
+
+            echo "Kaggle GPU submission slot unavailable ($push_attempt/20); retrying only the transient slot condition in 60 seconds."
             sleep 60
           done
           if [[ "$pushed" -ne 1 ]]; then
