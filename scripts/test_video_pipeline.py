@@ -877,7 +877,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 patch.object(generate_video, "_load_footage_history", return_value=history),
                 patch.object(generate_video, "_save_footage_history") as save_history,
                 patch.object(generate_video, "_fetch_scene", side_effect=[
-                    (str(repeated), {}, {"id": "pexels:copy", "provider": "Pexels"}),
+                    (str(repeated), {"alt_source": None}, {"id": "pexels:copy", "provider": "Pexels"}),
                     (str(unique), {}, {"id": "pixabay:unique", "provider": "Pixabay"}),
                 ]) as fetch,
             ):

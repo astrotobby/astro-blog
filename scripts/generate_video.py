@@ -1772,9 +1772,10 @@ def fetch_scene_assets(script, cfg, variant):
                 if source and source.get("id"):
                     used_clips.add(source["id"])
                     recent_ids.add(source["id"])
-                if meta and meta.get("alt_source", {}).get("id"):
-                    used_clips.add(meta["alt_source"]["id"])
-                    recent_ids.add(meta["alt_source"]["id"])
+                alt_source_meta = (meta or {}).get("alt_source") or {}
+                if alt_source_meta.get("id"):
+                    used_clips.add(alt_source_meta["id"])
+                    recent_ids.add(alt_source_meta["id"])
                 Path(asset).unlink(missing_ok=True)
                 if meta and meta.get("alt") and Path(meta["alt"]).exists():
                     Path(meta["alt"]).unlink(missing_ok=True)
