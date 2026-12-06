@@ -203,7 +203,12 @@ avatar:
 # missing is skipped (scripts/gen_influencer_looks.py generates missing stills).
 # Wav2Lip settings (timeout) come from the avatar: section above.
 influencer:
-  enabled: true
+  # DISABLED 2026-12-06: the Sync Labs presenter path is hard-wired to
+  # require_lipsync=true while no SYNC_API_KEY secret / spend budget exists, which
+  # aborts every render before upload (spend guard: $0.00 authorized). Stock-footage
+  # masters publish fine without it. Re-enable only after adding SYNC_API_KEY and
+  # SYNC_LABS_MAX_SPEND_USD_PER_RUN to the workflow env AND approving the cost.
+  enabled: false
   lipsync_backend: "sync_labs"     # hosted Sync-3; no Kaggle GPU or silent fallback
   looks_file: "assets/influencer/looks.yaml"
   looks_per_video: 1               # one approved natural moving look for the same presenter identity
