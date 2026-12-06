@@ -182,8 +182,31 @@ jobs:
       - name: Run pipeline
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          # MuseTalk is mandatory for presenter lip-sync; never fall back if absent.
+          # MuseTalk presenter lip-sync: pool of 12 Kaggle accounts (failover on quota).
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN_2: ${{ secrets.KAGGLE_API_TOKEN_2 }}
+          KAGGLE_USERNAME_2: ${{ secrets.KAGGLE_USERNAME_2 }}
+          KAGGLE_API_TOKEN_3: ${{ secrets.KAGGLE_API_TOKEN_3 }}
+          KAGGLE_USERNAME_3: ${{ secrets.KAGGLE_USERNAME_3 }}
+          KAGGLE_API_TOKEN_4: ${{ secrets.KAGGLE_API_TOKEN_4 }}
+          KAGGLE_USERNAME_4: ${{ secrets.KAGGLE_USERNAME_4 }}
+          KAGGLE_API_TOKEN_5: ${{ secrets.KAGGLE_API_TOKEN_5 }}
+          KAGGLE_USERNAME_5: ${{ secrets.KAGGLE_USERNAME_5 }}
+          KAGGLE_API_TOKEN_6: ${{ secrets.KAGGLE_API_TOKEN_6 }}
+          KAGGLE_USERNAME_6: ${{ secrets.KAGGLE_USERNAME_6 }}
+          KAGGLE_API_TOKEN_7: ${{ secrets.KAGGLE_API_TOKEN_7 }}
+          KAGGLE_USERNAME_7: ${{ secrets.KAGGLE_USERNAME_7 }}
+          KAGGLE_API_TOKEN_8: ${{ secrets.KAGGLE_API_TOKEN_8 }}
+          KAGGLE_USERNAME_8: ${{ secrets.KAGGLE_USERNAME_8 }}
+          KAGGLE_API_TOKEN_9: ${{ secrets.KAGGLE_API_TOKEN_9 }}
+          KAGGLE_USERNAME_9: ${{ secrets.KAGGLE_USERNAME_9 }}
+          KAGGLE_API_TOKEN_10: ${{ secrets.KAGGLE_API_TOKEN_10 }}
+          KAGGLE_USERNAME_10: ${{ secrets.KAGGLE_USERNAME_10 }}
+          KAGGLE_API_TOKEN_11: ${{ secrets.KAGGLE_API_TOKEN_11 }}
+          KAGGLE_USERNAME_11: ${{ secrets.KAGGLE_USERNAME_11 }}
+          KAGGLE_API_TOKEN_12: ${{ secrets.KAGGLE_API_TOKEN_12 }}
+          KAGGLE_USERNAME_12: ${{ secrets.KAGGLE_USERNAME_12 }}
           # Accept the correct name OR the earlier mis-typed name (correct wins).
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAN_BOT }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.TELCHAT_ID }}
