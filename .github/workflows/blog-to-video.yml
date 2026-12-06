@@ -146,7 +146,7 @@ jobs:
       # MuseTalk presenter lip-sync on Kaggle requires the Kaggle CLI.
       - name: Install Kaggle CLI for MuseTalk batch
         continue-on-error: true
-        run: pip install kaggle
+        run: pip install kaggle six
 
       # Persist dedup ledger + per-platform daily caps across runs.
       # restore-keys pulls the most recent prior state; a unique key saves a new one.
