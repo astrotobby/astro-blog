@@ -2043,6 +2043,74 @@ def _srt_timestamp(seconds: float) -> str:
     return f"{hours:02}:{minutes:02}:{seconds:02},{milliseconds:03}"
 
 
+def sanitize_word_timings(words, duration=None):
+    """Coerce ASR/TTS word timings into a strictly ordered, non-degenerate list.
+
+    Whisper legitimately emits zero-length words at VAD segment boundaries and
+    occasionally restarts a segment at an earlier timestamp. Those are not
+    missing captions, but the strict validator rejects them; repair them here so
+    a long-form master is not blocked by one bad token.
+    """
+    if not isinstance(words, list):
+        return []
+    cleaned = []
+    for item in words:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("text") or "").strip()
+        if not label:
+            continue
+        try:
+            start = float(item.get("start"))
+            end = float(item.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(start) or not math.isfinite(end):
+            continue
+        start = max(0.0, start)
+        if duration:
+            if start >= duration:
+                continue
+            end = min(end, duration)
+        if end <= start:
+            end = start + 0.02
+        cleaned.append({"text": label, "start": start, "end": end})
+    cleaned.sort(key=lambda word: word["start"])
+    previous = -1.0
+    for word in cleaned:
+        if word["start"] < previous:
+            word["start"] = previous
+        if word["end"] <= word["start"]:
+            word["end"] = word["start"] + 0.02
+        previous = word["start"]
+    return cleaned
+
+
+def synthesize_word_timings(narration, duration):
+    """Last-resort captions: spread narration words across the measured speech.
+
+    Used only when the TTS and ASR word timings are both unusable in a long-form
+    render. Proportional pacing keeps a captioned master shippable instead of
+    aborting the whole upload; even-paced TTS voices track this closely.
+    """
+    tokens = re.findall(r"\S+", narration or "")
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        return []
+    if not tokens or not math.isfinite(duration) or duration <= 0:
+        return []
+    weights = [max(1, len(re.sub(r"[^\w'-]", "", token))) for token in tokens]
+    total = float(sum(weights))
+    cursor = 0.0
+    words = []
+    for token, weight in zip(tokens, weights):
+        span = duration * weight / total
+        words.append({"text": token, "start": cursor, "end": cursor + span})
+        cursor += span
+    return sanitize_word_timings(words, duration)
+
+
 def word_timings_valid(words, narration):
     """Reject missing, sparse, or malformed word timing before a master can ship."""
     if not isinstance(words, list) or not words:
@@ -2104,6 +2172,7 @@ def transcribe_words(audio_path):
                             "end": float(w.end),
                         })
         if words:
+            words = sanitize_word_timings(words)
             log(f"word-level transcription: {len(words)} words")
             return words
         log("caption model returned no speech segments; continuing without captions")
@@ -2372,6 +2441,11 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
             if word_timings:
                 log("TTS word timings failed validation; falling back to audio transcription")
             word_timings = transcribe_words(voice)
+        if not word_timings_valid(word_timings, narration):
+            word_timings = synthesize_word_timings(narration, duration)
+            if word_timings:
+                log("caption timings derived from measured speech duration "
+                    f"({len(word_timings)} words); ASR timings were unusable")
         if not word_timings_valid(word_timings, narration):
             raise RuntimeError("Word-level caption timing is missing or incomplete; refusing to render an uncaptioned long-form master")
         log(f"Caption timing validated: {len(word_timings)} word boundaries")

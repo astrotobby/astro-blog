@@ -373,6 +373,30 @@ class EdgeTtsWordTimingTests(unittest.TestCase):
         self.assertFalse(pipeline.renderer.word_timings_valid(sparse, narration))
         self.assertFalse(pipeline.renderer.word_timings_valid(malformed, narration))
 
+    def test_sanitizer_repairs_degenerate_asr_timings(self):
+        narration = "One two three four five six seven eight"
+        words = [
+            {"text": "One", "start": 0.0, "end": 0.0},        # zero-length word
+            {"text": "two", "start": 0.3, "end": 0.5},
+            {"text": "three", "start": 0.2, "end": 0.4},      # out of order
+            {"text": "", "start": 0.5, "end": 0.6},           # empty label
+            {"text": "four", "start": 0.6, "end": 0.8},
+            {"text": "five", "start": 0.8, "end": 1.0},
+            {"text": "six", "start": 1.0, "end": 1.2},
+            {"text": "seven", "start": 1.2, "end": 1.4},
+            {"text": "eight", "start": 1.4, "end": 1.6},
+        ]
+        cleaned = pipeline.renderer.sanitize_word_timings(words)
+        self.assertEqual(len(cleaned), 8)
+        self.assertTrue(pipeline.renderer.word_timings_valid(cleaned, narration))
+
+    def test_synthesized_timings_cover_full_narration(self):
+        narration = "One two three four five six seven eight"
+        words = pipeline.renderer.synthesize_word_timings(narration, 3.2)
+        self.assertTrue(pipeline.renderer.word_timings_valid(words, narration))
+        self.assertAlmostEqual(words[-1]["end"], 3.2, places=3)
+        self.assertEqual([w["text"] for w in words], narration.split())
+
     def test_scene_uses_original_editorial_visual_instead_of_black_frame(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             output_dir = Path(temporary_dir)
