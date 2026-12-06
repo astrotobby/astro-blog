@@ -1,0 +1,222 @@
+{
+  "schema_version": "1.0",
+  "profile_status": "partially_complete",
+  "privacy": {
+    "storage": "local_private_only",
+    "never_commit": true,
+    "contains_credentials": false,
+    "instructions": "This file contains candidate application information only. Never add passwords, OTPs, browser cookies, bank/card details, identity document numbers, or login tokens."
+  },
+  "identity": {
+    "full_name": "Tobias Chanzera",
+    "email": "chanzeratobias@gmail.com",
+    "phone": "+254717804079",
+    "country_of_residence": "Kenya",
+    "current_city_or_county": "Mombasa, Mombasa County",
+    "nationality": "Kenyan",
+    "date_of_birth": null,
+    "postal_or_physical_address": null
+  },
+  "work_preferences": {
+    "employment_types": [
+      "full-time",
+      "part-time",
+      "contract",
+      "temporary",
+      "internship"
+    ],
+    "work_modes": [
+      "remote",
+      "hybrid",
+      "on-site"
+    ],
+    "remote_eligibility_required": "Remote roles must explicitly accept applicants residing in Kenya.",
+    "preferred_locations": [
+      "Mombasa",
+      "Nairobi",
+      "Ukunda",
+      "Malindi"
+    ],
+    "other_locations": "Consider suitable roles in any Kenyan county.",
+    "international_relocation": "Willing and available to relocate internationally for a suitable opportunity.",
+    "kenya_relocation": "Willing and available to relocate anywhere in Kenya.",
+    "visa_or_work_authorization": {
+      "kenya_right_to_work": true,
+      "international_employer_sponsorship_required": true,
+      "existing_foreign_work_authorization": false,
+      "note": "Candidate says employer sponsorship is required for overseas roles. Do not claim an existing foreign visa or work authorization."
+    },
+    "earliest_start_date": "Immediately",
+    "notice_period": "None",
+    "salary_expectations": {
+      "currency": "KES",
+      "minimum": 25000,
+      "period": "monthly",
+      "target": null,
+      "negotiable": null
+    },
+    "shift_or_weekend_availability": "Available for all shifts, including nights, weekends and rotating schedules",
+    "travel_availability": null
+  },
+  "education": [
+    {
+      "qualification": "Bachelor of Business Information Technology (BBIT)",
+      "institution": "Dedan Kimathi University of Technology (DeKUT)",
+      "award_date": "2023-04-28",
+      "classification": "Second Class Honours (Upper Division)",
+      "include_classification_by_default": false,
+      "verification_note": "Use the exact degree title. Include award date/classification only when relevant or requested."
+    },
+    {
+      "qualification": "Kenya Certificate of Secondary Education (KCSE)",
+      "institution": null,
+      "grade": "C+",
+      "include_when_requested_or_relevant": true
+    }
+  ],
+  "experience": [
+    {
+      "role_or_function": "Social Media Manager",
+      "employer": null,
+      "employment_type": null,
+      "location": null,
+      "start_date": null,
+      "end_date": null,
+      "current": null,
+      "responsibilities": [],
+      "achievements": [],
+      "metrics": [],
+      "verification_note": "Candidate has stated working as a social media manager for a company. Employer, dates, exact duties and measurable results are not yet confirmed. Do not invent."
+    },
+    {
+      "role_or_function": "Content Strategist",
+      "employer": null,
+      "employment_type": null,
+      "location": null,
+      "start_date": null,
+      "end_date": null,
+      "current": null,
+      "responsibilities": [],
+      "achievements": [],
+      "metrics": [],
+      "verification_note": "Candidate has stated content strategist experience. Employer, dates, exact duties and measurable results are not yet confirmed. Do not invent."
+    },
+    {
+      "role_or_function": "Sales and Marketing",
+      "employer": null,
+      "employment_type": null,
+      "location": null,
+      "start_date": null,
+      "end_date": null,
+      "current": null,
+      "brands_or_organizations_involved": [
+        "Safaricom",
+        "Airtel",
+        "Eagle company"
+      ],
+      "relationship_to_brands": "Unconfirmed; never imply direct employment by Safaricom or Airtel.",
+      "responsibilities": [],
+      "achievements": [],
+      "metrics": [],
+      "verification_note": "Candidate stated sales/marketing work involving Safaricom, Airtel and Eagle company. Exact employer, dates, engagement model and relationship to each organization need clarification."
+    }
+  ],
+  "skills": {
+    "marketing_and_content": [
+      "Social media management",
+      "Content strategy",
+      "Blog and content writing",
+      "AI content creation",
+      "AI video and avatar automation",
+      "Data entry"
+    ],
+    "automation": [
+      "n8n",
+      "Make.com"
+    ],
+    "prompting_and_llms": [
+      "Prompt engineering",
+      "ChatGPT",
+      "Claude",
+      "Gemini",
+      "Manus AI"
+    ],
+    "creative_tools": [
+      "Runway",
+      "Pika",
+      "HeyGen",
+      "CapCut",
+      "Canva"
+    ],
+    "development_tools": [
+      "Claude Code",
+      "OpenAI Codex",
+      "Cursor",
+      "Visual Studio Code"
+    ],
+    "programming_and_web": [
+      "Python",
+      "JavaScript",
+      "TypeScript",
+      "HTML",
+      "Node.js",
+      "Backend website development",
+      "Full-stack development"
+    ],
+    "usage_rule": "Select skills for each application based on relevance; do not overstate experience or claim unverified proficiency."
+  },
+  "portfolio": [
+    {
+      "label": "Personal portfolio/blog",
+      "url": "https://astrotobby.site/"
+    },
+    {
+      "label": "Approved public code repository",
+      "url": "https://github.com/astrotobby/astro-blog"
+    }
+  ],
+  "application_rules": {
+    "free_to_apply_only": true,
+    "exclude_platforms": [
+      "Fiverr",
+      "Upwork"
+    ],
+    "requires_role_specific_cv": true,
+    "attach_or_upload_cv_when_supported": true,
+    "cv_format_preference": "PDF where accepted",
+    "no_driving_licence": true,
+    "do_not_apply_when_valid_driving_licence_is_mandatory": true,
+    "referees_available": false,
+    "never_invent_referees": true,
+    "never_invent_employment_dates_or_employers": true,
+    "never_invent_achievements_or_metrics": true,
+    "never_invent_salary_notice_period_or_work_authorization": true,
+    "stop_for_missing_required_information": true,
+    "stop_for_captcha_mfa_otp_or_identity_checks": true,
+    "stop_for_fees_deposits_or_paid_training": true,
+    "stop_for_password_bank_card_or_unrelated_sensitive_data_requests": true,
+    "stop_for_unverified_legal_declarations": true,
+    "record_submission_only_after_confirmation": true,
+    "prevent_duplicate_applications": true
+  },
+  "unconfirmed_fields": [
+    "Postal or physical address, only if a specific employer form requires it",
+    "Full employer names and engagement types for social media, content strategy, and sales/marketing experience",
+    "Start and end months/years for each role or project",
+    "Detailed day-to-day responsibilities for each role",
+    "Verified achievements, outcomes or metrics",
+    "Whether the social media manager and content strategist roles are current or past",
+    "Whether sales/marketing work involving Safaricom, Airtel and Eagle company was direct employment, agency, distributor, contractor or another arrangement",
+    "Travel availability, where relevant",
+    "Additional certificates or professional training, if any",
+    "Additional projects to feature, beyond the supplied portfolio links"
+  ],
+  "languages": [
+    {
+      "language": "English",
+      "proficiency": "Fluent"
+    }
+  ],
+  "certifications": [],
+  "projects": []
+}

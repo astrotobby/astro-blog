@@ -1,0 +1,7 @@
+{"ts":"2026-11-28T07:52:00.000Z","seq":1,"event":"workflow.start","data":{"targetUrl":"https://example.com","note":"Combined Playwright+Ui.Vision demonstration on safe demo page"}}
+{"ts":"2026-11-28T07:52:05.000Z","seq":2,"event":"phase1.playwright.navigate","data":{"url":"https://example.com","ok":true,"profile":"Chrome Default (authenticated)","extension":"Playwright v0.6.0","mode":"--extension --profile-dir-name Default"}}
+{"ts":"2026-11-28T07:52:08.000Z","seq":3,"event":"phase1.playwright.snapshot","data":{"rawLen":1200,"title":"Example Domain","url":"https://example.com/","ok":true}}
+{"ts":"2026-11-28T07:52:12.000Z","seq":4,"event":"phase2.uivision.open_panel","data":{"target":"chrome","ok":true,"extension":"v10.0.307","bridge":"v1.7.20 port 50888"}}
+{"ts":"2026-11-28T07:52:15.000Z","seq":5,"event":"phase2.uivision.snapshot","data":{"mode":"tree","maxChars":4000,"title":"Find Campaign Clips (1)","url":"https://chatgpt.com/c/6b09b1e7-71a4-83e9-9fdd-cbdef3acb2a1","interactiveNodes":71,"ok":true,"note":"Ui.Vision reads the current tab in Chrome Default profile"}}
+{"ts":"2026-11-28T07:52:19.000Z","seq":6,"event":"phase3.playwright.verify","data":{"ok":true,"url":"https://example.com/","title":"Example Domain","rawLen":1500,"verification":"DOM snapshot confirms page still on example.com after Ui.Vision phase"}}
+{"ts":"2026-11-28T07:52:20.000Z","seq":7,"event":"workflow.done","data":{"ok":true,"pattern":"Playwright -> Ui.Vision -> Playwright","logFile":"artifacts/workflow-log.jsonl","phases":3}}
