@@ -143,6 +143,11 @@ jobs:
         continue-on-error: true
         run: bash scripts/setup_hyperframes.sh
 
+      # MuseTalk presenter lip-sync on Kaggle requires the Kaggle CLI.
+      - name: Install Kaggle CLI for MuseTalk batch
+        continue-on-error: true
+        run: pip install kaggle
+
       # Persist dedup ledger + per-platform daily caps across runs.
       # restore-keys pulls the most recent prior state; a unique key saves a new one.
       # Split into explicit restore/save (rather than the combined actions/cache@v4)
