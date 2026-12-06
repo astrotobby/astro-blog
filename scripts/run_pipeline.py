@@ -34,7 +34,9 @@ S = ROOT / "scripts"
 # the next trigger instead of risking losing a whole run's progress.
 # Measured 2026-07-02: one post = ~17 min sequential (~14 with threaded image
 # fetch), so 3 posts + setup fits the 60-min budget with margin; 6 did not.
-MAX_POSTS_PER_RUN = 3
+# 2026-12-06: the YouTube longform cut adds a full 16:9 5-minute render per post,
+# so cap at 2 per run to keep the whole job inside the 120-minute timeout.
+MAX_POSTS_PER_RUN = 2
 
 
 def step(args):

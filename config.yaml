@@ -55,6 +55,18 @@ script:
   # Curiosity-gap CTA: drives back to the blog AND asks for the follow/subscribe.
   # {sub_or_follow} is filled per platform (YouTube -> "subscribe", else "follow").
   cta: "But that's only the start of the story. Tap the link to read the full breakdown on the blog — and if this opened your eyes, {sub_or_follow} so you never miss the next one."
+  # ---- YouTube longform (horizontal 16:9 master) ----
+  # The short vertical cut stays target_seconds; the YouTube master gets a longer
+  # narration and its own scene list. Set yt_target_seconds == target_seconds to
+  # disable longform and render the same length as the short cut.
+  yt_target_seconds: 300        # ~5 min YouTube longform
+  yt_scenes: 24                 # scene count for the longer 16:9 cut
+  yt_intro: "In this video, I'm breaking down {topic} — and by the end, you'll understand exactly what it means and why it matters."
+  yt_transitions:
+    - "Now let's talk about the bigger picture."
+    - "Here's where things get really interesting."
+    - "But there's another angle to this."
+    - "Let me break this down further."
 
 # ---- Voice ----
 # provider: elevenlabs -> ElevenLabs (needs the ELEVENLABS_API_KEY repo secret).
@@ -236,9 +248,9 @@ platforms:
   also_story: true
   youtube:
     enabled: true
-    set_custom_thumbnail: false  # publish without an automatically assigned thumbnail
-    also_short: false          # true only if <=3 posts/day
-    category_id: "22"          # People & Blogs; 27=Education, 28=Tech
+    set_custom_thumbnail: true   # auto-generated thumb, non-fatal if it fails
+    also_short: false          # keep off: Shorts would double upload quota per post
+    category_id: "28"          # Technology; 22=People & Blogs, 27=Education
     privacy: "public"
   # Direct official-API posters (no server). Add creds in .env / GitHub secrets
   # to activate each platform. All listed platforms post directly via their APIs

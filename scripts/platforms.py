@@ -156,7 +156,7 @@ def _yt_upload(yt, video, title, desc, tags, cfg, publish_at=None):
     return f"https://youtu.be/{resp['id']}"
 
 
-def post_youtube(render, cfg, dry):
+def post_youtube(render, cfg, dry, skip_main=False, skip_short=False):
     p = render["platform"]
     out = {}
     try:
@@ -211,13 +211,15 @@ def post_youtube(render, cfg, dry):
             return {"youtube": {"ok": False, "error": "scheduled_publish_at must be in the future"}}
 
     if dry:
-        out["youtube"] = {
-            "ok": True, "dry": True, "url": "(dry) " + p["yt_title"],
-            **({"channel": profile["expected_title"]} if profile else {}),
-            **({"scheduled_publish_at": str(publish_at), "privacy": "private until scheduled time"}
-               if publish_at else {}),
-        }
-        if cfg["platforms"]["youtube"].get("also_short") and render["videos"].get("vertical"):
+        if not skip_main:
+            out["youtube"] = {
+                "ok": True, "dry": True, "url": "(dry) " + p["yt_title"],
+                **({"channel": profile["expected_title"]} if profile else {}),
+                **({"scheduled_publish_at": str(publish_at), "privacy": "private until scheduled time"}
+                   if publish_at else {}),
+            }
+        if (cfg["platforms"]["youtube"].get("also_short") and not skip_short
+                and render["videos"].get("vertical")):
             out["youtube_short"] = {"ok": True, "dry": True}
         return out
 
@@ -230,32 +232,34 @@ def post_youtube(render, cfg, dry):
         else:
             identity = None
         log("youtube OAuth client pair accepted: " + client_label)
-        _url = _yt_upload(
-            yt, main_video, p["yt_title"], p["yt_desc"], p["hashtags"], cfg,
-            publish_at=publish_at)
-        out["youtube"] = {"ok": True, "url": _url}
-        if publish_at:
-            out["youtube"]["scheduled_publish_at"] = str(publish_at)
-            out["youtube"]["privacy"] = "private until scheduled time"
-        if identity:
-            out["youtube"]["channel"] = identity["title"]
-            out["youtube"]["channel_id"] = identity["id"]
-        if cfg["platforms"]["youtube"].get("set_custom_thumbnail", False):
-            try:
-                from thumbnail import set_thumbnail_for
-                _vid = _url.rstrip("/").split("/")[-1]
-                out["youtube"]["thumbnail"] = set_thumbnail_for(yt, _vid, p["yt_title"])
-                log("youtube thumbnail set for " + _vid)
-            except Exception as _te:  # noqa  (never let a thumbnail error break the upload)
-                log("youtube thumbnail failed: " + str(_te)[:200])
-                out["youtube"]["thumbnail"] = {"ok": False, "error": str(_te)[:200]}
-        else:
-            out["youtube"]["thumbnail"] = {"ok": True, "skipped": "disabled by configuration"}
-            log("youtube custom thumbnail disabled")
+        if not skip_main:
+            _url = _yt_upload(
+                yt, main_video, p["yt_title"], p["yt_desc"], p["hashtags"], cfg,
+                publish_at=publish_at)
+            out["youtube"] = {"ok": True, "url": _url}
+            if publish_at:
+                out["youtube"]["scheduled_publish_at"] = str(publish_at)
+                out["youtube"]["privacy"] = "private until scheduled time"
+            if identity:
+                out["youtube"]["channel"] = identity["title"]
+                out["youtube"]["channel_id"] = identity["id"]
+            if cfg["platforms"]["youtube"].get("set_custom_thumbnail", False):
+                try:
+                    from thumbnail import set_thumbnail_for
+                    _vid = _url.rstrip("/").split("/")[-1]
+                    out["youtube"]["thumbnail"] = set_thumbnail_for(yt, _vid, p["yt_title"])
+                    log("youtube thumbnail set for " + _vid)
+                except Exception as _te:  # noqa  (never let a thumbnail error break the upload)
+                    log("youtube thumbnail failed: " + str(_te)[:200])
+                    out["youtube"]["thumbnail"] = {"ok": False, "error": str(_te)[:200]}
+            else:
+                out["youtube"]["thumbnail"] = {"ok": True, "skipped": "disabled by configuration"}
+                log("youtube custom thumbnail disabled")
     except Exception as e:  # noqa
         out["youtube"] = {"ok": False, "error": str(e)}
 
-    if yt and cfg["platforms"]["youtube"].get("also_short") and render["videos"].get("vertical"):
+    if (yt and cfg["platforms"]["youtube"].get("also_short") and not skip_short
+            and render["videos"].get("vertical")):
         try:
             out["youtube_short"] = {"ok": True, "url": _yt_upload(
                 yt, render["videos"]["vertical"], p["yt_title"][:85] + " #Shorts",

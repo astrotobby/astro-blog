@@ -612,7 +612,79 @@ def build_narration(post, cfg):
     def _with_cta(verb):
         return " ".join(body + [sc["cta"].format(sub_or_follow=verb)])
     narration = _with_cta("follow")        # vertical -> TikTok / IG / FB / X / Threads
-    narration_yt = _with_cta("subscribe")  # horizontal -> YouTube
+
+    # ---- YouTube longform narration (3-8 min) ----
+    # Uses a larger word budget from yt_target_seconds, a proper intro, more body
+    # sentences, and section transitions between major topics.
+    yt_target = sc.get("yt_target_seconds", target)
+    if yt_target > target:
+        yt_budget = int(yt_target * wpm / 60)
+        yt_intro_tpl = sc.get("yt_intro", "")
+        yt_intro = yt_intro_tpl.format(topic=topic) if yt_intro_tpl else ""
+        yt_transitions = sc.get("yt_transitions", [])
+
+        # Larger body budget: subtract hook + intro + rehook + mid_cta + CTA overhead
+        yt_overhead = (len(hook.split()) + len(yt_intro.split())
+                       + len(rehook.split()) + len(mid_cta.split()) + 14)
+        yt_body_budget = yt_budget - yt_overhead
+
+        # Pick MORE sentences from the full post body for the extended cut
+        yt_lead = sents[:3]  # one extra context sentence
+        yt_used = sum(len(s.split()) for s in yt_lead)
+        yt_rest = sents[3:]
+        yt_ranked = sorted(range(len(yt_rest)), key=lambda i: -_specificity(yt_rest[i]))
+        yt_chosen_idx = []
+        for i in yt_ranked:
+            w = len(yt_rest[i].split())
+            if yt_used + w > yt_body_budget:
+                continue
+            yt_chosen_idx.append(i)
+            yt_used += w
+        yt_picked = yt_lead + [yt_rest[i] for i in sorted(yt_chosen_idx)]
+        if not yt_picked:
+            yt_picked = [post["description"]]
+
+        # Weave retention structure: HOOK -> INTRO -> BODY -> RE-HOOK (~30%) ->
+        # transition -> MORE BODY -> MID-CTA (~55%) -> transition -> FINAL -> CTA
+        yt_total_words = sum(len(s.split()) for s in yt_picked)
+        yt_woven, yt_acc = [], 0
+        yt_rehook_done, yt_midcta_done = not rehook, not mid_cta
+        transition_idx = 0
+        transitions_placed = 0
+        for s in yt_picked:
+            yt_woven.append(s)
+            yt_acc += len(s.split())
+            if not yt_rehook_done and yt_acc >= yt_total_words * 0.30:
+                yt_woven.append(rehook)
+                yt_rehook_done = True
+                if yt_transitions:
+                    yt_woven.append(yt_transitions[transition_idx % len(yt_transitions)])
+                    transition_idx += 1
+                    transitions_placed += 1
+            elif not yt_midcta_done and yt_rehook_done and yt_acc >= yt_total_words * 0.55:
+                yt_woven.append(mid_cta)
+                yt_midcta_done = True
+                if yt_transitions and transition_idx < len(yt_transitions):
+                    yt_woven.append(yt_transitions[transition_idx % len(yt_transitions)])
+                    transition_idx += 1
+                    transitions_placed += 1
+            elif (transitions_placed < 2 and yt_transitions
+                  and yt_rehook_done and yt_midcta_done
+                  and yt_acc >= yt_total_words * 0.80):
+                yt_woven.append(yt_transitions[transition_idx % len(yt_transitions)])
+                transition_idx += 1
+                transitions_placed += 1
+
+        yt_body = [hook]
+        if yt_intro:
+            yt_body.append(yt_intro)
+        yt_body.extend(yt_woven)
+        narration_yt = " ".join(yt_body + [sc["cta"].format(sub_or_follow="subscribe")])
+        log(f"yt longform narration: ~{len(narration_yt.split())} words "
+            f"(budget {yt_budget}, {transitions_placed} transitions)")
+    else:
+        narration_yt = _with_cta("subscribe")  # horizontal -> YouTube (same length)
+
     return hook, narration, narration_yt
 
 
@@ -811,7 +883,7 @@ def _scene_keywords(segment: str, post_title: str, n_kw: int = 3) -> str:
     return " ".join(top) if top else post_title.lower()
 
 
-def make_scenes(post, cfg, narration=None):
+def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
     """Generate cinematic, semantically-typed scene prompts.
 
     Each scene prompt is built from:
@@ -823,7 +895,7 @@ def make_scenes(post, cfg, narration=None):
     The prompt also embeds metadata (type, kb_preset, duration_mult) so
     generate_video.py can apply the correct Ken Burns motion and pacing.
     """
-    n = cfg["visuals"]["scenes"]
+    n = scene_count or cfg["visuals"]["scenes"]
     # Use the actual vertical/follow narration for segmentation. `narration` already
     # begins with the hook, so prepending it again would make early visual beats track
     # a duplicated sentence instead of the spoken voiceover.
@@ -886,7 +958,7 @@ def make_scenes(post, cfg, narration=None):
         # a usable image-generation prompt for the rare no-footage fallback.
         prompt = (
             f"{base_visual}, {seg_kws}, {type_modifier}, "
-            f"photorealistic, ultra detailed, film grain, 9:16, "
+            f"photorealistic, ultra detailed, film grain, {aspect}, "
             f"scene_type:{scene_type}|kb:{kb_preset}|dur:{dur_mult:.2f}"
             f"|broll:{broll_query}|fallback:{fallback_query}"
             + (f"|stat:{stat}" if stat else "")
@@ -897,7 +969,7 @@ def make_scenes(post, cfg, narration=None):
     return prompts
 
 
-REWRITE_SYSTEM = """You write voiceover scripts for short vertical videos that promote blog articles.
+REWRITE_SYSTEM = """You write voiceover scripts for AI-tech videos that promote blog articles.
 The script is read aloud by a single narrator, so it must sound like natural speech:
 short sentences, active voice, contractions, one idea per sentence, a clear arc from
 the hook to the payoff. Use only facts stated in the article; never invent numbers,
@@ -905,13 +977,14 @@ names, quotes or claims. No markdown, lists, emojis, hashtags, URLs or stage
 directions. Output the script text only."""
 
 
-def rewrite_narration(post, cfg, hook):
+def rewrite_narration(post, cfg, hook, target_seconds=None):
     """Have Claude turn the article into a spoken script. Returns None on any failure."""
     import os
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return None
     sc = cfg["script"]
-    words = int(sc["target_seconds"] * sc["words_per_minute"] / 60)
+    seconds = target_seconds or sc["target_seconds"]
+    words = int(seconds * sc["words_per_minute"] / 60)
     cta_words = len(sc["cta"].split())
     budget = max(60, words - cta_words)
     rehooks = sc.get("rehooks") or []
@@ -932,7 +1005,7 @@ def rewrite_narration(post, cfg, hook):
     )
     try:
         import anthropic
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(max_retries=0, timeout=90.0)
         response = client.beta.messages.create(
             model=cfg.get("script", {}).get("rewrite_model", "claude-opus-5-5"),
             max_tokens=16000,
@@ -959,6 +1032,24 @@ def rewrite_narration(post, cfg, hook):
     return text
 
 
+def _yt_chapters(post, cfg):
+    """Extract H2 headings from the blog body and space them as YouTube chapters."""
+    body = post.get("body", "")
+    headings = re.findall(r"^##\s+(.+)", body, re.MULTILINE)
+    if not headings:
+        return ""
+    headings = headings[:6]
+    target = cfg["script"].get("yt_target_seconds", cfg["script"]["target_seconds"])
+    # First chapter must be 0:00; remaining headings spaced evenly across the video
+    interval = target / (len(headings) + 1)
+    lines = ["0:00 Intro"]
+    for i, h in enumerate(headings, 1):
+        secs = int(interval * i)
+        m, s = divmod(secs, 60)
+        lines.append(f"{m}:{s:02d} {h.strip()}")
+    return "\n".join(lines)
+
+
 def platform_text(post, cfg):
     out = relevant_hashtags(post, cfg)
     # Use the FULL post URL (not a shortener). URL shorteners (TinyURL/is.gd) showed
@@ -975,8 +1066,18 @@ def platform_text(post, cfg):
     ig_caption = (f"{post['title']}\n\n{post['description'][:200]}\n\n"
                   f"🔗 Full breakdown + AI Starter Pack — link in bio\n\n" + " ".join(out))
     yt_title = post["title"][:95]
-    yt_desc = (f"{post['description']}\n\nRead more: {link}{store_line}"
-               f"\n\n{' '.join(out)}")
+    yt_hashtags = " ".join(out[:3])
+    chapters = _yt_chapters(post, cfg)
+    chapters_block = f"\n\n📑 Chapters\n{chapters}" if chapters else ""
+    yt_desc = (
+        f"{yt_hashtags}\n"
+        f"{post['description']}"
+        f"{chapters_block}\n\n"
+        f"📖 Read the full post: {link}"
+        f"{store_line}\n"
+        f"🔔 Subscribe for more AI breakdowns!\n\n"
+        f"📹 Stock footage: Pexels.com\n\n"
+        f"{' '.join(out)}")
     return {"caption": caption, "ig_caption": ig_caption, "hashtags": out, "short_url": link,
             "yt_title": yt_title, "yt_desc": yt_desc}
 
@@ -990,13 +1091,27 @@ def main():
 
     hook, narration, narration_yt = build_narration(post, cfg)
     spoken = rewrite_narration(post, cfg, hook)
+    cta = cfg["script"]["cta"]
     if spoken:
-        cta = cfg["script"]["cta"]
         narration = f"{spoken} {cta.format(sub_or_follow='follow')}"
-        narration_yt = f"{spoken} {cta.format(sub_or_follow='subscribe')}"
+    # Longform needs its own longer rewrite; never let the ~75s short script
+    # overwrite the 5-minute YouTube narration. If the long rewrite fails, the
+    # extractive narration_yt from build_narration (already yt_target_seconds long) stays.
+    spoken_yt = rewrite_narration(
+        post, cfg, hook, target_seconds=cfg["script"].get("yt_target_seconds"))
+    if spoken_yt:
+        narration_yt = f"{spoken_yt} {cta.format(sub_or_follow='subscribe')}"
     scenes = make_scenes(post, cfg, narration)
     category = detect_topic_category(post)
     ptext = platform_text(post, cfg)
+    ptext["topic_category"] = category
+
+    # Horizontal / YouTube longform gets its own scene list, sized to the longer
+    # narration and rendered 16:9, so the 5-minute cut isn't stuck on 12 short clips.
+    scenes_yt = make_scenes(
+        post, cfg, narration_yt,
+        scene_count=cfg["script"].get("yt_scenes"),
+        aspect="16:9")
 
     out = {
         "post": post,
@@ -1004,6 +1119,7 @@ def main():
         "narration": narration,          # vertical cut (TikTok/IG/FB/X) -> "follow"
         "narration_yt": narration_yt,    # horizontal cut (YouTube) -> "subscribe"
         "scene_prompts": scenes,
+        "scene_prompts_yt": scenes_yt,
         "topic_category": category,
         "grade": TOPIC_VISUAL_PROFILES[category]["grade"],
         "platform": ptext,

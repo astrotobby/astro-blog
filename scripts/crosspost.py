@@ -94,7 +94,10 @@ def main():
                  or (cfg["platforms"]["youtube"].get("also_short")
                      and not _prior_ok(prior, chash, "youtube_short", args.dry_run, args.force)))):
         try:
-            results.update(platforms.post_youtube(render, cfg, args.dry_run))
+            results.update(platforms.post_youtube(
+                render, cfg, args.dry_run,
+                skip_main=_prior_ok(prior, chash, "youtube", args.dry_run, args.force),
+                skip_short=_prior_ok(prior, chash, "youtube_short", args.dry_run, args.force)))
         except Exception as e:  # noqa
             results["youtube"] = {"ok": False, "error": str(e)}
 

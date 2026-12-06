@@ -1772,9 +1772,10 @@ def fetch_scene_assets(script, cfg, variant):
                 if source and source.get("id"):
                     used_clips.add(source["id"])
                     recent_ids.add(source["id"])
-                if meta and meta.get("alt_source", {}).get("id"):
-                    used_clips.add(meta["alt_source"]["id"])
-                    recent_ids.add(meta["alt_source"]["id"])
+                alt_source_meta = (meta or {}).get("alt_source") or {}
+                if alt_source_meta.get("id"):
+                    used_clips.add(alt_source_meta["id"])
+                    recent_ids.add(alt_source_meta["id"])
                 Path(asset).unlink(missing_ok=True)
                 if meta and meta.get("alt") and Path(meta["alt"]).exists():
                     Path(meta["alt"]).unlink(missing_ok=True)
@@ -2452,10 +2453,14 @@ def main():
     youtube_sources = vertical_sources
 
     if cfg["video"].get("make_horizontal"):
-        horizontal_assets, horizontal_sources = fetch_scene_assets(script, cfg, "horizontal")
-        horizontal_assets = _with_motion_cards(script, cfg, horizontal_assets, "horizontal")
+        yt_script = dict(script)
+        if "scene_prompts_yt" in script:
+            yt_script["scene_prompts"] = script["scene_prompts_yt"]
+        yt_script["narration"] = script.get("narration_yt") or script["narration"]
+        horizontal_assets, horizontal_sources = fetch_scene_assets(yt_script, cfg, "horizontal")
+        horizontal_assets = _with_motion_cards(yt_script, cfg, horizontal_assets, "horizontal")
         horizontal, horizontal_duration, _horizontal_words, _ = render_variant(
-            "horizontal", script.get("narration_yt") or script["narration"], script,
+            "horizontal", yt_script["narration"], yt_script,
             cfg, horizontal_assets, music)
         videos["horizontal"] = str(horizontal)
         asset_sources["horizontal"] = horizontal_sources
