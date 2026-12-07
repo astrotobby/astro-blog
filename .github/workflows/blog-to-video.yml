@@ -62,7 +62,9 @@ concurrency:
 jobs:
   render-and-post:
     runs-on: ubuntu-latest
-    timeout-minutes: 120  # multi-shot edit + two masters per post; up to 3 posts per run
+    # A free Kaggle GPU may sit in the queue for up to ~60 minutes before it
+    # starts. Leave room for queue wait + MuseTalk inference + the two masters.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:

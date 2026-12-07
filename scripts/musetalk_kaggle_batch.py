@@ -33,11 +33,12 @@ MAX_TASKS = 4
 KAGGLE_TIMEOUT = 120 * 60
 STATUS_INTERVAL = 60
 OUTPUT_COOLDOWN = 90
-# A kernel that never leaves QUEUED is not making progress (typically the
-# account is not GPU-eligible, or Kaggle's kernel queue is down). Fail over
-# quickly enough that all 12 accounts can be attempted inside one job window:
-# 5 minutes x 12 slots = 60 minutes, leaving room for setup + final render.
-QUEUED_STALL_TIMEOUT = 5 * 60
+# Kaggle's free GPU queue is not FIFO-fast: the last successful preview was
+# QUEUED for ~60 minutes before it started RUNNING. Treat a queued kernel as
+# waiting (not failed) for long enough to cover that normal queue, then fail
+# over to the next account. A hard failure (auth, quota, CPU-only mount) still
+# fails over immediately.
+QUEUED_STALL_TIMEOUT = 75 * 60
 # Kaggle only allows a small number of batch GPU sessions per account. Failed
 # or abandoned runs leave private kernels behind, so a later run can be
 # accepted but never allocated a GPU. Clear only this pipeline's old private

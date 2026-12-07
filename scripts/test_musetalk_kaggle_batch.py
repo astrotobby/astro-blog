@@ -198,6 +198,11 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ):
             batch._wait_for_kernel("astrotobby/musetalk-batch-stalled")
 
+    def test_normal_gpu_queue_wait_is_allowed_before_failover(self):
+        # The last successful free Kaggle GPU preview was QUEUED for about one
+        # hour before RUNNING, so the stall guard must not fire early.
+        self.assertGreaterEqual(batch.QUEUED_STALL_TIMEOUT, 60 * 60)
+
     def test_phone_verification_requirement_is_retryable_for_next_account(self):
         self.assertTrue(batch._is_credential_or_capacity_failure(
             RuntimeError("Phone verification is required before using Kaggle GPU accelerators.")
