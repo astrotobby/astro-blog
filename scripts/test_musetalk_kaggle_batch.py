@@ -119,13 +119,84 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
     def test_verified_preferred_username_is_attempted_first_case_insensitively(self):
         profiles = [
             {"slot": 2, "token": "token-two", "username": "other-two"},
-            {"slot": 8, "token": "token-eight", "username": "TobbyGee"},
+            {"slot": 8, "token": "token-eight", "username": "AstroTobby"},
             {"slot": 4, "token": "token-four", "username": "other-four"},
             {"slot": 1, "token": "token-primary", "username": "primary"},
         ]
-        with patch.dict(os.environ, {"KAGGLE_PREFERRED_USERNAME": "tobbygee"}, clear=True):
+        with patch.dict(os.environ, {"KAGGLE_PREFERRED_USERNAME": "astrotobby"}, clear=True):
             ordered = batch._ordered_credential_profiles(profiles)
         self.assertEqual([item["slot"] for item in ordered], [8, 2, 4, 1])
+
+    def test_cleanup_stale_kernels_deletes_only_pipeline_queued_or_failed(self):
+        listing = (
+            "ref,title,author,lastRunTime,totalVotes\n"
+            "astrotobby/musetalk-batch-stale,musetalk-batch-stale,AstroTobby,2026-12-07,0\n"
+            "astrotobby/musetalk-preview-failed,musetalk-preview-failed,AstroTobby,2026-12-07,0\n"
+            "astrotobby/musetalk-batch-done,musetalk-batch-done,AstroTobby,2026-12-07,0\n"
+            "astrotobby/unrelated-notebook,unrelated-notebook,AstroTobby,2026-12-07,0\n"
+            ",[Private Notebook],,2010-04-01 00:00:00,0\n"
+        )
+        responses = {
+            ("kernels", "status", "astrotobby/musetalk-batch-stale"): "KernelWorkerStatus.QUEUED",
+            ("kernels", "status", "astrotobby/musetalk-preview-failed"): "KernelWorkerStatus.ERROR",
+            ("kernels", "status", "astrotobby/musetalk-batch-done"): "KernelWorkerStatus.COMPLETE",
+        }
+
+        def fake_run(args, **kwargs):
+            if args[:3] == ["kernels", "list", "--mine"]:
+                return SimpleNamespace(returncode=0, stdout=listing, stderr="")
+            key = (args[0], args[1], args[2])
+            if key[0] == "kernels" and key[1] == "status":
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=responses[tuple(args[0:3])],
+                    stderr="",
+                )
+            if key[0] == "kernels" and key[1] == "delete":
+                return SimpleNamespace(returncode=0, stdout="deleted", stderr="")
+            raise AssertionError(f"unexpected Kaggle call: {args}")
+
+        with patch.object(batch, "_run", side_effect=fake_run) as command, patch.object(
+            batch.time, "sleep"
+        ):
+            batch._cleanup_stale_kernels("astrotobby")
+
+        calls = [call.args[0] for call in command.call_args_list]
+        deleted = [args[3] for args in calls if args[:3] == ["kernels", "delete", "-y"]]
+        self.assertEqual(
+            deleted,
+            [
+                "astrotobby/musetalk-batch-stale",
+                "astrotobby/musetalk-preview-failed",
+            ],
+        )
+
+    def test_cleanup_stale_kernels_ignores_listing_failure(self):
+        with patch.object(
+            batch,
+            "_run",
+            return_value=SimpleNamespace(returncode=1, stdout="", stderr="denied"),
+        ) as command:
+            batch._cleanup_stale_kernels("astrotobby")
+        command.assert_called_once()
+
+    def test_queued_kernel_stall_fails_over_to_next_account(self):
+        def fake_run(args, **kwargs):
+            return SimpleNamespace(
+                returncode=0,
+                stdout='owner/kernel has status "KernelWorkerStatus.QUEUED"',
+                stderr="",
+            )
+
+        with (
+            patch.object(batch, "_run", side_effect=fake_run),
+            patch.object(batch, "STATUS_INTERVAL", 1),
+            patch.object(batch, "QUEUED_STALL_TIMEOUT", 2),
+            patch.object(batch.time, "sleep"),
+            patch.object(batch.time, "monotonic", side_effect=[0, 10, 20, 30]),
+            self.assertRaisesRegex(TimeoutError, "stayed queued"),
+        ):
+            batch._wait_for_kernel("astrotobby/musetalk-batch-stalled")
 
     def test_phone_verification_requirement_is_retryable_for_next_account(self):
         self.assertTrue(batch._is_credential_or_capacity_failure(

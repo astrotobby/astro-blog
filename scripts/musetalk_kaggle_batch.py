@@ -8,6 +8,8 @@ once for up to four presenter/audio pairs. No paid fallback is permitted.
 from __future__ import annotations
 
 import atexit
+import csv
+import io
 import json
 import os
 import re
@@ -35,6 +37,12 @@ OUTPUT_COOLDOWN = 90
 # account is not GPU-eligible). Fail over to the next account instead of
 # burning the whole job window polling a kernel that will never start.
 QUEUED_STALL_TIMEOUT = 20 * 60
+# Kaggle only allows a small number of batch GPU sessions per account. Failed
+# or abandoned runs leave private kernels behind, so a later run can be
+# accepted but never allocated a GPU. Clear only this pipeline's old private
+# kernels that are still QUEUED or already failed before submitting a new one.
+STALE_KERNEL_PREFIXES = ("musetalk-batch-", "musetalk-preview-")
+STALE_KERNEL_STATUS_DELAY = 1.0
 MUSE_TALK_INPUT_FPS = 25
 
 # Kaggle credential slots are paired by index: token 1 with username 1, etc.
@@ -181,6 +189,55 @@ def _validate_kernel_title_slug(kernel_id: str, title: str) -> str:
             f"{derived_slug!r} != {expected_slug!r}. Use the exact slug as the title."
         )
     return derived_slug
+
+
+def _cleanup_stale_kernels(owner: str) -> None:
+    """Delete this pipeline's abandoned private kernels before a new submission.
+
+    Failed and timed-out runs leave kernels behind. Kaggle caps each account at
+    a small number of batch GPU sessions, so a stale QUEUED kernel can keep a
+    new submission from ever receiving a GPU (it is accepted, then sits in
+    QUEUED forever or starts on CPU). Only private kernels created by this
+    pipeline (musetalk-batch-* / musetalk-preview-*) are removed.
+    """
+    try:
+        result = _run(
+            ["kernels", "list", "--mine", "--page-size", "100", "--csv"],
+            timeout=120,
+            check=False,
+        )
+    except Exception as exc:
+        print(f"Stale Kaggle kernel scan unavailable: {exc}", flush=True)
+        return
+    if result.returncode:
+        return
+    deleted = 0
+    for row in csv.reader(io.StringIO(result.stdout)):
+        if not row:
+            continue
+        ref = row[0].strip()
+        if not ref.startswith(f"{owner}/"):
+            continue
+        if not ref.rsplit("/", 1)[-1].startswith(STALE_KERNEL_PREFIXES):
+            continue
+        status = _run(["kernels", "status", ref], timeout=90, check=False)
+        state = (status.stdout or "") + "\n" + (status.stderr or "")
+        if not re.search(r"\bqueued\b|\berror\b|\bfailed\b|\bcancelled\b", state, re.I):
+            continue
+        deleted_result = _run(
+            ["kernels", "delete", "-y", ref],
+            timeout=90,
+            check=False,
+        )
+        if deleted_result.returncode == 0:
+            deleted += 1
+        time.sleep(STALE_KERNEL_STATUS_DELAY)
+    if deleted:
+        print(
+            f"Deleted {deleted} stale private MuseTalk Kaggle kernel(s) "
+            "to free batch GPU session slots.",
+            flush=True,
+        )
 
 
 def _push_kernel(kernel_dir: Path, kernel_id: str) -> None:
@@ -834,6 +891,7 @@ def _generate_batch_once(tasks: list[dict[str, Any]], output_dir: Path | None = 
         )
 
         print("Submitting private MuseTalk 1.5 notebook with free NvidiaTeslaT4 request.", flush=True)
+        _cleanup_stale_kernels(owner)
         _push_kernel(kernel_dir, kernel_id)
 
         # Validate the exact metadata submitted locally. Kaggle's kernels.push
