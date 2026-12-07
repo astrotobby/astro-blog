@@ -62,9 +62,10 @@ concurrency:
 jobs:
   render-and-post:
     runs-on: ubuntu-latest
-    # A free Kaggle GPU may sit in the queue for up to ~60 minutes before it
-    # starts. Leave room for queue wait + MuseTalk inference + the two masters.
-    timeout-minutes: 150
+    # A post renders two masters (vertical + horizontal) and each one needs its
+    # own MuseTalk Kaggle GPU session. A free GPU can sit in the queue for about
+    # an hour, so two queue waits + two inference runs + both encodes must fit.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
         with:
