@@ -45,8 +45,10 @@ QUEUED_STALL_TIMEOUT = 5 * 60
 STALE_KERNEL_PREFIXES = ("musetalk-batch-", "musetalk-preview-")
 # Kaggle lists newest first, so checking a bounded number of recent kernels is
 # enough to find abandoned QUEUED/ERROR sessions without spending minutes on
-# status calls for old COMPLETE runs.
+# status calls for old COMPLETE runs. The scan also has a wall-clock budget so
+# a slow Kaggle API cannot consume the failover window.
 STALE_KERNEL_SCAN_LIMIT = 8
+STALE_KERNEL_SCAN_BUDGET = 120
 STALE_KERNEL_STATUS_DELAY = 1.0
 MUSE_TALK_INPUT_FPS = 25
 
@@ -230,16 +232,32 @@ def _cleanup_stale_kernels(owner: str) -> None:
             break
 
     deleted = 0
+    scan_started = time.monotonic()
     for ref in candidates:
-        status = _run(["kernels", "status", ref], timeout=90, check=False)
+        if time.monotonic() - scan_started > STALE_KERNEL_SCAN_BUDGET:
+            print(
+                "Stale Kaggle kernel scan reached its time budget; "
+                "continuing with the new submission.",
+                flush=True,
+            )
+            break
+        try:
+            status = _run(["kernels", "status", ref], timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            print(f"Kaggle status check timed out for {ref}; skipping.", flush=True)
+            continue
         state = (status.stdout or "") + "\n" + (status.stderr or "")
         if not re.search(r"\bqueued\b|\berror\b|\bfailed\b|\bcancelled\b", state, re.I):
             continue
-        deleted_result = _run(
-            ["kernels", "delete", "-y", ref],
-            timeout=90,
-            check=False,
-        )
+        try:
+            deleted_result = _run(
+                ["kernels", "delete", "-y", ref],
+                timeout=60,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"Kaggle delete timed out for {ref}; skipping.", flush=True)
+            continue
         if deleted_result.returncode == 0:
             deleted += 1
         time.sleep(STALE_KERNEL_STATUS_DELAY)
