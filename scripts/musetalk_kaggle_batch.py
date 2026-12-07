@@ -34,14 +34,19 @@ KAGGLE_TIMEOUT = 120 * 60
 STATUS_INTERVAL = 60
 OUTPUT_COOLDOWN = 90
 # A kernel that never leaves QUEUED is not making progress (typically the
-# account is not GPU-eligible). Fail over to the next account instead of
-# burning the whole job window polling a kernel that will never start.
-QUEUED_STALL_TIMEOUT = 20 * 60
+# account is not GPU-eligible, or Kaggle's kernel queue is down). Fail over
+# quickly enough that all 12 accounts can be attempted inside one job window:
+# 5 minutes x 12 slots = 60 minutes, leaving room for setup + final render.
+QUEUED_STALL_TIMEOUT = 5 * 60
 # Kaggle only allows a small number of batch GPU sessions per account. Failed
 # or abandoned runs leave private kernels behind, so a later run can be
 # accepted but never allocated a GPU. Clear only this pipeline's old private
 # kernels that are still QUEUED or already failed before submitting a new one.
 STALE_KERNEL_PREFIXES = ("musetalk-batch-", "musetalk-preview-")
+# Kaggle lists newest first, so checking a bounded number of recent kernels is
+# enough to find abandoned QUEUED/ERROR sessions without spending minutes on
+# status calls for old COMPLETE runs.
+STALE_KERNEL_SCAN_LIMIT = 8
 STALE_KERNEL_STATUS_DELAY = 1.0
 MUSE_TALK_INPUT_FPS = 25
 
@@ -211,7 +216,7 @@ def _cleanup_stale_kernels(owner: str) -> None:
         return
     if result.returncode:
         return
-    deleted = 0
+    candidates = []
     for row in csv.reader(io.StringIO(result.stdout)):
         if not row:
             continue
@@ -220,6 +225,12 @@ def _cleanup_stale_kernels(owner: str) -> None:
             continue
         if not ref.rsplit("/", 1)[-1].startswith(STALE_KERNEL_PREFIXES):
             continue
+        candidates.append(ref)
+        if len(candidates) >= STALE_KERNEL_SCAN_LIMIT:
+            break
+
+    deleted = 0
+    for ref in candidates:
         status = _run(["kernels", "status", ref], timeout=90, check=False)
         state = (status.stdout or "") + "\n" + (status.stderr or "")
         if not re.search(r"\bqueued\b|\berror\b|\bfailed\b|\bcancelled\b", state, re.I):
