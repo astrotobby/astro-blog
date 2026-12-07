@@ -31,6 +31,10 @@ MAX_TASKS = 4
 KAGGLE_TIMEOUT = 120 * 60
 STATUS_INTERVAL = 60
 OUTPUT_COOLDOWN = 90
+# A kernel that never leaves QUEUED is not making progress (typically the
+# account is not GPU-eligible). Fail over to the next account instead of
+# burning the whole job window polling a kernel that will never start.
+QUEUED_STALL_TIMEOUT = 20 * 60
 MUSE_TALK_INPUT_FPS = 25
 
 # Kaggle credential slots are paired by index: token 1 with username 1, etc.
@@ -353,6 +357,7 @@ def _wait_for_dataset(dataset_id: str, expected_names: set[str]) -> None:
 
 def _wait_for_kernel(kernel_id: str, *, relay_available: bool = False) -> bool:
     max_polls = max(1, KAGGLE_TIMEOUT // STATUS_INTERVAL)
+    queued_since: float | None = None
     for attempt in range(1, max_polls + 1):
         result = _run(["kernels", "status", kernel_id], timeout=90, check=False)
         status = (result.stdout + "\n" + result.stderr).strip()
@@ -409,6 +414,20 @@ def _wait_for_kernel(kernel_id: str, *, relay_available: bool = False) -> bool:
                 "MuseTalk Kaggle kernel failed. Recent logs:\n"
                 + (logs.stdout + "\n" + logs.stderr)[-12000:]
             )
+        queued = bool(re.search(r"\bqueued\b", status, re.I))
+        running = bool(re.search(r"\brunning\b|\bpending\b", status, re.I))
+        if queued and not running:
+            if queued_since is None:
+                queued_since = time.monotonic()
+            elif time.monotonic() - queued_since > QUEUED_STALL_TIMEOUT:
+                raise TimeoutError(
+                    f"MuseTalk GPU kernel stayed queued for "
+                    f"{QUEUED_STALL_TIMEOUT // 60} minutes without starting. "
+                    "The selected Kaggle account likely has no GPU eligibility "
+                    "or free capacity; failing over to the next account."
+                )
+        else:
+            queued_since = None
         time.sleep(STATUS_INTERVAL)
     raise TimeoutError(
         f"MuseTalk GPU kernel did not complete within {KAGGLE_TIMEOUT // 60} minutes. "

@@ -188,6 +188,9 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # MuseTalk presenter lip-sync: pool of 12 Kaggle accounts (failover on quota).
+          # Verified GPU-eligible account (phone-verified) is attempted first; the
+          # remaining slots retain their fixed failover order.
+          KAGGLE_PREFERRED_USERNAME: tobbygee
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_API_TOKEN_2: ${{ secrets.KAGGLE_API_TOKEN_2 }}
