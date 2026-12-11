@@ -2514,6 +2514,11 @@ def main():
     parser.add_argument("script_json")
     args = parser.parse_args()
     cfg = load_config()
+    if os.environ.get("BLOG2VIDEO_SHORTFORM_ONLY", "").strip().lower() == "true":
+        # The blog-to-video workflow is vertical-only and must not depend on a
+        # free GPU presenter session. Other workflows keep the shared defaults.
+        cfg["video"]["make_horizontal"] = False
+        cfg.setdefault("influencer", {})["enabled"] = False
     script = read_json(args.script_json)
 
     vertical_assets, vertical_sources = fetch_scene_assets(script, cfg, "vertical")
