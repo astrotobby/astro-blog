@@ -62,10 +62,12 @@ concurrency:
 jobs:
   render-and-post:
     runs-on: ubuntu-latest
-    # Short-form-only vertical master. The presenter/MuseTalk GPU path is optional
-    # and disabled in config.yaml, so routine renders do not queue for Kaggle GPUs.
-    # Keep enough time for setup, the vertical render and sequential platform posts.
+    # One vertical short master per article. The workflow-scoped env flag below
+    # disables horizontal/long-form output and the optional MuseTalk presenter
+    # without changing shared configuration used by other workflows.
     timeout-minutes: 120
+    env:
+      BLOG2VIDEO_SHORTFORM_ONLY: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -126,6 +128,7 @@ jobs:
       # Talking-avatar (Wav2Lip) — non-fatal: if it fails, the pipeline still
       # renders the image montage (the avatar code sees no checkpoint and falls back).
       - name: Set up Wav2Lip avatar
+        if: ${{ env.BLOG2VIDEO_SHORTFORM_ONLY != 'true' }}
         continue-on-error: true
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -146,22 +149,13 @@ jobs:
         continue-on-error: true
         run: bash scripts/setup_hyperframes.sh
 
-      # Install Kaggle only when the optional presenter path is explicitly enabled.
+      # MuseTalk is deliberately skipped in this vertical-only workflow. Other
+      # workflows still see the original enabled presenter config and can install
+      # Kaggle independently when they actually need it.
       - name: Install Kaggle CLI for optional MuseTalk presenter
+        if: ${{ env.BLOG2VIDEO_SHORTFORM_ONLY != 'true' }}
         continue-on-error: true
-        run: |
-          ENABLED="$(python - <<'PY'
-          import yaml
-          from pathlib import Path
-          config = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8")) or {}
-          print(str(bool((config.get("influencer") or {}).get("enabled"))).lower())
-          PY
-          )"
-          if [ "$ENABLED" = "true" ]; then
-            pip install kaggle six
-          else
-            echo "Presenter disabled; the vertical montage does not need Kaggle."
-          fi
+        run: pip install kaggle six
 
       # Persist dedup ledger + per-platform daily caps across runs.
       # restore-keys pulls the most recent prior state; a unique key saves a new one.
