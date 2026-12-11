@@ -1,0 +1,255 @@
+---
+import BaseHead from '../components/BaseHead.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+
+const title = 'Booking Websites & Business Automation';
+const description = 'Mobile-first websites, online booking flows and practical business automation for service businesses.';
+const contact = 'mailto:goodluck@astrotobby.site?subject=Booking%20website%20project';
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <BaseHead title={title} description={description} suppressGlobalAds />
+    <meta name="robots" content="index,follow" />
+  </head>
+  <body class="services-body">
+    <Header />
+    <main class="services-page">
+      <section class="services-hero">
+        <div class="services-shell hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">ASTRO TOBBY · BUSINESS SYSTEMS</p>
+            <h1>Turn more enquiries into <span>booked customers.</span></h1>
+            <p class="hero-lede">
+              Mobile-first websites and practical booking systems for service businesses.
+              Give customers a clear way to discover your services, request an appointment
+              and hear back — without losing enquiries in scattered chats.
+            </p>
+            <div class="hero-actions">
+              <a class="button button-primary" href={contact}>Request a project review <span aria-hidden="true">→</span></a>
+              <a class="button button-quiet" href="/portfolio/">View portfolio</a>
+            </div>
+            <p class="hero-note">Designed for salons, wellness providers, massage services, cleaning and laundry teams, and other home-service businesses.</p>
+          </div>
+
+          <div class="workflow-card" aria-label="Example enquiry to booking workflow">
+            <div class="workflow-top">
+              <span class="live-dot"></span>
+              <span>Example customer journey</span>
+              <span class="workflow-label">BOOKING FLOW</span>
+            </div>
+            <div class="workflow-step">
+              <span class="step-number">01</span>
+              <div><strong>Customer discovers you</strong><small>Mobile website · services · location</small></div>
+              <span class="step-check">✓</span>
+            </div>
+            <div class="workflow-connector"></div>
+            <div class="workflow-step">
+              <span class="step-number">02</span>
+              <div><strong>Customer requests a slot</strong><small>Booking form · preferred date · details</small></div>
+              <span class="step-check">✓</span>
+            </div>
+            <div class="workflow-connector"></div>
+            <div class="workflow-step">
+              <span class="step-number">03</span>
+              <div><strong>Your team manages the request</strong><small>Admin view · status · customer record</small></div>
+              <span class="step-check">✓</span>
+            </div>
+            <div class="workflow-foot"><span>Clear process</span><span>Better follow-through</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="services-shell outcomes-section">
+        <div class="section-heading">
+          <p class="eyebrow">WHAT WE BUILD</p>
+          <h2>The essentials to run a more organised service business.</h2>
+          <p>Start with the parts that remove friction from discovery, enquiries and appointment management.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-icon">↗</span>
+            <h3>Business websites</h3>
+            <p>Fast, responsive pages that explain your services, show your work and make it easy for customers to contact you.</p>
+            <ul><li>Service and location pages</li><li>WhatsApp and email contact links</li><li>Search-friendly foundations</li></ul>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon">▦</span>
+            <h3>Online booking flows</h3>
+            <p>Replace back-and-forth messages with a structured request process that captures the details your team needs.</p>
+            <ul><li>Service and appointment requests</li><li>Availability and booking rules</li><li>Customer booking status</li></ul>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon">⌘</span>
+            <h3>Admin and automation</h3>
+            <p>Keep daily operations in one place and connect repetitive tasks where the right provider integrations are available.</p>
+            <ul><li>Admin dashboards</li><li>Lead and booking records</li><li>Optional reminders and reporting</li></ul>
+          </article>
+        </div>
+      </section>
+
+      <section class="fit-section">
+        <div class="services-shell fit-grid">
+          <div>
+            <p class="eyebrow">WHO IT'S FOR</p>
+            <h2>Built around how service businesses actually work.</h2>
+            <p class="fit-copy">The best first version is not a complicated enterprise platform. It is a reliable customer journey that fits your services, staff, availability and existing tools.</p>
+          </div>
+          <div class="audience-list">
+            <span>Salons & barbershops</span>
+            <span>Massage & wellness providers</span>
+            <span>Cleaning & laundry services</span>
+            <span>Home-service teams</span>
+            <span>Mobile detailing & repair</span>
+            <span>Independent appointment-based businesses</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="services-shell process-section">
+        <div class="section-heading">
+          <p class="eyebrow">HOW PROJECTS WORK</p>
+          <h2>Small, clear steps. No mystery scope.</h2>
+        </div>
+        <div class="process-grid">
+          <article><span>01</span><h3>Map the workflow</h3><p>We review your services, customer journey, booking rules and existing tools before choosing the build.</p></article>
+          <article><span>02</span><h3>Build the right version</h3><p>The website and booking flow are tailored to your business instead of adding features you do not need.</p></article>
+          <article><span>03</span><h3>Test and hand over</h3><p>We test the agreed customer journey, provide admin guidance and document what is included in ongoing support.</p></article>
+        </div>
+      </section>
+
+      <section class="pricing-section">
+        <div class="services-shell">
+          <div class="section-heading">
+            <p class="eyebrow">STARTING PACKAGES</p>
+            <h2>Choose the level that matches your operation.</h2>
+            <p>These are starting prices. A fixed scope and final quote are agreed before work begins.</p>
+          </div>
+          <div class="pricing-grid">
+            <article class="price-card">
+              <p class="price-kicker">GET ONLINE</p>
+              <h3>Website Launch</h3>
+              <p class="price-value">From $299 <small>one-time</small></p>
+              <p class="price-description">A professional website that makes your services easy to understand and contact.</p>
+              <ul><li>Up to 5 core pages</li><li>Mobile-first responsive layout</li><li>Service and contact sections</li><li>WhatsApp / email enquiry links</li><li>Basic on-page SEO setup</li></ul>
+              <a class="button button-secondary" href="mailto:goodluck@astrotobby.site?subject=Website%20Launch%20enquiry">Discuss Website Launch</a>
+            </article>
+            <article class="price-card price-card-featured">
+              <p class="price-kicker">MANAGE BOOKINGS</p>
+              <h3>Booking System</h3>
+              <p class="price-value">From $699 <small>one-time</small></p>
+              <p class="price-description">A website plus a structured booking and admin workflow for appointment-based teams.</p>
+              <ul><li>Everything in Website Launch</li><li>Booking request and service selection</li><li>Business-specific scheduling rules</li><li>Admin booking management</li><li>Customer status and handover flow</li></ul>
+              <a class="button button-primary" href="mailto:goodluck@astrotobby.site?subject=Booking%20System%20enquiry">Discuss a Booking System</a>
+            </article>
+            <article class="price-card">
+              <p class="price-kicker">KEEP IT RUNNING</p>
+              <h3>Care & Improvements</h3>
+              <p class="price-value">From $59 <small>per month</small></p>
+              <p class="price-description">Practical support after launch so your website and agreed workflows stay maintained.</p>
+              <ul><li>Routine health checks</li><li>Small content and image updates</li><li>Backup and update checks</li><li>Basic issue triage</li><li>Monthly improvement notes</li></ul>
+              <a class="button button-secondary" href="mailto:goodluck@astrotobby.site?subject=Website%20Care%20enquiry">Discuss ongoing care</a>
+            </article>
+          </div>
+          <p class="pricing-note">Hosting, paid services, messaging fees and payment-provider charges are separate. Payment gateway, WhatsApp API and SMS integrations are scoped only after provider access and requirements are confirmed.</p>
+        </div>
+      </section>
+
+      <section class="services-shell final-cta">
+        <p class="eyebrow">NEXT STEP</p>
+        <h2>Tell us where your current booking process gets stuck.</h2>
+        <p>We will review the workflow and recommend the smallest useful system before quoting the build.</p>
+        <a class="button button-primary" href={contact}>Request a free workflow review <span aria-hidden="true">→</span></a>
+        <small>Direct contact: goodluck@astrotobby.site</small>
+      </section>
+    </main>
+    <Footer />
+  </body>
+</html>
+
+<style>
+  .services-body { margin: 0; background: #f7f9fc; color: #142033; }
+  .services-page { overflow: hidden; }
+  .services-shell { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+  .services-hero { padding: clamp(64px, 9vw, 112px) 0; background: radial-gradient(circle at 80% 15%, rgba(21, 184, 166, .13), transparent 30%), linear-gradient(135deg, #f8fbff, #edf5f7); }
+  .hero-grid { display: grid; grid-template-columns: 1.08fr .92fr; gap: clamp(32px, 6vw, 76px); align-items: center; }
+  .eyebrow { margin: 0 0 16px; color: #087e75; font-size: .76rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+  .hero-copy h1 { max-width: 680px; margin: 0; color: #102033; font-size: clamp(2.7rem, 6vw, 4.7rem); line-height: 1.02; letter-spacing: -.055em; font-weight: 850; }
+  .hero-copy h1 span { color: #087e75; }
+  .hero-lede { max-width: 620px; margin: 24px 0 0; color: #536276; font-size: 1.12rem; line-height: 1.8; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+  .button { display: inline-flex; min-height: 48px; align-items: center; justify-content: center; gap: 12px; padding: 0 20px; border-radius: 10px; font-weight: 750; text-decoration: none; transition: transform .18s ease, box-shadow .18s ease, background .18s ease; }
+  .button:hover { transform: translateY(-2px); }
+  .button-primary { background: #087e75; color: #fff; box-shadow: 0 12px 26px rgba(8,126,117,.2); }
+  .button-primary:hover { background: #066b64; }
+  .button-quiet { color: #23354c; border: 1px solid #cbd7e1; background: rgba(255,255,255,.65); }
+  .hero-note { margin: 22px 0 0; color: #6a788a; font-size: .88rem; line-height: 1.6; }
+  .workflow-card { padding: 24px; border: 1px solid #dbe5eb; border-radius: 20px; background: rgba(255,255,255,.88); box-shadow: 0 26px 70px rgba(31,63,82,.11); }
+  .workflow-top { display: flex; align-items: center; gap: 9px; padding-bottom: 18px; border-bottom: 1px solid #e8eef2; color: #536276; font-size: .78rem; font-weight: 700; }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #10a78f; box-shadow: 0 0 0 4px #e1f7f1; }
+  .workflow-label { margin-left: auto; color: #0b8177; font-size: .65rem; letter-spacing: .1em; }
+  .workflow-step { display: grid; grid-template-columns: 36px 1fr 24px; gap: 12px; align-items: center; padding: 18px 0; }
+  .step-number { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; color: #087e75; background: #e6f6f3; font-size: .75rem; font-weight: 800; }
+  .workflow-step strong { display: block; color: #203149; font-size: .9rem; }
+  .workflow-step small { display: block; margin-top: 4px; color: #758397; font-size: .75rem; }
+  .step-check { color: #079b83; font-weight: 900; }
+  .workflow-connector { height: 14px; margin-left: 16px; border-left: 1px dashed #b5c9d2; }
+  .workflow-foot { display: flex; justify-content: space-between; margin-top: 4px; padding-top: 16px; border-top: 1px solid #e8eef2; color: #77869a; font-size: .72rem; }
+  .outcomes-section, .process-section { padding-top: 88px; padding-bottom: 88px; }
+  .section-heading { max-width: 720px; margin-bottom: 34px; }
+  .section-heading h2, .fit-grid h2, .final-cta h2 { margin: 0; color: #14243a; font-size: clamp(2rem, 4vw, 3rem); line-height: 1.12; letter-spacing: -.04em; }
+  .section-heading > p:last-child { color: #68778a; line-height: 1.7; }
+  .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .feature-card { padding: 27px; border: 1px solid #e0e8ee; border-radius: 16px; background: #fff; box-shadow: 0 12px 32px rgba(24,48,70,.045); }
+  .feature-icon { display: grid; width: 42px; height: 42px; place-items: center; border-radius: 12px; color: #087e75; background: #e7f6f3; font-size: 1.4rem; font-weight: 800; }
+  .feature-card h3 { margin: 20px 0 8px; color: #1a2b42; font-size: 1.17rem; }
+  .feature-card p, .feature-card li { color: #667589; font-size: .92rem; line-height: 1.65; }
+  .feature-card ul { margin: 16px 0 0; padding-left: 19px; }
+  .feature-card li { padding: 3px 0; }
+  .fit-section { padding: 78px 0; background: #102438; color: #fff; }
+  .fit-grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: 56px; align-items: center; }
+  .fit-grid h2 { color: #fff; }
+  .fit-copy { max-width: 520px; color: #b7c7d4; line-height: 1.8; }
+  .fit-section .eyebrow { color: #65d9c6; }
+  .audience-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .audience-list span { padding: 17px 18px; border: 1px solid rgba(190,220,231,.18); border-radius: 12px; color: #e0edf3; background: rgba(255,255,255,.045); font-size: .91rem; }
+  .process-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .process-grid article { padding-top: 20px; border-top: 2px solid #0b9c8a; }
+  .process-grid article > span { color: #087e75; font-size: .8rem; font-weight: 850; letter-spacing: .1em; }
+  .process-grid h3 { margin: 15px 0 8px; color: #1c2f45; }
+  .process-grid p { color: #69788c; line-height: 1.7; font-size: .94rem; }
+  .pricing-section { padding: 88px 0; background: #edf3f6; }
+  .pricing-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; align-items: stretch; }
+  .price-card { display: flex; flex-direction: column; padding: 28px; border: 1px solid #d8e2e9; border-radius: 16px; background: #fff; box-shadow: 0 12px 34px rgba(24,48,70,.05); }
+  .price-card-featured { border: 2px solid #0b9c8a; box-shadow: 0 18px 42px rgba(8,126,117,.12); }
+  .price-kicker { margin: 0 0 10px; color: #087e75; font-size: .7rem; font-weight: 850; letter-spacing: .13em; }
+  .price-card h3 { margin: 0; color: #192b42; font-size: 1.35rem; }
+  .price-value { margin: 16px 0 8px; color: #14243a; font-size: 2rem; font-weight: 850; letter-spacing: -.04em; }
+  .price-value small { color: #78869a; font-size: .78rem; font-weight: 600; letter-spacing: 0; }
+  .price-description { min-height: 74px; color: #68778a; line-height: 1.6; font-size: .9rem; }
+  .price-card ul { flex: 1; padding-left: 20px; margin: 10px 0 24px; }
+  .price-card li { padding: 5px 0; color: #536276; font-size: .88rem; line-height: 1.5; }
+  .button-secondary { border: 1px solid #cbd9e2; color: #1d354a; background: #f8fbfc; }
+  .pricing-note { max-width: 900px; margin: 24px auto 0; color: #6b788a; font-size: .83rem; line-height: 1.7; text-align: center; }
+  .final-cta { padding-top: 88px; padding-bottom: 88px; text-align: center; }
+  .final-cta h2 { max-width: 760px; margin: 0 auto; }
+  .final-cta > p:not(.eyebrow) { max-width: 660px; margin: 16px auto 25px; color: #6a788a; line-height: 1.7; }
+  .final-cta small { display: block; margin-top: 14px; color: #7b8796; }
+  @media (max-width: 900px) {
+    .hero-grid, .fit-grid { grid-template-columns: 1fr; }
+    .feature-grid, .pricing-grid { grid-template-columns: 1fr 1fr; }
+    .price-card:last-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 620px) {
+    .services-shell { width: min(100% - 28px, 1120px); }
+    .services-hero { padding: 56px 0; }
+    .feature-grid, .pricing-grid, .process-grid, .audience-list { grid-template-columns: 1fr; }
+    .price-card:last-child { grid-column: auto; }
+    .workflow-card { padding: 18px; }
+    .outcomes-section, .process-section, .pricing-section { padding-top: 64px; padding-bottom: 64px; }
+    .hero-actions { align-items: stretch; flex-direction: column; }
+    .button { width: 100%; }
+  }
+</style>
