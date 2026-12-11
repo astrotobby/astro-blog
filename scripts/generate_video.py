@@ -1683,25 +1683,13 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
         f"{run_identity}:{slug}:{index}:{variant}:{clean_prompt}".encode()
     ).hexdigest()[:8], 16) % 100000
 
-    # Optional local sd.cpp generation is isolated by workflow-specific flags.
-    # The blog-to-video workflow must also carry its shortform-only marker; the
-    # long-form workflow has a separate AI-GEMS-prefixed switch.
-    if os.environ.get("BLOG2VIDEO_SHORTFORM_ONLY", "").strip().lower() == "true":
-        local_pipeline = (
-            "blog2video"
-            if os.environ.get("BLOG2VIDEO_SDCPP_ENABLED", "").strip().lower() == "true"
-            else None
-        )
-    else:
-        local_pipeline = (
-            "ai_gems_longform"
-            if os.environ.get("AI_GEMS_LONGFORM_SDCPP_ENABLED", "").strip().lower() == "true"
-            else None
-        )
-    if local_pipeline:
-        try:
-            from local_image_backend import generate_scene_image
+    # The adapter owns pipeline isolation: short-form and long-form switches
+    # are intentionally distinct and disabled unless explicitly opted in.
+    try:
+        from local_image_backend import generate_scene_image, pipeline_from_environment
 
+        local_pipeline = pipeline_from_environment()
+        if local_pipeline:
             local_result = generate_scene_image(
                 clean_prompt, destination, target_w, target_h, seed=seed,
                 pipeline=local_pipeline,
@@ -1713,11 +1701,11 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
                     f"{local_source.get('height')} still with sd.cpp ({local_pipeline})"
                 )
                 return local_asset, meta, local_source
-        except Exception as exc:
-            log(
-                f"scene {index + 1}: local sd.cpp fallback unavailable "
-                f"({type(exc).__name__}: {str(exc)[:220]}); continuing"
-            )
+    except Exception as exc:
+        log(
+            f"scene {index + 1}: local sd.cpp fallback unavailable "
+            f"({type(exc).__name__}: {str(exc)[:220]}); continuing"
+        )
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(clean_prompt)
            + f"?width={target_w}&height={target_h}&nologo=true&model=flux&seed={seed}")
     for attempt in range(POLLINATIONS_ATTEMPTS):
