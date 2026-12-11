@@ -69,6 +69,18 @@ OPENVERSE_LICENSE_FILTER = "cc0,pdm,by"
 OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
 
+# Opt-in is set only by the short-form blog-to-video workflow. Long-form callers
+# remain fail-closed when the required MuseTalk lip-sync cannot be produced.
+BLOG_TO_VIDEO_BROLL_FALLBACK_ENV = "BLOG_TO_VIDEO_BROLL_FALLBACK_ON_MUSETALK_FAILURE"
+
+def _allow_blog_to_video_broll_fallback(cfg, error):
+    """Allow voiceover/B-roll output only after the entire free Kaggle pool fails."""
+    influencer_cfg = cfg.get("influencer", {})
+    backend = str(influencer_cfg.get("lipsync_backend", "")).strip().lower()
+    enabled = os.environ.get(BLOG_TO_VIDEO_BROLL_FALLBACK_ENV, "").strip().lower() == "true"
+    pool_exhausted = "all configured kaggle credential slots failed" in str(error).casefold()
+    return enabled and backend == "musetalk" and pool_exhausted
+
 
 def _load_search_cache():
     """Load a small, non-secret cache shared through the pipeline state directory."""
@@ -2459,15 +2471,26 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     build_clip(scene_assets, windows, size, cfg["video"]["fps"], montage, cfg, total)
     log(f"Montage render completed in {time.monotonic() - montage_started:.1f}s")
     if cfg.get("influencer", {}).get("enabled"):
-        # The same on-camera narrator must be present and lip-synced in production.
-        # A generic stock montage is not an acceptable silent fallback for this project.
         from influencer import compose
-        presented = compose(montage, voiced, word_timings, total, size, cfg["video"]["fps"],
-                            cfg, script["post"]["slug"], name,
-                            OUT / f"presented_{name}.mp4")
-        if presented is None or not Path(presented).is_file() or Path(presented).stat().st_size < 1000:
-            raise RuntimeError("Required influencer presenter render did not produce a valid video")
-        montage = presented
+        try:
+            presented = compose(montage, voiced, word_timings, total, size, cfg["video"]["fps"],
+                                cfg, script["post"]["slug"], name,
+                                OUT / f"presented_{name}.mp4")
+            if presented is None or not Path(presented).is_file() or Path(presented).stat().st_size < 1000:
+                raise RuntimeError("Required influencer presenter render did not produce a valid video")
+        except Exception as exc:
+            if not _allow_blog_to_video_broll_fallback(cfg, exc):
+                raise
+            log(
+                "[blog2video] All configured Kaggle profiles failed to provide MuseTalk GPU capacity; "
+                "using the voiceover, semantic B-roll and captions for this run. "
+                "No unsynchronized presenter footage will be used."
+            )
+            # Disable presenter attempts for the rest of this post so the companion
+            # horizontal master does not repeat the same failed Kaggle batch.
+            cfg.setdefault("influencer", {})["enabled"] = False
+        else:
+            montage = presented
     captions = word_timings if cfg["video"].get("captions") else None
     final_started = time.monotonic()
     finalize(montage, voiced, captions, music, size, final_path, cfg, scene_assets,
