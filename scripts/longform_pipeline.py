@@ -1516,13 +1516,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["influencer"]["lipsync_backend"]="musetalk"
     if cfg["influencer"].get("require_lipsync", True):
         kaggle_slots = []
-        for slot in range(1, 13):
-            token_name = "KAGGLE_API_TOKEN" if slot == 1 else f"KAGGLE_API_TOKEN_{slot}"
-            username_name = "KAGGLE_USERNAME" if slot == 1 else f"KAGGLE_USERNAME_{slot}"
+        for kaggle_idx in range(1, 13):
+            token_name = "KAGGLE_API_TOKEN" if kaggle_idx == 1 else f"KAGGLE_API_TOKEN_{kaggle_idx}"
+            username_name = "KAGGLE_USERNAME" if kaggle_idx == 1 else f"KAGGLE_USERNAME_{kaggle_idx}"
             has_token = bool(os.environ.get(token_name, "").strip())
             has_username = bool(os.environ.get(username_name, "").strip())
-            if has_token and (slot == 1 or has_username):
-                kaggle_slots.append(slot)
+            if has_token and (kaggle_idx == 1 or has_username):
+                kaggle_slots.append(kaggle_idx)
         if not kaggle_slots:
             raise RuntimeError(
                 "MuseTalk production requires at least one authorized Kaggle token/account pair. "
