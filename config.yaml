@@ -55,12 +55,10 @@ script:
   # Curiosity-gap CTA: drives back to the blog AND asks for the follow/subscribe.
   # {sub_or_follow} is filled per platform (YouTube -> "subscribe", else "follow").
   cta: "But that's only the start of the story. Tap the link to read the full breakdown on the blog — and if this opened your eyes, {sub_or_follow} so you never miss the next one."
-  # ---- YouTube longform (horizontal 16:9 master) ----
-  # The short vertical cut stays target_seconds; the YouTube master gets a longer
-  # narration and its own scene list. Set yt_target_seconds == target_seconds to
-  # disable longform and render the same length as the short cut.
-  yt_target_seconds: 300        # ~5 min YouTube longform
-  yt_scenes: 24                 # scene count for the longer 16:9 cut
+  # ---- Optional YouTube longform (disabled in this short-form pipeline) ----
+  # Keep this equal to target_seconds so only one short vertical narration is built.
+  yt_target_seconds: 75         # must match target_seconds above
+  yt_scenes: 12                 # retained for compatibility; long-form is disabled
   yt_intro: "In this video, I'm breaking down {topic} — and by the end, you'll understand exactly what it means and why it matters."
   yt_transitions:
     - "Now let's talk about the bigger picture."
@@ -138,7 +136,7 @@ video:
   fps: 30
   vertical: { w: 1080, h: 1920 }   # Reels/Shorts/TikTok
   horizontal: { w: 1920, h: 1080 } # YouTube main
-  make_horizontal: true
+  make_horizontal: false
   captions: true                    # burn-in subtitles (huge for retention)
   caption_margin_v: 560             # vertical: captions sit ~70% down, clear of TikTok/Reels UI
   caption_margin_h: 110             # horizontal lower-third margin
@@ -203,11 +201,11 @@ avatar:
 # missing is skipped (scripts/gen_influencer_looks.py generates missing stills).
 # Wav2Lip settings (timeout) come from the avatar: section above.
 influencer:
-  # ENABLED 2026-12-06: natural lip-synced presenter is the core requirement.
-  # Free MuseTalk path via a pool of 12 Kaggle accounts with automatic failover
-  # on quota/capacity (SYNC Labs paid path is bypassed).
-  enabled: true
-  lipsync_backend: "musetalk"            # free Kaggle GPU pool (12 accounts)
+  # Keep short-form production GPU-independent while Kaggle free-GPU capacity
+  # is unreliable. Approved presenter assets and MuseTalk remain configured
+  # for later re-enablement; no unsynchronized presenter is rendered.
+  enabled: false
+  lipsync_backend: "musetalk"            # optional presenter path; currently disabled
   looks_file: "assets/influencer/looks.yaml"
   looks_per_video: 1               # one approved natural moving look for the same presenter identity
   aroll_seconds: [4.0, 4.8]        # keep excerpts within the ~5.04s approved Kling clip
@@ -220,7 +218,7 @@ influencer:
   punch_in: 1.10                   # 2nd appearance of a look = tighter "jump-cut" framing
   push_in: 0.025                   # slow push-in over each on-camera shot
   handheld_px: 4                   # subtle handheld drift (0 = locked-off tripod)
-  require_lipsync: true             # fail the render rather than show a visibly mismatched narrator
+  require_lipsync: false            # no presenter is rendered while influencer.enabled is false
   sync_labs:
     model: "sync-3"
     max_segments_per_variant: 2     # opening and closing only; middle remains ordinary B-roll
@@ -252,7 +250,7 @@ platforms:
   youtube:
     enabled: true
     set_custom_thumbnail: true   # auto-generated thumb, non-fatal if it fails
-    also_short: false          # keep off: Shorts would double upload quota per post
+    also_short: false          # vertical master is already the main upload; avoid a duplicate
     category_id: "28"          # Technology; 22=People & Blogs, 27=Education
     privacy: "public"
   # Direct official-API posters (no server). Add creds in .env / GitHub secrets
