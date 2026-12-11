@@ -8,6 +8,7 @@ Usage: python scripts/build_script.py .pipeline/post.json
 """
 import argparse
 import hashlib
+import os
 import re
 
 from common import load_config, log, read_json, write_json
@@ -1087,6 +1088,13 @@ def main():
     ap.add_argument("post_json")
     args = ap.parse_args()
     cfg = load_config()
+    if os.environ.get("BLOG2VIDEO_SHORTFORM_ONLY", "").strip().lower() == "true":
+        # This workflow produces only the short vertical cut. Keep the shared
+        # config's independent YouTube long-form settings intact for other jobs.
+        cfg["script"]["yt_target_seconds"] = cfg["script"]["target_seconds"]
+        cfg["script"]["yt_scenes"] = cfg.get("visuals", {}).get(
+            "scenes", cfg["script"].get("yt_scenes", 12)
+        )
     post = read_json(args.post_json)
 
     hook, narration, narration_yt = build_narration(post, cfg)
