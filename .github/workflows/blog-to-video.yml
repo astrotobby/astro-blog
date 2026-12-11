@@ -137,6 +137,7 @@ jobs:
       # Free Kokoro voice in its own virtualenv: the narration fallback when ElevenLabs
       # is out of credits. Non-fatal: without it the pipeline falls back to edge-tts.
       - name: Set up Kokoro voice
+        if: ${{ env.BLOG2VIDEO_SHORTFORM_ONLY != 'true' }}
         continue-on-error: true
         run: bash scripts/setup_kokoro.sh
 
