@@ -2255,6 +2255,9 @@ def _source_credits(sources):
             continue
         seen.add(source_id)
         provider = source.get("provider", "Stock footage")
+        if provider == "sd.cpp-local":
+            credits.append("Locally generated image (sd.cpp; no external source)")
+            continue
         creator = source.get("creator", "contributor")
         source_url = source.get("source_url") or ("https://www.pexels.com/" if provider == "Pexels" else "https://pixabay.com/")
         if provider in {"Openverse", "Wikimedia Commons"}:
