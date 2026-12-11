@@ -890,6 +890,50 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             save_history.assert_called_once()
 
 
+
+class BlogToVideoGpuFallbackTests(unittest.TestCase):
+    """The short-form fallback must never emit an unsynchronized presenter."""
+
+    def setUp(self):
+        self.cfg = {"influencer": {"enabled": True, "lipsync_backend": "musetalk"}}
+        self.pool_failure = RuntimeError(
+            "All configured Kaggle credential slots failed: free GPU capacity unavailable"
+        )
+
+    def test_shortform_flag_allows_broll_fallback_after_pool_exhaustion(self):
+        with patch.dict(os.environ, {
+            generate_video.BLOG_TO_VIDEO_BROLL_FALLBACK_ENV: "true",
+        }):
+            self.assertTrue(
+                generate_video._allow_blog_to_video_broll_fallback(self.cfg, self.pool_failure)
+            )
+
+    def test_missing_or_false_flag_keeps_musetalk_fail_closed(self):
+        for value in ("", "false", "0"):
+            with self.subTest(value=value), patch.dict(os.environ, {
+                generate_video.BLOG_TO_VIDEO_BROLL_FALLBACK_ENV: value,
+            }):
+                self.assertFalse(
+                    generate_video._allow_blog_to_video_broll_fallback(self.cfg, self.pool_failure)
+                )
+
+    def test_non_pool_errors_do_not_fall_back(self):
+        with patch.dict(os.environ, {
+            generate_video.BLOG_TO_VIDEO_BROLL_FALLBACK_ENV: "true",
+        }):
+            self.assertFalse(generate_video._allow_blog_to_video_broll_fallback(
+                self.cfg, RuntimeError("presenter clip missing")
+            ))
+
+    def test_fallback_does_not_apply_to_other_backends(self):
+        self.cfg["influencer"]["lipsync_backend"] = "wav2lip"
+        with patch.dict(os.environ, {
+            generate_video.BLOG_TO_VIDEO_BROLL_FALLBACK_ENV: "true",
+        }):
+            self.assertFalse(
+                generate_video._allow_blog_to_video_broll_fallback(self.cfg, self.pool_failure)
+            )
+
 if __name__ == "__main__":
     unittest.main()
 
