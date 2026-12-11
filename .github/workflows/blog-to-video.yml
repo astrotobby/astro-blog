@@ -175,6 +175,22 @@ jobs:
           restore-keys: |
             blog2video-state-
 
+      # Create the global visual no-reuse registry on a cold cache, and merge
+      # the known duplicate blocklist without overwriting any restored history.
+      - name: Seed global visual no-repeat history
+        run: |
+          python scripts/seed_footage_history.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path(".pipeline/state/footage_history.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          items = data.get("items") if isinstance(data, dict) else None
+          if not isinstance(items, list) or not items:
+              raise SystemExit("Global visual history is missing or empty; stopping before asset selection.")
+          print(f"Global visual history ready: {len(items)} permanent asset IDs.")
+          PY
+
       - name: Determine changed posts
         id: diff
         run: |
