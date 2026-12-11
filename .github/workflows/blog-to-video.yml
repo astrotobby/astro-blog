@@ -202,6 +202,9 @@ jobs:
       - name: Run pipeline
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Short-form only: if all free Kaggle profiles fail, use voiceover/B-roll/captions.
+          # This never inserts an unsynchronized presenter and is not set in long-form.
+          BLOG_TO_VIDEO_BROLL_FALLBACK_ON_MUSETALK_FAILURE: "true"
           # MuseTalk presenter lip-sync: pool of 12 Kaggle accounts (failover on quota).
           # The account with confirmed historical GPU execution is attempted
           # first; the remaining slots retain their fixed failover order.
