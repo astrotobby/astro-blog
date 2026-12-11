@@ -90,6 +90,11 @@ jobs:
       - name: Install Python deps
         run:  pip install -r requirements-blog2video.txt
 
+      - name: Test isolated local image backend (no model download)
+        run: |
+          python -m py_compile scripts/generate_video.py scripts/local_image_backend.py
+          python scripts/test_local_image_backend.py
+
       - name: Verify YouTube channel routing
         run: python scripts/test_youtube_channel_routing.py
 
