@@ -65,6 +65,10 @@ const contact = '#project-enquiry';
       </section>
 
       <section class="services-shell outcomes-section">
+        <div class="demo-preview-link">
+          <div><strong>Try an interactive booking demo</strong><span>Test a sample customer request and the matching staff dashboard.</span></div>
+          <a href="/demo/spa-booking/">Open the demo <span aria-hidden="true">→</span></a>
+        </div>
         <div class="section-heading">
           <p class="eyebrow">WHAT WE BUILD</p>
           <h2>The essentials to run a more organised service business.</h2>
@@ -291,7 +295,12 @@ const contact = '#project-enquiry';
   .demo-preview-link span { display:block; margin-top:5px; color:#6a827b; font-size:.82rem; line-height:1.5; }
   .demo-preview-link a { flex:0 0 auto; color:#087e75; font-size:.84rem; font-weight:800; text-decoration:none; }
   .demo-preview-link a span { display:inline; margin:0; color:inherit; }
-  .outcomes-section, .process-section { padding-top: 88px; padding-bottom: 88px; }
+  .demo-preview-link { display:flex; justify-content:space-between; align-items:center; gap:18px; margin:0 0 35px; padding:20px 23px; border:1px solid #d7e6e1; border-radius:14px; background:#edf7f3; }
+  .demo-preview-link strong { display:block; color:#17574c; font-size:.96rem; }
+  .demo-preview-link div span { display:block; margin-top:5px; color:#6a827b; font-size:.82rem; line-height:1.5; }
+  .demo-preview-link a { flex:0 0 auto; color:#087e75; font-size:.84rem; font-weight:800; text-decoration:none; }
+  .demo-preview-link a span { display:inline; margin:0; color:inherit; }
+    .outcomes-section, .process-section { padding-top: 88px; padding-bottom: 88px; }
   .section-heading { max-width: 720px; margin-bottom: 34px; }
   .section-heading h2, .fit-grid h2, .final-cta h2 { margin: 0; color: #14243a; font-size: clamp(2rem, 4vw, 3rem); line-height: 1.12; letter-spacing: -.04em; }
   .section-heading > p:last-child { color: #68778a; line-height: 1.7; }
@@ -354,7 +363,8 @@ const contact = '#project-enquiry';
   @media (max-width: 620px) {
     .services-shell { width: min(100% - 28px, 1120px); }
     .services-hero { padding: 56px 0; }
-    .feature-grid, .pricing-grid, .process-grid, .audience-list, .form-grid { grid-template-columns: 1fr; }\n    .demo-preview-link { align-items:flex-start; flex-direction:column; }
+    .feature-grid, .pricing-grid, .process-grid, .audience-list, .form-grid { grid-template-columns: 1fr; }
+    .demo-preview-link { align-items:flex-start; flex-direction:column; }\n    .demo-preview-link { align-items:flex-start; flex-direction:column; }
     .price-card:last-child { grid-column: auto; }
     .form-wide { grid-column: auto; }
     .form-submit { width: 100%; }
