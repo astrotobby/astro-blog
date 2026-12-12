@@ -171,11 +171,24 @@ def _run(
     if result.returncode and result.stderr:
         print(_redact_kaggle_secrets(result.stderr[-6000:]), file=sys.stderr, flush=True)
     if check and result.returncode:
-        detail = _redact_kaggle_secrets((result.stderr or result.stdout or "").strip())
+        raw_detail = (result.stderr or result.stdout or "").strip()
+        detail = _redact_kaggle_secrets(raw_detail)
+        # Keep the retry classifier's signal even when Kaggle's long login
+        # instructions push the actual authentication error out of the tail
+        # retained for diagnostics. Without this stable prefix, a real auth
+        # failure was incorrectly treated as a non-retryable render failure
+        # and the remaining configured Kaggle accounts were never attempted.
+        auth_hint = ""
+        if re.search(
+            r"authentication required to call the kaggle api|authentication required",
+            raw_detail,
+            re.I,
+        ):
+            auth_hint = "Authentication required to call the Kaggle API. "
         raise RuntimeError(
             f"Kaggle command failed (exit {result.returncode}): "
             + " ".join(command[:3])
-            + (f" — {detail[-1200:]}" if detail else "")
+            + (f" — {auth_hint}{detail[-1100:]}" if detail else "")
         )
     return result
 
