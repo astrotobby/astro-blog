@@ -120,6 +120,7 @@ def generate_scene_image(
     timeout = _integer_setting(prefix, "TIMEOUT_SECONDS", 300, 60, 1200)
     cfg_scale = _float_setting(prefix, "CFG_SCALE", 7.0)
     sampling = os.environ.get(f"{prefix}_SDCPP_SAMPLING_METHOD", "euler_a").strip() or "euler_a"
+    scheduler = os.environ.get(f"{prefix}_SDCPP_SCHEDULER", "").strip()
 
     output = Path(destination).with_suffix(".png")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -137,6 +138,8 @@ def generate_scene_image(
         "--seed", str(int(seed)),
         "--sampling-method", sampling,
     ]
+    if scheduler:
+        command.extend(["--scheduler", scheduler])
     try:
         result = subprocess.run(
             command,
