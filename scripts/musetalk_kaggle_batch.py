@@ -136,6 +136,7 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
     message = str(exc)
     return bool(re.search(
         r"\b(?:401|403|429|500|502|503|504)\b|unauthori[sz]ed|forbidden|"
+        r"authentication required to call the kaggle api|authentication required|invalid or expired access token|"
         r"permission.{0,50}denied|rate.?limit|too many requests|quota|"
         r"maximum batch gpu session count|maximum.{0,50}batch gpu sessions?|batch gpu sessions?|"
         r"gpu.{0,30}(?:limit|quota|capacity|unavailable)|"

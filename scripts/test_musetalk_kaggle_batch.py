@@ -211,6 +211,50 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             RuntimeError("Please verify your phone number to enable GPU access.")
         ))
 
+
+    def test_kaggle_cli_authentication_required_message_is_retryable(self):
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError(
+                "Kaggle command failed (exit 1): kaggle datasets create — "
+                "Authentication required to call the Kaggle API."
+            )
+        ))
+        self.assertTrue(batch._is_credential_or_capacity_failure(
+            RuntimeError("Kaggle authentication required.")
+        ))
+
+    def test_batch_retries_next_profile_after_kaggle_authentication_required(self):
+        seen = []
+
+        def attempt(tasks, output_dir=None):
+            seen.append((os.environ.get("KAGGLE_API_TOKEN"), os.environ.get("KAGGLE_USERNAME")))
+            if os.environ.get("KAGGLE_API_TOKEN") == "token-two":
+                raise RuntimeError(
+                    "Kaggle command failed (exit 1): kaggle datasets create — "
+                    "Authentication required to call the Kaggle API."
+                )
+            return {"look": Path("/tmp/musetalk-output.mp4")}
+
+        with (
+            patch.dict(os.environ, {
+                "KAGGLE_API_TOKEN_2": "token-two",
+                "KAGGLE_USERNAME_2": "second-user",
+                "KAGGLE_API_TOKEN_3": "token-three",
+                "KAGGLE_USERNAME_3": "third-user",
+                "KAGGLE_PREFERRED_USERNAME": "",
+            }, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=attempt) as mocked,
+            patch("builtins.print"),
+        ):
+            result = batch.generate_batch([{"id": "look"}])
+
+        self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(seen, [
+            ("token-two", "second-user"),
+            ("token-three", "third-user"),
+        ])
+
     def test_batch_retries_next_kaggle_profile_after_rate_limit(self):
         seen = []
 
