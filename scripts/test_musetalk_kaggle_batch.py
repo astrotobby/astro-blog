@@ -242,12 +242,51 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         )
         self.assertTrue(batch._is_credential_or_capacity_failure(raised.exception))
 
-    def test_batch_retries_next_profile_after_kaggle_authentication_required(self):
+    def test_batch_retries_legacy_username_key_when_api_token_auth_is_rejected(self):
         seen = []
 
         def attempt(tasks, output_dir=None):
-            seen.append((os.environ.get("KAGGLE_API_TOKEN"), os.environ.get("KAGGLE_USERNAME")))
-            if os.environ.get("KAGGLE_API_TOKEN") == "token-two":
+            seen.append((
+                os.environ.get("KAGGLE_API_TOKEN"),
+                os.environ.get("KAGGLE_USERNAME"),
+                os.environ.get("KAGGLE_KEY"),
+            ))
+            if os.environ.get("KAGGLE_API_TOKEN"):
+                raise RuntimeError(
+                    "Kaggle command failed (exit 1): kaggle datasets create — "
+                    "Authentication required to call the Kaggle API."
+                )
+            self.assertEqual(os.environ.get("KAGGLE_USERNAME"), "tobbygee")
+            self.assertEqual(os.environ.get("KAGGLE_KEY"), "legacy-key")
+            return {"look": Path("/tmp/musetalk-output.mp4")}
+
+        with (
+            patch.dict(os.environ, {
+                "KAGGLE_API_TOKEN_2": "legacy-key",
+                "KAGGLE_USERNAME_2": "tobbygee",
+                "KAGGLE_PREFERRED_USERNAME": "tobbygee",
+            }, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=attempt) as mocked,
+            patch("builtins.print"),
+        ):
+            result = batch.generate_batch([{"id": "look"}])
+
+        self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(seen, [
+            ("legacy-key", "tobbygee", None),
+            (None, "tobbygee", "legacy-key"),
+        ])
+
+    def test_batch_rotates_to_next_profile_when_both_auth_formats_are_rejected(self):
+        seen = []
+
+        def attempt(tasks, output_dir=None):
+            token = os.environ.get("KAGGLE_API_TOKEN")
+            username = os.environ.get("KAGGLE_USERNAME")
+            key = os.environ.get("KAGGLE_KEY")
+            seen.append((token, username, key))
+            if token == "token-two" or key == "token-two":
                 raise RuntimeError(
                     "Kaggle command failed (exit 1): kaggle datasets create — "
                     "Authentication required to call the Kaggle API."
@@ -268,10 +307,11 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             result = batch.generate_batch([{"id": "look"}])
 
         self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
-        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_count, 3)
         self.assertEqual(seen, [
-            ("token-two", "second-user"),
-            ("token-three", "third-user"),
+            ("token-two", "second-user", None),
+            (None, "second-user", "token-two"),
+            ("token-three", "third-user", None),
         ])
 
     def test_batch_retries_next_kaggle_profile_after_rate_limit(self):
@@ -285,8 +325,10 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
 
         original_token = os.environ.get("KAGGLE_API_TOKEN")
         original_username = os.environ.get("KAGGLE_USERNAME")
+        original_key = os.environ.get("KAGGLE_KEY")
         values = {
             "GITHUB_RUN_NUMBER": "1",
+            "KAGGLE_KEY": "legacy-key-before",
             "KAGGLE_API_TOKEN": "token-primary",
             "KAGGLE_USERNAME": "primary-user",
             "KAGGLE_API_TOKEN_2": "token-two",
@@ -307,6 +349,7 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ])
         self.assertEqual(os.environ.get("KAGGLE_API_TOKEN"), original_token)
         self.assertEqual(os.environ.get("KAGGLE_USERNAME"), original_username)
+        self.assertEqual(os.environ.get("KAGGLE_KEY"), original_key)
 
     def test_batch_fails_over_through_all_twelve_profiles_in_fixed_order(self):
         seen = []

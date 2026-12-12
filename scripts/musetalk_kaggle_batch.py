@@ -135,7 +135,7 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         return True
     message = str(exc)
     return bool(re.search(
-        r"\b(?:401|403|429|500|502|503|504)\b|unauthori[sz]ed|forbidden|"
+        r"\\b(?:401|403|429|500|502|503|504)\\b|unauthori[sz]ed|forbidden|"
         r"authentication required to call the kaggle api|authentication required|invalid or expired access token|"
         r"permission.{0,50}denied|rate.?limit|too many requests|quota|"
         r"maximum batch gpu session count|maximum.{0,50}batch gpu sessions?|batch gpu sessions?|"
@@ -148,6 +148,25 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         re.I,
     ))
 
+
+def _is_dataset_create_auth_failure(exc: Exception) -> bool:
+    """Identify an auth rejection before any remote dataset was created.
+
+    Kaggle supports modern personal access tokens (KAGGLE_API_TOKEN) and legacy
+    username/key pairs (KAGGLE_USERNAME + KAGGLE_KEY). Older stored API keys
+    must not be sent only as access tokens. Limit this fallback to the first
+    dataset-create request, before any remote dataset or kernel can exist.
+    """
+    message = str(exc)
+    return bool(
+        re.search(r"\bkaggle datasets create\b", message, re.I)
+        and re.search(
+            r"\b401\b|unauthori[sz]ed|authentication required|"
+            r"invalid or expired access token",
+            message,
+            re.I,
+        )
+    )
 
 def _run(
     args: list[str],
@@ -1011,11 +1030,12 @@ def _generate_batch_once(tasks: list[dict[str, Any]], output_dir: Path | None = 
 def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) -> dict[str, Path]:
     """Run MuseTalk with round-robin Kaggle credentials and bounded failover.
 
-    Each attempt uses one matched token/account pair for the complete private
-    dataset -> GPU kernel -> output retrieval lifecycle. If an account is
-    temporarily blocked by authentication, rate limits, quota, or capacity,
-    the whole attempt restarts under the next authorized profile. Model,
-    input, and quality failures are not masked by credential rotation.
+    Each account is first tried as a modern personal access token. If Kaggle
+    rejects that format specifically during the initial private dataset create,
+    the same paired account/credential is retried as the legacy
+    KAGGLE_USERNAME + KAGGLE_KEY format before rotating to another account.
+    This supports both current Kaggle tokens and older API keys without
+    weakening the renderer's lip-sync requirement or retrying after side effects.
     """
     global _REDACTION_TOKENS
     profiles = _credential_profiles()
@@ -1029,17 +1049,20 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
     ordered = _ordered_credential_profiles(profiles, os.environ.get("GITHUB_RUN_NUMBER"))
     original_token = os.environ.get("KAGGLE_API_TOKEN")
     original_username = os.environ.get("KAGGLE_USERNAME")
+    original_key = os.environ.get("KAGGLE_KEY")
     had_token = "KAGGLE_API_TOKEN" in os.environ
     had_username = "KAGGLE_USERNAME" in os.environ
+    had_key = "KAGGLE_KEY" in os.environ
     _REDACTION_TOKENS = tuple(profile["token"] for profile in profiles)
     failures: list[str] = []
     try:
         for index, profile in enumerate(ordered):
-            os.environ["KAGGLE_API_TOKEN"] = profile["token"]
             if profile["username"]:
                 os.environ["KAGGLE_USERNAME"] = profile["username"]
             else:
                 os.environ.pop("KAGGLE_USERNAME", None)
+            os.environ["KAGGLE_API_TOKEN"] = profile["token"]
+            os.environ.pop("KAGGLE_KEY", None)
 
             print(
                 f"Using authorized Kaggle credential slot {profile['slot']} "
@@ -1049,14 +1072,42 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
             try:
                 return _generate_batch_once(tasks, output_dir)
             except Exception as exc:
+                # Authentication rejection on dataset creation happens before
+                # any remote object exists, so we can safely try this same
+                # credential in the legacy username/key representation.
+                if profile["username"] and _is_dataset_create_auth_failure(exc):
+                    first_error = _redact_kaggle_secrets(str(exc))[:1200]
+                    print(
+                        f"Kaggle slot {profile['slot']} rejected KAGGLE_API_TOKEN "
+                        "during private dataset creation; retrying the same paired "
+                        "credential as legacy KAGGLE_USERNAME + KAGGLE_KEY.",
+                        flush=True,
+                    )
+                    os.environ.pop("KAGGLE_API_TOKEN", None)
+                    os.environ["KAGGLE_KEY"] = profile["token"]
+                    try:
+                        return _generate_batch_once(tasks, output_dir)
+                    except Exception as legacy_exc:
+                        safe_legacy = _redact_kaggle_secrets(str(legacy_exc))[:1200]
+                        failures.append(
+                            f"slot {profile['slot']} (access-token mode): "
+                            f"{type(exc).__name__}: {first_error}"
+                        )
+                        failures.append(
+                            f"slot {profile['slot']} (legacy-key mode): "
+                            f"{type(legacy_exc).__name__}: {safe_legacy}"
+                        )
+                        exc = legacy_exc
+
                 safe_message = _redact_kaggle_secrets(str(exc))[:1200]
-                failures.append(f"slot {profile['slot']}: {type(exc).__name__}: {safe_message}")
+                if not any(
+                    item.startswith(f"slot {profile['slot']} (legacy-key mode):")
+                    for item in failures
+                ):
+                    failures.append(f"slot {profile['slot']}: {type(exc).__name__}: {safe_message}")
                 has_next = index + 1 < len(ordered)
                 retryable = _is_credential_or_capacity_failure(exc)
                 if not has_next and retryable:
-                    # Record pool-wide exhaustion explicitly so the AI-GEMS
-                    # scheduler can distinguish one account's quota failure
-                    # from every configured account being unavailable.
                     raise RuntimeError(
                         "All configured Kaggle credential slots failed: "
                         + " | ".join(failures)
@@ -1082,4 +1133,8 @@ def generate_batch(tasks: list[dict[str, Any]], output_dir: Path | None = None) 
             os.environ["KAGGLE_USERNAME"] = original_username or ""
         else:
             os.environ.pop("KAGGLE_USERNAME", None)
+        if had_key:
+            os.environ["KAGGLE_KEY"] = original_key or ""
+        else:
+            os.environ.pop("KAGGLE_KEY", None)
         _REDACTION_TOKENS = ()
