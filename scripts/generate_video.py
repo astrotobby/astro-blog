@@ -1682,6 +1682,30 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     seed = int(hashlib.sha256(
         f"{run_identity}:{slug}:{index}:{variant}:{clean_prompt}".encode()
     ).hexdigest()[:8], 16) % 100000
+
+    # The adapter owns pipeline isolation: short-form and long-form switches
+    # are intentionally distinct and disabled unless explicitly opted in.
+    try:
+        from local_image_backend import generate_scene_image, pipeline_from_environment
+
+        local_pipeline = pipeline_from_environment()
+        if local_pipeline:
+            local_result = generate_scene_image(
+                clean_prompt, destination, target_w, target_h, seed=seed,
+                pipeline=local_pipeline,
+            )
+            if local_result:
+                local_asset, local_source = local_result
+                log(
+                    f"scene {index + 1}: generated local {local_source.get('width')}x"
+                    f"{local_source.get('height')} still with sd.cpp ({local_pipeline})"
+                )
+                return local_asset, meta, local_source
+    except Exception as exc:
+        log(
+            f"scene {index + 1}: local sd.cpp fallback unavailable "
+            f"({type(exc).__name__}: {str(exc)[:220]}); continuing"
+        )
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(clean_prompt)
            + f"?width={target_w}&height={target_h}&nologo=true&model=flux&seed={seed}")
     for attempt in range(POLLINATIONS_ATTEMPTS):
@@ -2231,6 +2255,9 @@ def _source_credits(sources):
             continue
         seen.add(source_id)
         provider = source.get("provider", "Stock footage")
+        if provider == "sd.cpp-local":
+            credits.append("Locally generated image (sd.cpp; no external source)")
+            continue
         creator = source.get("creator", "contributor")
         source_url = source.get("source_url") or ("https://www.pexels.com/" if provider == "Pexels" else "https://pixabay.com/")
         if provider in {"Openverse", "Wikimedia Commons"}:

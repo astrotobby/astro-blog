@@ -68,6 +68,15 @@ jobs:
     timeout-minutes: 120
     env:
       BLOG2VIDEO_SHORTFORM_ONLY: "true"
+      BLOG2VIDEO_SDCPP_ENABLED: ${{ vars.BLOG2VIDEO_SDCPP_ENABLED || 'false' }}
+      BLOG2VIDEO_SDCPP_BINARY: ${{ vars.BLOG2VIDEO_SDCPP_BINARY }}
+      BLOG2VIDEO_SDCPP_MODEL: ${{ vars.BLOG2VIDEO_SDCPP_MODEL }}
+      BLOG2VIDEO_SDCPP_MAX_DIMENSION: ${{ vars.BLOG2VIDEO_SDCPP_MAX_DIMENSION || '512' }}
+      BLOG2VIDEO_SDCPP_STEPS: ${{ vars.BLOG2VIDEO_SDCPP_STEPS || '6' }}
+      BLOG2VIDEO_SDCPP_CFG_SCALE: ${{ vars.BLOG2VIDEO_SDCPP_CFG_SCALE || '1.5' }}
+      BLOG2VIDEO_SDCPP_SAMPLING_METHOD: ${{ vars.BLOG2VIDEO_SDCPP_SAMPLING_METHOD || 'lcm' }}
+      BLOG2VIDEO_SDCPP_SCHEDULER: ${{ vars.BLOG2VIDEO_SDCPP_SCHEDULER || 'lcm' }}
+      BLOG2VIDEO_SDCPP_TIMEOUT_SECONDS: ${{ vars.BLOG2VIDEO_SDCPP_TIMEOUT_SECONDS || '300' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,6 +92,29 @@ jobs:
 
       - name: Install Python deps
         run:  pip install -r requirements-blog2video.txt
+
+      - name: Test isolated local image backend (no model download)
+        run: |
+          python -m py_compile scripts/generate_video.py scripts/local_image_backend.py
+          python scripts/test_local_image_backend.py
+
+      - name: Restore optional short-form sd.cpp model cache
+        if: env.BLOG2VIDEO_SDCPP_ENABLED == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .cache/sd-cpp
+          key: sd-cpp-cpu-master-1043-dreamshaper-lcm-q4-0-8b080d29432a3185
+
+      - name: Prepare optional short-form sd.cpp engine and model
+        id: prepare-sdcpp
+        if: env.BLOG2VIDEO_SDCPP_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          BLOG2VIDEO_SDCPP_BINARY: ${{ vars.BLOG2VIDEO_SDCPP_BINARY }}
+          BLOG2VIDEO_SDCPP_MODEL: ${{ vars.BLOG2VIDEO_SDCPP_MODEL }}
+          SDCPP_CACHE_DIR: .cache/sd-cpp
+        run: bash scripts/prepare_local_image_backend.sh BLOG2VIDEO
+
 
       - name: Verify YouTube channel routing
         run: python scripts/test_youtube_channel_routing.py
@@ -212,6 +244,8 @@ jobs:
 
       - name: Run pipeline
         env:
+          BLOG2VIDEO_SDCPP_BINARY: ${{ steps.prepare-sdcpp.outputs.binary || vars.BLOG2VIDEO_SDCPP_BINARY }}
+          BLOG2VIDEO_SDCPP_MODEL: ${{ steps.prepare-sdcpp.outputs.model || vars.BLOG2VIDEO_SDCPP_MODEL }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # MuseTalk presenter lip-sync: pool of 12 Kaggle accounts (failover on quota).
           # The account with confirmed historical GPU execution is attempted

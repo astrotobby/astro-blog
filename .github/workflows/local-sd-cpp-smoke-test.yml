@@ -1,0 +1,105 @@
+name: local-sd-cpp-image-generation-smoke-test
+
+on:
+  push:
+    branches:
+      - feat/isolated-sd-cpp-media-backend
+    paths:
+      - "scripts/local_image_backend.py"
+      - "scripts/run_sdcpp_smoke_test.py"
+      - "scripts/test_local_image_backend.py"
+      - ".github/workflows/local-sd-cpp-smoke-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-image-generation:
+    # Public-repository standard runner: 4 CPU cores and 16 GB RAM; no GPU or paid API.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BLOG2VIDEO_SHORTFORM_ONLY: "true"
+      BLOG2VIDEO_SDCPP_ENABLED: "true"
+      BLOG2VIDEO_SDCPP_MAX_DIMENSION: "512"
+      BLOG2VIDEO_SDCPP_STEPS: "6"
+      BLOG2VIDEO_SDCPP_CFG_SCALE: "1.5"
+      BLOG2VIDEO_SDCPP_SAMPLING_METHOD: "lcm"
+      BLOG2VIDEO_SDCPP_SCHEDULER: "lcm"
+      BLOG2VIDEO_SDCPP_TIMEOUT_SECONDS: "1200"
+      SDCPP_SMOKE_OUTPUT_DIR: artifacts
+      SDCPP_MODEL_SHA256: "8b080d29432a3185936585971cca09236eea3a018161dd0af11b6f59b5dc4dfb"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install image validation dependency
+        run: python -m pip install --disable-pip-version-check pillow
+
+      - name: Download the compatible CPU sd.cpp engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .local-ai/bin
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 \
+            --output /tmp/sd-cpp-linux.zip \
+            https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1043-3be2378/sd-master-3be2378-bin-Linux-Ubuntu-24.04-x86_64.zip
+          unzip -q /tmp/sd-cpp-linux.zip -d .local-ai/bin
+          SD_CLI="$(find .local-ai/bin -type f -name sd-cli -print -quit)"
+          test -n "$SD_CLI"
+          chmod +x "$SD_CLI"
+          ABS_SD_CLI="$GITHUB_WORKSPACE/$SD_CLI"
+          SD_CLI_DIR="$(dirname "$ABS_SD_CLI")"
+          echo "BLOG2VIDEO_SDCPP_BINARY=$ABS_SD_CLI" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$SD_CLI_DIR:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          (cd "$SD_CLI_DIR" && ./sd-cli --help >/tmp/sd-cli-help.txt)
+          echo "sd.cpp engine started successfully."
+
+      - name: Restore cached DreamShaper LCM Q4 model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/sd-cpp/dreamshaper-7-lcm-q4_0.gguf
+          key: sd-cpp-dreamshaper-lcm-q4-0-8b080d29432a3185
+
+      - name: Download and verify DreamShaper LCM Q4 model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/sd-cpp
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 \
+            --output .cache/sd-cpp/dreamshaper-7-lcm-q4_0.gguf \
+            https://huggingface.co/darkmaniac7/TokForge-DreamShaper-LCM-GGUF-q4/resolve/main/dreamshaper-7-lcm-q4_0.gguf
+          echo "$SDCPP_MODEL_SHA256  .cache/sd-cpp/dreamshaper-7-lcm-q4_0.gguf" | sha256sum --check
+
+      - name: Verify cached model hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$SDCPP_MODEL_SHA256  .cache/sd-cpp/dreamshaper-7-lcm-q4_0.gguf" | sha256sum --check
+          echo "BLOG2VIDEO_SDCPP_MODEL=$GITHUB_WORKSPACE/.cache/sd-cpp/dreamshaper-7-lcm-q4_0.gguf" >> "$GITHUB_ENV"
+
+      - name: Compile and run adapter contract tests
+        run: |
+          bash -n scripts/prepare_local_image_backend.sh
+          python -m py_compile scripts/local_image_backend.py scripts/run_sdcpp_smoke_test.py
+          python scripts/test_local_image_backend.py
+
+      - name: Generate and validate a real image (no publishing)
+        run: python scripts/run_sdcpp_smoke_test.py
+
+      - name: Upload generated smoke-test image and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd-cpp-generated-smoke-image
+          path: |
+            artifacts/sd-cpp-smoke.png
+            artifacts/sd-cpp-smoke.json
+          if-no-files-found: error
+          retention-days: 7
