@@ -325,6 +325,7 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
 
         original_token = os.environ.get("KAGGLE_API_TOKEN")
         original_username = os.environ.get("KAGGLE_USERNAME")
+        original_key = os.environ.get("KAGGLE_KEY")
         values = {
             "GITHUB_RUN_NUMBER": "1",
             "KAGGLE_KEY": "legacy-key-before",
@@ -348,7 +349,7 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
         ])
         self.assertEqual(os.environ.get("KAGGLE_API_TOKEN"), original_token)
         self.assertEqual(os.environ.get("KAGGLE_USERNAME"), original_username)
-        self.assertEqual(os.environ.get("KAGGLE_KEY"), "legacy-key-before")
+        self.assertEqual(os.environ.get("KAGGLE_KEY"), original_key)
 
     def test_batch_fails_over_through_all_twelve_profiles_in_fixed_order(self):
         seen = []
