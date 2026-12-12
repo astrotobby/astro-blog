@@ -223,6 +223,25 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
             RuntimeError("Kaggle authentication required.")
         ))
 
+    def test_auth_error_remains_retryable_when_cli_guidance_exceeds_diagnostic_tail(self):
+        guidance = "Kaggle login help and account setup instructions. " * 80
+        response = (
+            "Authentication required to call the Kaggle API.\\n"
+            + guidance
+        )
+        failed = SimpleNamespace(returncode=1, stdout="", stderr=response)
+        with (
+            patch.object(batch.subprocess, "run", return_value=failed),
+            patch("builtins.print"),
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                batch._run(["datasets", "create", "-p", "/tmp/private-input"])
+        self.assertIn(
+            "Authentication required to call the Kaggle API",
+            str(raised.exception),
+        )
+        self.assertTrue(batch._is_credential_or_capacity_failure(raised.exception))
+
     def test_batch_retries_next_profile_after_kaggle_authentication_required(self):
         seen = []
 
