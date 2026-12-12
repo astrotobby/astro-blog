@@ -21,6 +21,8 @@ on:
       - ".github/workflows/musetalk-kaggle-preview.yml"
       - "scripts/test_musetalk_preview_workflow_guard.py"
       - "scripts/test_video_pipeline.py"
+      - "scripts/crosspost.py"
+      - "scripts/test_crosspost_metricool_media.py"
       - "scripts/build_script.py"
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
@@ -132,3 +134,5 @@ jobs:
           python -m unittest discover -s tests -p 'test_influencer_ltx.py' -v
           python -m unittest discover -s tests -p 'test_voicestudio_endpoint.py' -v
           python -m unittest discover -s tests -p 'test_kling_influencer_assets.py' -v
+      - name: Test stable TikTok media hosting for Metricool
+        run: python -m unittest discover -s scripts -p 'test_crosspost_metricool_media.py' -v
