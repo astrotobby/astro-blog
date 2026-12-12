@@ -74,6 +74,8 @@ class LocalImageBackendTests(unittest.TestCase):
                 "BLOG2VIDEO_SDCPP_MODEL": str(model),
                 "BLOG2VIDEO_SDCPP_STEPS": "12",
                 "BLOG2VIDEO_SDCPP_MAX_DIMENSION": "768",
+                "BLOG2VIDEO_SDCPP_SAMPLING_METHOD": "lcm",
+                "BLOG2VIDEO_SDCPP_SCHEDULER": "lcm",
             }
             with patch.dict(os.environ, env, clear=True), patch.object(
                 backend.subprocess, "run", side_effect=fake_run
@@ -97,6 +99,8 @@ class LocalImageBackendTests(unittest.TestCase):
             self.assertEqual(command[command.index("-H") + 1], "768")
             self.assertEqual(command[command.index("-W") + 1], "448")
             self.assertEqual(command[command.index("--seed") + 1], "12345")
+            self.assertEqual(command[command.index("--sampling-method") + 1], "lcm")
+            self.assertEqual(command[command.index("--scheduler") + 1], "lcm")
             self.assertFalse(observed["kwargs"].get("shell", False))
 
     def test_enabled_backend_fails_closed_when_binary_or_model_are_missing(self):
