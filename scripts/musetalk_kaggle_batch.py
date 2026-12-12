@@ -159,9 +159,9 @@ def _is_dataset_create_auth_failure(exc: Exception) -> bool:
     """
     message = str(exc)
     return bool(
-        re.search(r"\\bkaggle datasets create\\b", message, re.I)
+        re.search(r"\bkaggle datasets create\b", message, re.I)
         and re.search(
-            r"\\b401\\b|unauthori[sz]ed|authentication required|"
+            r"\b401\b|unauthori[sz]ed|authentication required|"
             r"invalid or expired access token",
             message,
             re.I,
