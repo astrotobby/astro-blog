@@ -48,6 +48,61 @@ def _prior_ok(prior, chash, key, dry, force):
     return result.get("ok") is True
 
 
+def _ensure_tiktok_metricool_media(render, post, prior_results=None, dry_run=False):
+    """Host the vertical render as a stable public URL for Metricool scheduling.
+
+    The GitHub Release tag includes the actual video digest so a later rerender of
+    the same blog slug cannot silently replace media already queued in Metricool.
+    """
+    if dry_run:
+        return None
+
+    from pathlib import Path
+    import hashlib
+    import re
+
+    videos = render.get("videos") or {}
+    video_path = videos.get("vertical") or videos.get("horizontal")
+    if not video_path:
+        return {"ok": False, "error": "render has no vertical or horizontal video"}
+
+    path = Path(str(video_path))
+    if not path.is_file():
+        return {"ok": False, "error": f"rendered video is missing: {path.name}"}
+
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        return {"ok": False, "error": f"could not hash rendered video: {exc}"}
+    video_sha256 = digest.hexdigest()
+
+    prior_media = (prior_results or {}).get("tiktok_media") or {}
+    if (prior_media.get("ok") is True and prior_media.get("url")
+            and prior_media.get("sha256") == video_sha256):
+        return prior_media
+
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(post.get("slug") or "video").lower()).strip("-")
+    slug = slug[:38] or "video"
+    release_slug = f"{slug}-{video_sha256[:12]}"
+    try:
+        public_url = platforms._host_public_url(str(path), release_slug)
+    except Exception as exc:  # noqa
+        return {"ok": False, "error": f"public media hosting failed: {type(exc).__name__}: {str(exc)[:250]}"}
+
+    if not public_url:
+        return {"ok": False, "error": "could not create a stable public GitHub Release video URL"}
+    return {
+        "ok": True,
+        "url": public_url,
+        "sha256": video_sha256,
+        "asset_name": path.name,
+        "host": "github_release",
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("render_json")
@@ -87,6 +142,15 @@ def main():
     results = (dict(prior_results) if prior and prior.get("hash") == chash
                and (not args.force or only) else {})
     enabled = set(cfg["platforms"].get("direct", []))
+
+    # Host the vertical MP4 independently of TikTok OAuth. Metricool can then
+    # fetch a stable asset even when TikTok's separate inbox token is unavailable.
+    if "tiktok" in enabled:
+        media_result = _ensure_tiktok_metricool_media(
+            render, post, prior_results=results, dry_run=args.dry_run
+        )
+        if media_result is not None:
+            results["tiktok_media"] = media_result
 
     # ----- YouTube (own module: handles main + optional Short) -----
     if (cfg["platforms"]["youtube"]["enabled"]
