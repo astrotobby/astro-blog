@@ -87,6 +87,7 @@ jobs:
 
       - name: Compile and run adapter contract tests
         run: |
+          bash -n scripts/prepare_local_image_backend.sh
           python -m py_compile scripts/local_image_backend.py scripts/run_sdcpp_smoke_test.py
           python scripts/test_local_image_backend.py
 
