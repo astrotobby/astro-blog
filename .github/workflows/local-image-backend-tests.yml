@@ -26,5 +26,6 @@ jobs:
         run: python -m pip install --disable-pip-version-check pillow
       - name: Compile and run adapter contract tests
         run: |
+          bash -n scripts/prepare_local_image_backend.sh
           python -m py_compile scripts/generate_video.py scripts/local_image_backend.py
           python scripts/test_local_image_backend.py
