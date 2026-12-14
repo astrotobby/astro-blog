@@ -819,18 +819,25 @@ def _download_outputs(kernel_id: str, filenames: set[str], destination: Path) ->
         )
 
 
+def _has_kaggle_cli_credentials() -> bool:
+    """Return whether Kaggle CLI credentials are available in either supported format."""
+    access_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
+    legacy_username = os.environ.get("KAGGLE_USERNAME", "").strip()
+    legacy_key = os.environ.get("KAGGLE_KEY", "").strip()
+    return bool(access_token or (legacy_username and legacy_key))
+
+
 def _generate_batch_once(tasks: list[dict[str, Any]], output_dir: Path | None = None) -> dict[str, Path]:
     """Run the supplied presenter/audio pairs as one private Kaggle GPU job.
 
     Each task must include id, video, audio, and output paths. The return value
     maps the id back to its validated, audio-bearing MuseTalk 1.5 MP4.
     """
-    token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
-    if not token:
+    if not _has_kaggle_cli_credentials():
         raise RuntimeError(
-            "MuseTalk production lip-sync is selected, but KAGGLE_API_TOKEN is missing. "
-            "Add the same Kaggle token as an Actions secret in the repository running this workflow "
-            "(Settings → Secrets and variables → Actions). Do not paste it into chat. "
+            "MuseTalk production lip-sync is selected, but Kaggle credentials are missing. "
+            "Configure KAGGLE_API_TOKEN, or the paired KAGGLE_USERNAME + KAGGLE_KEY "
+            "for a legacy Kaggle API key. Do not paste credentials into chat. "
             "The pipeline will not silently fall back to unsynchronized or Wav2Lip footage."
         )
     if not NOTEBOOK.is_file():
