@@ -15,6 +15,10 @@ on:
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
       - "scripts/test_blog_quality.py"
+      - "scripts/musetalk_kaggle_batch.py"
+      - "scripts/test_musetalk_kaggle_batch.py"
+      - "scripts/musetalk_preview_envelope.py"
+      - "scripts/test_musetalk_preview_envelope.py"
       - "config/channel_profiles.yaml"
       - "requirements-longform.txt"
       - ".github/workflows/longform-tests.yml"
@@ -31,6 +35,10 @@ on:
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
       - "scripts/test_blog_quality.py"
+      - "scripts/musetalk_kaggle_batch.py"
+      - "scripts/test_musetalk_kaggle_batch.py"
+      - "scripts/musetalk_preview_envelope.py"
+      - "scripts/test_musetalk_preview_envelope.py"
       - "config/channel_profiles.yaml"
       - "requirements-longform.txt"
   workflow_dispatch:
@@ -69,7 +77,9 @@ jobs:
             scripts/tts_elevenlabs.py \
             scripts/test_elevenlabs_tts.py \
             scripts/test_longform_pipeline.py \
-            scripts/test_youtube_channel_routing.py
+            scripts/test_youtube_channel_routing.py \
+            scripts/musetalk_kaggle_batch.py \
+            scripts/test_musetalk_kaggle_batch.py
 
       - name: ElevenLabs long-form word-timing tests
         run: python -m unittest discover -s scripts -p "test_elevenlabs_tts.py" -v
@@ -88,3 +98,6 @@ jobs:
 
       - name: Blog quality regression tests
         run: python scripts/test_blog_quality.py
+
+      - name: MuseTalk Kaggle credential-pool tests
+        run: python -m unittest discover -s scripts -p "test_musetalk_kaggle_batch.py" -v
