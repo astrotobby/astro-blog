@@ -28,6 +28,22 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
                 self.assertIn("KAGGLE_API_TOKEN", str(raised.exception))
                 kaggle_call.assert_not_called()
 
+    def test_kaggle_credential_guard_accepts_legacy_username_key_pair(self):
+        with patch.dict(
+            os.environ,
+            {"KAGGLE_USERNAME": "tobbygee", "KAGGLE_KEY": "legacy-key"},
+            clear=True,
+        ):
+            self.assertTrue(batch._has_kaggle_cli_credentials())
+
+    def test_kaggle_credential_guard_rejects_unpaired_legacy_key(self):
+        with patch.dict(os.environ, {"KAGGLE_KEY": "legacy-key"}, clear=True):
+            self.assertFalse(batch._has_kaggle_cli_credentials())
+
+    def test_kaggle_credential_guard_accepts_modern_access_token(self):
+        with patch.dict(os.environ, {"KAGGLE_API_TOKEN": "access-token"}, clear=True):
+            self.assertTrue(batch._has_kaggle_cli_credentials())
+
     def test_blog_to_video_workflow_passes_kaggle_secret_to_render_pipeline(self):
         workflow = (
             Path(__file__).resolve().parents[1]
