@@ -1626,11 +1626,39 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
 
 
 def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
-                 used_creators, recent_ids, variant, context_title=""):
+                 used_creators, recent_ids, variant, context_title="",
+                 force_original=False):
     meta = _parse_scene_meta(prompt)
     run_identity = _visual_run_identity()
     if context_title:
         meta["topic_context"] = context_title
+    if force_original:
+        # The last retry uses the renderer's own original artwork instead of
+        # repeatedly asking stock providers for images that are perceptually
+        # similar to the global history. The normal pHash gate still decides
+        # whether this artwork is safe to use.
+        destination = OUT / f"scene_{index:02d}_{variant}.jpg"
+        destination.unlink(missing_ok=True)
+        try:
+            original_source = _render_original_editorial_visual(
+                destination, target_w, target_h, slug, index, variant, meta,
+                context_title, run_identity
+            )
+            if destination.exists() and destination.stat().st_size > 10_000:
+                log(
+                    f"scene {index + 1}: using original {original_source.get('theme')} "
+                    "editorial artwork on final uniqueness retry"
+                )
+                return destination, meta, original_source
+        except Exception as exc:
+            log(
+                f"scene {index + 1}: final original-editorial fallback failed "
+                f"({type(exc).__name__}: {str(exc)[:180]})"
+            )
+        raise RuntimeError(
+            f"Scene {index + 1} could not produce a valid original editorial visual "
+            "on the final uniqueness retry."
+        )
     video_asset, provenance = _fetch_video_asset(
         index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
     if video_asset:
@@ -1783,6 +1811,7 @@ def fetch_scene_assets(script, cfg, variant):
             asset, meta, source = _fetch_scene(
                 index, prompt, target_w, target_h, retry_slug,
                 hero_image, used_clips, used_creators, recent_ids, variant, context_title,
+                force_original=(attempt == VISUAL_SELECTION_ATTEMPTS - 1),
             )
             hashes = _visual_hashes(Path(asset))
             duplicate = _find_visual_duplicate(hashes, applicable_history)
