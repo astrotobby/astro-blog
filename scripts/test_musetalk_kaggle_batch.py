@@ -819,5 +819,49 @@ class MuseTalkKaggleBatchTests(unittest.TestCase):
                 batch._username()
 
 
+    def test_batch_fails_over_when_legacy_retry_reports_missing_api_token(self):
+        seen = []
+
+        def attempt(tasks, output_dir=None):
+            token = os.environ.get("KAGGLE_API_TOKEN")
+            username = os.environ.get("KAGGLE_USERNAME")
+            key = os.environ.get("KAGGLE_KEY")
+            seen.append((token, username, key))
+            if token == "token-two":
+                raise RuntimeError(
+                    "Kaggle command failed (exit 1): kaggle datasets create — "
+                    "401 Unauthorized"
+                )
+            if key == "token-two":
+                raise RuntimeError(
+                    "MuseTalk production lip-sync is selected, but "
+                    "KAGGLE_API_TOKEN is missing."
+                )
+            return {"look": Path("/tmp/musetalk-output.mp4")}
+
+        values = {
+            "KAGGLE_API_TOKEN_2": "token-two",
+            "KAGGLE_USERNAME_2": "second-user",
+            "KAGGLE_API_TOKEN_3": "token-three",
+            "KAGGLE_USERNAME_3": "third-user",
+        }
+        with (
+            patch.dict(os.environ, values, clear=True),
+            patch.object(batch, "_generate_batch_once", side_effect=attempt),
+            patch("builtins.print"),
+        ):
+            result = batch.generate_batch([{"id": "look"}])
+
+        self.assertEqual(result["look"], Path("/tmp/musetalk-output.mp4"))
+        self.assertEqual(
+            seen,
+            [
+                ("token-two", "second-user", None),
+                (None, "second-user", "token-two"),
+                ("token-three", "third-user", None),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
