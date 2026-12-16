@@ -890,6 +890,95 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             save_history.assert_called_once()
 
 
+    def test_force_original_visual_skips_stock_searches_and_uses_editorial_art(self):
+        with TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+
+            def render_original(destination, width, height, slug, index, variant,
+                                meta, context_title, run_identity):
+                destination.write_bytes(b"x" * 12_000)
+                return {
+                    "id": "original-editorial:forced-final",
+                    "provider": "Original editorial artwork",
+                    "theme": "technology",
+                }
+
+            with (
+                patch.object(generate_video, "OUT", output_dir),
+                patch.object(generate_video, "_fetch_video_asset") as video,
+                patch.object(generate_video, "_fetch_openverse_scene") as openverse,
+                patch.object(generate_video, "_fetch_commons_scene") as commons,
+                patch.object(generate_video, "_render_original_editorial_visual",
+                             side_effect=render_original) as render,
+            ):
+                asset, meta, source = generate_video._fetch_scene(
+                    4,
+                    "scene, scene_type:EXPLAIN|broll:technology team|fallback:server room",
+                    1920, 1080, "visual-attempt-4", None,
+                    set(), set(), set(), "horizontal", "A technology story",
+                    force_original=True,
+                )
+
+            self.assertTrue(Path(asset).is_file())
+            self.assertEqual(source["id"], "original-editorial:forced-final")
+            self.assertEqual(meta["topic_context"], "A technology story")
+            render.assert_called_once()
+            video.assert_not_called()
+            openverse.assert_not_called()
+            commons.assert_not_called()
+
+    def test_scene_fetch_uses_original_art_on_the_final_duplicate_retry(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            repeated_template = root / "repeated-template.png"
+            unique_template = root / "unique-template.png"
+            self._pattern_image(repeated_template)
+            self._pattern_image(unique_template, checker=True)
+            repeated_hashes = generate_video._visual_hashes(repeated_template)
+            history = [{
+                "id": "old-cross-channel-asset",
+                "provider": "Openverse",
+                "visual_hashes": repeated_hashes,
+                "used_at": 1,
+                "slug": "same-story",
+                "variant": "vertical",
+            }]
+            script = {
+                "post": {"slug": "same-story", "title": "A new story", "image_url": ""},
+                "scene_prompts": ["HOOK|broll:topic-specific image|fallback:topic image"],
+            }
+            cfg = {"video": {"horizontal": {"w": 1920, "h": 1080}}}
+            force_flags = []
+
+            def fake_fetch_scene(*args, **kwargs):
+                force_original = kwargs.get("force_original", False)
+                force_flags.append(force_original)
+                attempt = len(force_flags)
+                asset = root / f"attempt-{attempt}.png"
+                source_template = unique_template if force_original else repeated_template
+                asset.write_bytes(source_template.read_bytes())
+                source = {
+                    "id": "original-editorial:unique-final" if force_original else f"openverse:duplicate-{attempt}",
+                    "provider": "Original editorial artwork" if force_original else "Openverse",
+                }
+                return str(asset), {"alt_source": None}, source
+
+            with (
+                patch.object(generate_video, "_load_footage_history", return_value=history),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch_scene) as fetch,
+            ):
+                assets, sources = generate_video.fetch_scene_assets(script, cfg, "horizontal")
+
+            self.assertEqual(fetch.call_count, generate_video.VISUAL_SELECTION_ATTEMPTS)
+            self.assertEqual(
+                force_flags,
+                [False] * (generate_video.VISUAL_SELECTION_ATTEMPTS - 1) + [True],
+            )
+            self.assertEqual(sources[0]["id"], "original-editorial:unique-final")
+            self.assertTrue(Path(assets[0][0]).is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
 
