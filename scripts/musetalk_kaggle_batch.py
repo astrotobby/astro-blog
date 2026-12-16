@@ -143,7 +143,8 @@ def _is_credential_or_capacity_failure(exc: Exception) -> bool:
         r"capacity.{0,30}(?:unavailable|exhausted)|service unavailable|"
         r"phone.{0,30}verif(?:ication|y)|verif(?:y|ication).{0,30}phone|"
         r"temporarily unavailable|connection reset|connection aborted|timed? out|timeout|"
-        r"could not read its authenticated account configuration|did not expose the account username",
+        r"could not read its authenticated account configuration|did not expose the account username|"
+        r"KAGGLE_API_TOKEN.{0,40}missing|missing.{0,40}KAGGLE_API_TOKEN",
         message,
         re.I,
     ))
