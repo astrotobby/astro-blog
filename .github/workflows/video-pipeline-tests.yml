@@ -40,6 +40,8 @@ on:
       - "scripts/kaggle_mcp_download_output.py"
       - "scripts/test_video_pipeline.py"
       - "scripts/build_script.py"
+      - "scripts/crosspost.py"
+      - "scripts/test_crosspost_metricool_media.py"
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"

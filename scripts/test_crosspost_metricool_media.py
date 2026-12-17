@@ -96,7 +96,20 @@ class TikTokMetricoolMediaTests(unittest.TestCase):
                 {"slug": "missing-video"},
             )
         self.assertFalse(result["ok"])
-        self.assertIn("no vertical or horizontal video", result["error"])
+        self.assertIn("no vertical video", result["error"])
+        host.assert_not_called()
+
+    def test_horizontal_only_render_is_rejected_for_tiktok(self):
+        with TemporaryDirectory() as temporary_dir:
+            horizontal = Path(temporary_dir) / "video_16x9.mp4"
+            horizontal.write_bytes(b"horizontal video bytes")
+            with patch.object(crosspost.platforms, "_host_public_url") as host:
+                result = crosspost._ensure_tiktok_metricool_media(
+                    {"videos": {"horizontal": str(horizontal)}},
+                    {"slug": "horizontal-only"},
+                )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "render has no vertical video")
         host.assert_not_called()
 
     def test_dry_run_never_creates_public_release(self):

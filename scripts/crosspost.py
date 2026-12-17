@@ -62,9 +62,11 @@ def _ensure_tiktok_metricool_media(render, post, prior_results=None, dry_run=Fal
     import re
 
     videos = render.get("videos") or {}
-    video_path = videos.get("vertical") or videos.get("horizontal")
+    # TikTok accepts only the dedicated vertical master. Never substitute a
+    # horizontal export: doing so silently violates the short-form format gate.
+    video_path = videos.get("vertical")
     if not video_path:
-        return {"ok": False, "error": "render has no vertical or horizontal video"}
+        return {"ok": False, "error": "render has no vertical video"}
 
     path = Path(str(video_path))
     if not path.is_file():
