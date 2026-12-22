@@ -339,6 +339,81 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", top_up_prompt)
 
 
+class NarrativeQualityRecoveryTests(unittest.TestCase):
+    def test_later_revision_rebuilds_story_and_normalizes_whitespace(self):
+        generated = ("spoken word " * 1200).replace(" ", "\n  ", 35)
+        review = {
+            "hook": 8.0, "story_arc": 7.0, "retention": 6.5,
+            "pacing": 5.5, "specificity": 8.0, "payoff": 7.5,
+            "clarity": 7.5, "overall": 6.8,
+        }
+        sources = [{
+            "title": "Primary report",
+            "publisher": "Example Publisher",
+            "article_text": "Verified reporting about the event and its concrete consequences.",
+        }]
+        with patch.object(pipeline, "_generate_text", return_value=generated) as generate:
+            revised, words = pipeline.improve_narrative_engagement(
+                "The previous narration repeated the same explanation.",
+                "A verified story",
+                sources,
+                ["Pacing scored 5.5/10; remove repeated middle summaries."],
+                "free-model",
+                "Use only verified evidence.",
+                review=review,
+                revision=3,
+            )
+        prompt = generate.call_args.args[0]
+        self.assertIn("STRUCTURAL REBUILD REQUIRED", prompt)
+        self.assertIn("pacing=5.5/10", prompt)
+        self.assertIn("repeated middle summaries", prompt)
+        self.assertIn("SOURCE BUNDLE:", prompt)
+        self.assertEqual(words, 1200)
+        self.assertNotIn("\n", revised)
+
+    def test_failed_topic_is_replaced_with_another_corroborated_story(self):
+        first = {"title": "First candidate that failed QA", "url": "https://news.example/first"}
+        second = {"title": "Second candidate", "url": "https://news.example/second"}
+        first_sources = [{"publisher": "Publisher A"}]
+        second_sources = [{"publisher": "Publisher B"}]
+        package = {"title": "Second story", "narration": "Approved narration"}
+        with (
+            patch.object(
+                pipeline, "discover",
+                side_effect=[(first, first_sources), (second, second_sources)],
+            ) as discover,
+            patch.object(
+                pipeline, "create_package",
+                side_effect=[pipeline.NarrativeQualityGateError("pacing remained below threshold"), package],
+            ),
+        ):
+            lead, sources, result = pipeline.create_quality_checked_package(
+                "digital_nomad", ["Previously used story"]
+            )
+        self.assertEqual(lead, second)
+        self.assertEqual(sources, second_sources)
+        self.assertEqual(result, package)
+        self.assertIn(first["title"], discover.call_args_list[1].args[1])
+
+    def test_quality_gate_failure_is_reported_when_no_alternate_topic_exists(self):
+        first = {"title": "Only available candidate", "url": "https://news.example/only"}
+        with (
+            patch.object(pipeline, "discover", side_effect=[
+                (first, []), RuntimeError("No fresh and unused story found")
+            ]),
+            patch.object(
+                pipeline, "create_package",
+                side_effect=pipeline.NarrativeQualityGateError("pacing remained below threshold"),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                pipeline.NarrativeQualityGateError,
+                "no alternate corroborated topic",
+            ):
+                pipeline.create_quality_checked_package("digital_nomad", [])
+
+
+
 class EdgeTtsWordTimingTests(unittest.TestCase):
     def test_edge_tts_stream_keeps_native_word_boundaries(self):
         class FakeCommunicate:
