@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -130,7 +131,7 @@ class ManusAccount:
         payload = self._request(
             "GET",
             "task.list",
-            params={"order": "desc", "limit": 30, "scope": "standard"},
+            params={"order": "desc", "limit": 30},
             timeout=(10, 25),
         )
         rows = payload.get("data") or []
@@ -290,6 +291,7 @@ class ManusPool:
             Path(os.environ.get("LONGFORM_STATE_DIR", ".pipeline/longform")) / "manus_tasks.json"
         )
         self.max_workers = max(1, min(int(max_workers), ACCOUNT_COUNT))
+        self._state_lock = threading.RLock()
         self._state = self._load_state()
 
     @classmethod
@@ -329,13 +331,14 @@ class ManusPool:
         return {"schema": 1, "tasks": {}, "accounts": {}}
 
     def _save_state(self) -> None:
-        self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_file.with_suffix(self.state_file.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(self._state, ensure_ascii=False, sort_keys=True, indent=2),
-            encoding="utf-8",
-        )
-        tmp.replace(self.state_file)
+        with self._state_lock:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_file.with_suffix(self.state_file.suffix + ".tmp")
+            tmp.write_text(
+                json.dumps(self._state, ensure_ascii=False, sort_keys=True, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(self.state_file)
 
     def _run_task(
         self,
