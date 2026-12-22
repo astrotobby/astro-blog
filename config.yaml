@@ -73,7 +73,7 @@ script:
 # If ElevenLabs is unavailable the render falls back to Kokoro, then edge-tts,
 # so a missing key or exhausted credits never block a post.
 voice:
-  provider: "elevenlabs"
+  provider: "edge"
   elevenlabs:
     # Young-adult male narrators (20s). Swap voice_id to change; the
     # ELEVENLABS_VOICE_ID repo secret overrides this without a commit.
@@ -104,7 +104,7 @@ voice:
   # CPU from .venv-kokoro (scripts/setup_kokoro.sh). Young American male voices:
   #   am_michael (warm, closest to Will), am_puck (lively), am_fenrir (deeper)
   kokoro:
-    enabled: true
+    enabled: false
     voice: "am_michael"
     speed: 1.05
   # ---- edge-tts fallback (if Kokoro is unavailable too) ----
