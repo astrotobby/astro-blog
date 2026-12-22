@@ -1170,10 +1170,10 @@ class VisualManifestGateTests(unittest.TestCase):
 
     def test_motion_quality_gate_accepts_action_footage_and_motion_graphics(self):
         assets = [
-            {"id": "pexels:action", "provider": "Pexels", "media_type": "video",
+            {"id": "pexels:action", "provider": "Pexels", "media_type": "video", "motion_score": 2.5,
              "visual_hashes": ["1111111111111111", "2222222222222222"]},
             {"id": "motion-graphics:scene", "provider": "motion-graphics", "media_type": "video",
-             "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
+             "motion_score": 3.1, "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
         ]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
             result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 2, assets)
@@ -1185,10 +1185,11 @@ class VisualManifestGateTests(unittest.TestCase):
             "id": "pexels:static-mp4",
             "provider": "Pexels",
             "media_type": "video",
+            "motion_score": 0.0,
             "visual_hashes": ["1111111111111111"] * 5,
         }]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
-            with self.assertRaisesRegex(RuntimeError, "no detectable frame-to-frame movement"):
+            with self.assertRaisesRegex(RuntimeError, "insufficient visible frame-to-frame movement"):
                 pipeline.validate_visual_manifest("astrotobby", "motion-job", 1, assets)
 
 
