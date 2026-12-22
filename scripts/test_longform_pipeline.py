@@ -33,7 +33,9 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_interactions_uses_secret_header_and_extracts_model_text(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
+            "ALLOW_GEMINI_API": "true",
             "CLAUDE_CODE_OAUTH_TOKEN": "must-not-be-used",
         }
         response = SimpleNamespace(
@@ -102,6 +104,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_claude_code_oauth_uses_subscription_cli_without_api_key(self):
         values = {
             "CLAUDE_CODE_OAUTH_TOKEN": "test-oauth-token",
+            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "true",
             "ANTHROPIC_API_KEY": "test-api-key-with-no-credit",
         }
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
@@ -118,7 +121,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(child_env["CLAUDE_CODE_OAUTH_TOKEN"], "test-oauth-token")
 
     def test_configured_oauth_without_cli_fails_clearly(self):
-        with patch.object(pipeline, "env", side_effect=lambda name, default=None: "test-token" if name == "CLAUDE_CODE_OAUTH_TOKEN" else default):
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: ("test-token" if name == "CLAUDE_CODE_OAUTH_TOKEN" else "true" if name == "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK" else default)):
             with patch.object(pipeline.shutil, "which", return_value=None):
                 with self.assertRaisesRegex(RuntimeError, "CLI is not installed"):
                     pipeline._generate_text("prompt", "system", "claude-sonnet-5")
@@ -189,6 +192,8 @@ class LLMAuthenticationTests(unittest.TestCase):
             "GEMINI_FALLBACK_MODELS": "",
             "FREELLMAPI_API_KEY": "test-local-profile-key",
             "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "true",
+            "ALLOW_GEMINI_API": "true",
         }
         unavailable = pipeline.requests.Response()
         unavailable.status_code = 503
@@ -619,10 +624,10 @@ class ScheduleTests(unittest.TestCase):
     def test_four_publication_times_are_converted_from_kenya_to_utc(self):
         fixed_now = datetime(2026, 11, 18, 8, 0, tzinfo=pipeline.EAT)
         expected = {
-            ("astrotobby", "10:00"): "2026-11-19T07:00:00+00:00",
-            ("astrotobby", "15:00"): "2026-11-19T12:00:00+00:00",
-            ("digital_nomad", "12:00"): "2026-11-19T09:00:00+00:00",
-            ("digital_nomad", "18:00"): "2026-11-19T15:00:00+00:00",
+            ("astrotobby", "06:00"): "2026-11-19T03:00:00+00:00",
+            ("astrotobby", "16:00"): "2026-11-19T13:00:00+00:00",
+            ("digital_nomad", "07:40"): "2026-11-19T04:40:00+00:00",
+            ("digital_nomad", "17:40"): "2026-11-19T14:40:00+00:00",
         }
         for (channel, slot), value in expected.items():
             with self.subTest(channel=channel, slot=slot):
@@ -633,7 +638,7 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline.publish_time("astrotobby", "12:00", "2026-11-19")
         with self.assertRaises(ValueError):
-            pipeline.publish_time("digital_nomad", "10:00", "2026-11-19")
+            pipeline.publish_time("digital_nomad", "07:40", "2026-11-19")
 
     def test_past_slot_is_rejected_for_manual_target_date(self):
         now = datetime(2026, 11, 18, 11, 0, tzinfo=pipeline.EAT)
@@ -643,12 +648,12 @@ class ScheduleTests(unittest.TestCase):
     def test_job_ids_are_stable_and_slot_specific(self):
         target = datetime(2026, 11, 19, 7, 0, tzinfo=timezone.utc)
         self.assertEqual(
-            pipeline.make_job_id("astrotobby", "10:00", target),
-            "20261119_astrotobby_1000",
+            pipeline.make_job_id("astrotobby", "06:00", target),
+            "20261119_astrotobby_0600",
         )
         self.assertNotEqual(
             pipeline.make_job_id("astrotobby", "10:00", target),
-            pipeline.make_job_id("digital_nomad", "12:00", target),
+            pipeline.make_job_id("digital_nomad", "07:40", target),
         )
 
     def test_youtube_schedule_comparison_accepts_equivalent_iso8601_formats(self):
@@ -743,7 +748,7 @@ class FailedJobStateTests(unittest.TestCase):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
             "digital_nomad", "12:00",
-            pipeline.publish_time("digital_nomad", "12:00", target_date),
+            pipeline.publish_time("digital_nomad", "14:20", target_date),
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ledger.json"
@@ -762,7 +767,7 @@ class FailedJobStateTests(unittest.TestCase):
                 patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
             ):
                 updated = pipeline.mark_job_failed(
-                    "digital_nomad", "12:00", target_date, False,
+                    "digital_nomad", "14:20", target_date, False,
                     RuntimeError("No usable visual asset for scene 14"),
                 )
             data = json.loads(path.read_text(encoding="utf-8"))
