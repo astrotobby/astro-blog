@@ -69,6 +69,21 @@ OPENVERSE_ALLOWED_LICENSES = {"cc0", "pdm", "by"}
 OPENVERSE_LICENSE_FILTER = "cc0,pdm,by"
 OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
+_coverr_key_cursor = 0
+
+def _coverr_api_keys():
+    """Return configured Coverr accounts in stable order without logging credentials."""
+    primary = env("COVERR_API_KEY")
+    secondary = env("COVERR_API_KEY_2") or env("COVERR_API_KEY2")
+    values = []
+    seen = set()
+    for label, value in (("account-1", primary), ("account-2", secondary)):
+        value = str(value or "").strip()
+        if value and value not in seen:
+            values.append((label, value))
+            seen.add(value)
+    return values
+
 
 
 def _load_search_cache():
@@ -658,98 +673,121 @@ def _pexels_video_search(query, target_w, target_h):
 
 
 def _coverr_video_search(query, target_w, target_h):
-    """Search Coverr for free, non-AI stock footage and return direct MP4 URLs.
+    """Search free, non-AI Coverr footage while rotating between independent accounts.
 
-    The Demo API is limited to 50 calls/hour, so the caller makes at most one
-    Coverr search per scene and shares cached results across retries/runs.
+    Each scene uses one account under normal conditions. HTTP 401/403/429 and
+    transient server errors trigger immediate failover to the other configured
+    account, without sleeping through a quota window.
     """
-    api_key = env("COVERR_API_KEY")
-    if not api_key:
-        log("COVERR_API_KEY not set; skipping Coverr footage search")
+    global _coverr_key_cursor
+    accounts = _coverr_api_keys()
+    if not accounts:
+        log("No Coverr API credentials configured; skipping Coverr footage search")
         return []
     cached = _cache_get("coverr", query, target_w, target_h)
     if cached is not None:
         log(f"Coverr cache hit for {query!r}")
         return cached
-    try:
-        response = requests.get(
-            "https://api.coverr.co/videos",
-            headers={"x-api-key": api_key},
-            params={
-                "query": query,
-                "page": 0,
-                "page_size": 20,
-                "filter": "is_premium:false,is_ai_generated:false",
-                "sort": "popular",
-                "urls": "true",
-            },
-            timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
-        )
-        if response.status_code != 200:
-            log(f"Coverr search returned HTTP {response.status_code} for {query!r}")
-            return []
 
-        candidates = []
-        for video in response.json().get("hits", []):
-            # Re-check the API's requested filters before trusting returned assets.
-            if video.get("is_premium") is True or video.get("is_ai_generated") is True:
-                continue
-            if any(video.get(flag) for flag in ("is_sponsored", "sponsored", "sponsor")):
-                continue
-            urls = video.get("urls") or {}
-            file_url = urls.get("mp4_download") or urls.get("mp4")
-            video_id = str(video.get("id") or "").strip()
-            if not video_id or not file_url:
-                continue
-            try:
-                duration = float(video.get("duration") or 0)
-            except (TypeError, ValueError):
-                duration = 0.0
-            if duration and duration < 3.0:
-                continue
+    start = _coverr_key_cursor % len(accounts)
+    _coverr_key_cursor = (start + 1) % len(accounts)
+    ordered_accounts = accounts[start:] + accounts[:start]
+    retryable_statuses = {401, 403, 429, 500, 502, 503, 504}
 
-            try:
-                width = int(video.get("max_width") or video.get("width") or 0)
-                height = int(video.get("max_height") or video.get("height") or 0)
-            except (TypeError, ValueError):
-                width, height = 0, 0
-            if not width or not height:
-                ratio = str(video.get("aspect_ratio") or "16:9")
-                try:
-                    ratio_w, ratio_h = (float(part) for part in ratio.split(":", 1))
-                    if ratio_w <= 0 or ratio_h <= 0:
-                        raise ValueError("invalid aspect ratio")
-                    width, height = int(1920 * ratio_w / max(ratio_w, ratio_h)), int(
-                        1920 * ratio_h / max(ratio_w, ratio_h)
+    for account_label, api_key in ordered_accounts:
+        try:
+            response = requests.get(
+                "https://api.coverr.co/videos",
+                headers={"x-api-key": api_key},
+                params={
+                    "query": query,
+                    "page": 0,
+                    "page_size": 20,
+                    "filter": "is_premium:false,is_ai_generated:false",
+                    "sort": "popular",
+                    "urls": "true",
+                },
+                timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
+            )
+            if response.status_code != 200:
+                status = response.status_code
+                if status in retryable_statuses:
+                    log(
+                        f"Coverr {account_label} unavailable (HTTP {status}); "
+                        "trying the next configured account"
                     )
+                    continue
+                log(f"Coverr search returned HTTP {status} for {query!r}; skipping this source")
+                break
+
+            candidates = []
+            for video in response.json().get("hits", []):
+                # Re-check free/non-AI filters before trusting returned assets.
+                if video.get("is_premium") is True or video.get("is_ai_generated") is True:
+                    continue
+                if any(video.get(flag) for flag in ("is_sponsored", "sponsored", "sponsor")):
+                    continue
+                urls = video.get("urls") or {}
+                file_url = urls.get("mp4_download") or urls.get("mp4")
+                video_id = str(video.get("id") or "").strip()
+                if not video_id or not file_url:
+                    continue
+                try:
+                    duration = float(video.get("duration") or 0)
                 except (TypeError, ValueError):
-                    width, height = 1920, 1080
+                    duration = 0.0
+                if duration and duration < 3.0:
+                    continue
 
-            creator = video.get("creator") or video.get("author") or video.get("user") or "Coverr contributor"
-            if isinstance(creator, dict):
-                creator = creator.get("name") or "Coverr contributor"
-            candidates.append({
-                "id": f"coverr:{video_id}",
-                "provider": "Coverr",
-                "url": file_url,
-                "score": _aspect_score(width, height, target_w, target_h) + 0.08,
-                "creator": str(creator),
-                "source_url": video.get("url") or "https://coverr.co/",
-                "query": query,
-                "title": str(video.get("title") or ""),
-                "description": str(video.get("description") or ""),
-                "duration": duration,
-                "license": "Coverr free stock library",
-            })
+                try:
+                    width = int(video.get("max_width") or video.get("width") or 0)
+                    height = int(video.get("max_height") or video.get("height") or 0)
+                except (TypeError, ValueError):
+                    width, height = 0, 0
+                if not width or not height:
+                    ratio = str(video.get("aspect_ratio") or "16:9")
+                    try:
+                        ratio_w, ratio_h = (float(part) for part in ratio.split(":", 1))
+                        if ratio_w <= 0 or ratio_h <= 0:
+                            raise ValueError("invalid aspect ratio")
+                        width, height = int(1920 * ratio_w / max(ratio_w, ratio_h)), int(
+                            1920 * ratio_h / max(ratio_w, ratio_h)
+                        )
+                    except (TypeError, ValueError):
+                        width, height = 1920, 1080
 
-        ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
-        _cache_put("coverr", query, target_w, target_h, ranked)
-        log(f"Coverr returned {len(ranked)} eligible free, non-AI video(s) for {query!r}")
-        return ranked
-    except Exception as exc:
-        log(f"Coverr footage search failed: {type(exc).__name__}: {str(exc)[:180]}")
-        return []
+                creator = video.get("creator") or video.get("author") or video.get("user") or "Coverr contributor"
+                if isinstance(creator, dict):
+                    creator = creator.get("name") or "Coverr contributor"
+                candidates.append({
+                    "id": f"coverr:{video_id}",
+                    "provider": "Coverr",
+                    "url": file_url,
+                    "score": _aspect_score(width, height, target_w, target_h) + 0.08,
+                    "creator": str(creator),
+                    "source_url": video.get("url") or "https://coverr.co/",
+                    "query": query,
+                    "title": str(video.get("title") or ""),
+                    "description": str(video.get("description") or ""),
+                    "duration": duration,
+                    "license": "Coverr free stock library",
+                })
 
+            ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+            _cache_put("coverr", query, target_w, target_h, ranked)
+            log(
+                f"Coverr {account_label} returned {len(ranked)} eligible free, "
+                f"non-AI video(s) for {query!r}"
+            )
+            return ranked
+        except Exception as exc:
+            log(
+                f"Coverr {account_label} footage search failed "
+                f"({type(exc).__name__}: {str(exc)[:140]}); trying next account"
+            )
+
+    log(f"All configured Coverr accounts failed for {query!r}; continuing to other footage providers")
+    return []
 
 def _best_pixabay_file(hit, target_w, target_h):
     files = [f for f in (hit.get("videos") or {}).values()

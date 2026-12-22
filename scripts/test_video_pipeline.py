@@ -522,6 +522,77 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(params["filter"], "is_premium:false,is_ai_generated:false")
         self.assertEqual(params["urls"], "true")
 
+    def test_coverr_rotates_to_second_account_when_first_is_rate_limited(self):
+        class RateLimited:
+            status_code = 429
+
+        class Success:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "hits": [{
+                        "id": "account-two-clip",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 10,
+                        "urls": {"mp4_download": "https://cdn.coverr.test/account-two.mp4"},
+                    }]
+                }
+
+        values = {
+            "COVERR_API_KEY": "primary-test-key",
+            "COVERR_API_KEY_2": "secondary-test-key",
+        }
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+                patch.object(generate_video.requests, "get", side_effect=[RateLimited(), Success()]) as request_get,
+            ):
+                candidates = generate_video._coverr_video_search("factory robotics action", 1920, 1080)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["id"], "coverr:account-two-clip")
+        self.assertEqual(request_get.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["headers"]["x-api-key"] for call in request_get.call_args_list],
+            ["primary-test-key", "secondary-test-key"],
+        )
+
+    def test_coverr_round_robins_successful_searches_between_accounts(self):
+        class Success:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"hits": []}
+
+        values = {
+            "COVERR_API_KEY": "primary-test-key",
+            "COVERR_API_KEY_2": "secondary-test-key",
+        }
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+                patch.object(generate_video.requests, "get", side_effect=[Success(), Success()]) as request_get,
+            ):
+                generate_video._coverr_video_search("unique search one", 1920, 1080)
+                generate_video._coverr_video_search("unique search two", 1920, 1080)
+
+        self.assertEqual(
+            [call.kwargs["headers"]["x-api-key"] for call in request_get.call_args_list],
+            ["primary-test-key", "secondary-test-key"],
+        )
+
     def test_coverr_is_accepted_by_motion_gate_and_adds_description_credit(self):
         source = {
             "id": "coverr:motion-test",
