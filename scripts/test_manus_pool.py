@@ -150,7 +150,7 @@ class ManusAccountTests(unittest.TestCase):
             "Review these supplied sources only.",
             {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
         )
-        self.assertEqual(task_id, "task-1")
+        self.assertEqual(task_id, "task-1-1")
         create_call = next(call for call in session.calls if call[1].endswith("/task.create"))
         body = create_call[3]
         self.assertEqual(body["agent_profile"], PROFILE)
