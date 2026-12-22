@@ -241,7 +241,7 @@ motion_cards:
   enabled: true
   max_stat_cards: 2
   key_points: true
-  brand: "astrotobby"
+  brand: ""
 
 # ---- Posting rules / anti-ban caps (see HONEST-LIMITS.md) ----
 platforms:
