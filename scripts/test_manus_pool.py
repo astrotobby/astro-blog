@@ -292,6 +292,13 @@ class ManusAccountTests(unittest.TestCase):
         })
         self.assertEqual(sessions[1].created, 3)
         self.assertEqual(sessions[2].created, 4)
+        revision_request = next(
+            call[3] for call in sessions[2].calls
+            if call[1].endswith("/task.create")
+            and str(call[3].get("title", "")).startswith("Longform engagement rewrite")
+        )
+        self.assertLess(len(revision_request["message"]["content"].split()), 4500)
+        self.assertIn("COMPLETE PREVIOUS NARRATION", revision_request["message"]["content"])
         self.assertTrue(any(
             key.endswith(":script-expansion:1")
             for key in package["manus"]["tasks"]
