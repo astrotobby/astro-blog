@@ -1,6 +1,7 @@
 """End-to-end 8–15-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
 from __future__ import annotations
 import argparse, email.utils, hashlib, html, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from html.parser import HTMLParser
@@ -409,7 +410,7 @@ def discover(channel,used_titles):
 
     diagnostics=[]
     enriched_cache={}
-    for lead in eligible[:18]:
+    for lead in eligible[:12]:
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
             related=[]
@@ -440,12 +441,15 @@ def discover(channel,used_titles):
                 selected.append(row)
                 if len(selected)>=14:
                     break
-            sources=[]
-            for row in selected:
-                cache_key=hashlib.sha256(str(row["url"]).encode()).hexdigest()
-                if cache_key not in enriched_cache:
-                    enriched_cache[cache_key]=enrich(row)
-                sources.append(enriched_cache[cache_key])
+            cache_keys=[hashlib.sha256(str(row["url"]).encode()).hexdigest() for row in selected]
+            pending={}
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for row,cache_key in zip(selected,cache_keys):
+                    if cache_key not in enriched_cache:
+                        pending[cache_key]=pool.submit(enrich,row)
+                for cache_key,future in pending.items():
+                    enriched_cache[cache_key]=future.result()
+            sources=[enriched_cache[key] for key in cache_keys]
             independent={}
             for source in sources:
                 final_host=urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
@@ -458,9 +462,10 @@ def discover(channel,used_titles):
         if not _has_sufficient_longform_evidence(sources):
             # Broad feeds often contain only a one-line teaser. Add exact-headline
             # and entity/keyword RSS searches, then widen the independent bundle.
-            targeted=[]
-            for query in _headline_search_queries(lead["title"]):
-                targeted.extend(feed(query))
+            queries=_headline_search_queries(lead["title"])
+            with ThreadPoolExecutor(max_workers=2) as search_pool:
+                futures=[search_pool.submit(feed,query) for query in queries]
+                targeted=[row for future in futures for row in future.result()]
             if targeted:
                 add_candidates(targeted)
                 ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
