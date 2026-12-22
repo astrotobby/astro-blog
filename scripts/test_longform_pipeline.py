@@ -1243,12 +1243,12 @@ class VisualManifestGateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Motion-quality gate"):
                 pipeline.validate_visual_manifest("astrotobby", "motion-job", 1, assets)
 
-    def test_motion_quality_gate_accepts_action_footage_and_motion_graphics(self):
+    def test_motion_quality_gate_accepts_only_real_action_footage(self):
         assets = [
             {"id": "pexels:action", "provider": "Pexels", "media_type": "video", "motion_score": 2.5,
              "visual_hashes": ["1111111111111111", "2222222222222222"]},
-            {"id": "motion-graphics:scene", "provider": "motion-graphics", "media_type": "video",
-             "motion_score": 3.1, "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
+            {"id": "coverr:action", "provider": "Coverr", "media_type": "video", "motion_score": 3.1,
+             "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
         ]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
             result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 2, assets)
