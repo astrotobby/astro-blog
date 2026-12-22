@@ -250,7 +250,7 @@ class ManusAccountTests(unittest.TestCase):
         sessions = {
             1: FakeSession(1, result=results[1]),
             2: FakeSession(2, result_sequence=[
-                results[1], results[2], results[3], results[4],
+                results[1], results[1], results[2], results[3], results[4],
             ]),
             3: FakeSession(3, result=results[1]),
             4: FakeSession(4, result=results[4]),
@@ -290,7 +290,6 @@ class ManusAccountTests(unittest.TestCase):
         })
         self.assertEqual(sessions[1].created, 0)
         self.assertEqual(sessions[2].created, 5)
-        state = json.loads((Path(directory) / "manus_tasks.json").read_text(encoding="utf-8")) if False else None
         self.assertTrue(any(
             call[3]["title"].endswith("(inline-text retry)")
             for call in sessions[2].calls if call[1].endswith("/task.create")
@@ -302,6 +301,10 @@ class ManusAccountTests(unittest.TestCase):
         ]
         self.assertEqual(len(audit_retry_calls), 1)
         self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
+        self.assertTrue(any(
+            key.endswith(":source-audit:inline-evidence-retry")
+            for key in package["manus"]["tasks"]
+        ))
         self.assertEqual(sessions[3].created, 0)
         self.assertEqual(sessions[4].created, 0)
 
