@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/manus_pool.py"
+      - "scripts/test_manus_pool.py"
+      - "scripts/manus_pool.py"
+      - "scripts/test_manus_pool.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
       - "scripts/motion_cards.py"
