@@ -17,7 +17,7 @@ import subprocess
 
 from common import OUT, ROOT, log
 
-CARD_SECONDS = 8.0
+CARD_SECONDS = 18.0
 HF_DIR = ROOT / ".hyperframes"          # npm project with the hyperframes CLI
 SKIP_HEADINGS = re.compile(r"^(introduction|conclusion|faq|faqs|frequently asked|summary|"
                            r"final thoughts|table of contents|references|sources)\b", re.I)
@@ -241,7 +241,7 @@ def apply_cards(script, cfg, assets, variant):
         return assets
     size = cfg["video"][variant]
     w, h = size["w"], size["h"]
-    brand = mc.get("brand", "astrotobby")
+    brand = mc.get("brand", "")
     segments = _segments(script.get("narration", ""), len(assets))
     out = list(assets)
     stats_left = int(mc.get("max_stat_cards", 2))
@@ -263,7 +263,7 @@ def apply_cards(script, cfg, assets, variant):
             continue
         card = render_card(f"{variant}_{i}", page, OUT / f"card_{variant}_{i:02d}.mp4")
         if card:
-            out[i] = (card, dict(meta or {}, card=True))
+            out[i] = (card, dict(meta or {}, card=True, motion_graphic_card=True))
     return out
 
 
