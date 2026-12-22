@@ -1807,6 +1807,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
                 meta.pop("alt_source", None)
                 video_asset, provenance = None, None
             else:
+                meta["_motion_hashes"] = sampled_hashes
                 return video_asset, meta, provenance
         else:
             return video_asset, meta, provenance
@@ -1822,7 +1823,14 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             if not motion_asset or not _is_video_valid(Path(motion_asset)):
                 raise RuntimeError("HyperFrames did not return a valid moving MP4")
             motion_meta = dict(meta)
-            motion_meta.update({"card": True, "motion_graphic": True})
+            motion_hashes = _visual_hashes(Path(motion_asset))
+            if len(set(motion_hashes)) < 2:
+                raise RuntimeError("Animated motion graphic has no detectable frame-to-frame movement")
+            motion_meta.update({
+                "card": True,
+                "motion_graphic": True,
+                "_motion_hashes": motion_hashes,
+            })
             motion_source = {
                 "id": f"motion-graphics:{run_identity}:{variant}:{index}",
                 "provider": "motion-graphics",
@@ -2004,7 +2012,7 @@ def fetch_scene_assets(script, cfg, variant):
                 hero_image, used_clips, used_creators, recent_ids, variant, context_title,
                 force_original=(attempt == VISUAL_SELECTION_ATTEMPTS - 1),
             )
-            hashes = _visual_hashes(Path(asset))
+            hashes = list((meta or {}).pop("_motion_hashes", []) or _visual_hashes(Path(asset)))
             duplicate = _find_visual_duplicate(hashes, applicable_history)
             if duplicate:
                 last_duplicate = duplicate.get("id", "unknown")
