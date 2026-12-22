@@ -846,6 +846,7 @@ ENGAGEMENT_DIMENSIONS = (
     "hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity",
 )
 ENGAGEMENT_PASS_SCORE = 7.5
+ENGAGEMENT_MAX_REVISIONS = 3
 
 
 def review_narrative_engagement(narration, story_title, model, system):
@@ -1052,29 +1053,32 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 break
             log(f"Continuation attempt {attempt+1} remained below the 1,100-word minimum; requesting one bounded top-up")
     if not 1100<=words<=2000: raise RuntimeError(f"Script word count outside bounds: {words} (minimum 1,100; maximum 2,000)")
-    review = review_narrative_engagement(narration, lead["title"], model, system)
-    weak_dimensions = [
-        key for key in ("hook", "story_arc", "retention", "pacing", "payoff")
-        if review[key] < 7.0
-    ]
-    if review["overall"] < ENGAGEMENT_PASS_SCORE or weak_dimensions:
-        log(
-            f"Engagement gate requested one editorial improvement: overall={review['overall']:.1f}/10; "
-            f"weak dimensions={weak_dimensions or 'none'}"
-        )
-        narration, words = improve_narrative_engagement(
-            narration, lead["title"], sources, review["weaknesses"], model, system
-        )
+    weak_dimensions = []
+    for revision in range(ENGAGEMENT_MAX_REVISIONS + 1):
         review = review_narrative_engagement(narration, lead["title"], model, system)
         weak_dimensions = [
             key for key in ("hook", "story_arc", "retention", "pacing", "payoff")
             if review[key] < 7.0
         ]
-    if review["overall"] < ENGAGEMENT_PASS_SCORE or weak_dimensions:
-        raise RuntimeError(
-            f"Narration failed the engagement quality gate: overall={review['overall']:.1f}/10; "
-            f"weak dimensions={weak_dimensions or 'none'}; feedback={review['weaknesses']}"
+        if review["overall"] >= ENGAGEMENT_PASS_SCORE and not weak_dimensions:
+            break
+        if revision >= ENGAGEMENT_MAX_REVISIONS:
+            raise RuntimeError(
+                f"Narration failed the engagement quality gate after "
+                f"{ENGAGEMENT_MAX_REVISIONS} editorial revisions: "
+                f"overall={review['overall']:.1f}/10; "
+                f"weak dimensions={weak_dimensions or 'none'}; feedback={review['weaknesses']}"
+            )
+        log(
+            f"Engagement gate requested editorial revision {revision + 1}/"
+            f"{ENGAGEMENT_MAX_REVISIONS}: overall={review['overall']:.1f}/10; "
+            f"weak dimensions={weak_dimensions or 'none'}"
         )
+        narration, words = improve_narrative_engagement(
+            narration, lead["title"], sources, review["weaknesses"], model, system
+        )
+    else:
+        raise RuntimeError("Narration engagement review ended without a pass result")
     log(
         "Engagement quality gate passed: "
         + ", ".join(f"{key}={review[key]:.1f}/10" for key in (*ENGAGEMENT_DIMENSIONS, "overall"))
