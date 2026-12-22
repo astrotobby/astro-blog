@@ -161,7 +161,9 @@ def upload_replacement(yt, video: Path, package: dict, channel: str,
     return {"video_id": video_id, "url": f"https://youtu.be/{video_id}", "status": status}
 
 
-def set_private_and_verify(yt, video_id: str, expected_channel_id: str) -> None:
+def set_private_and_verify(
+    yt, video_id: str, expected_channel_id: str, contains_synthetic_media=None
+) -> None:
     items = yt.videos().list(part="snippet,status", id=video_id).execute().get("items") or []
     if not items:
         raise RuntimeError(f"Original video {video_id} cannot be read; it was not changed")
@@ -171,9 +173,12 @@ def set_private_and_verify(yt, video_id: str, expected_channel_id: str) -> None:
     old_status = old.get("status") or {}
     if old_status.get("privacyStatus") == "private":
         return
+    private_status = {"privacyStatus": "private"}
+    if contains_synthetic_media is not None:
+        private_status["containsSyntheticMedia"] = bool(contains_synthetic_media)
     yt.videos().update(
         part="status",
-        body={"id": video_id, "status": {"privacyStatus": "private"}},
+        body={"id": video_id, "status": private_status},
     ).execute()
     after = yt.videos().list(part="status", id=video_id).execute().get("items") or []
     if not after or (after[0].get("status") or {}).get("privacyStatus") != "private":
@@ -351,7 +356,9 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         # Leave the original public if thumbnail QA fails. Also roll back the
         # replacement to private so a half-verified repair is never exposed.
         try:
-            set_private_and_verify(yt, replacement["video_id"], identity["id"])
+            set_private_and_verify(
+                yt, replacement["video_id"], identity["id"], contains_synthetic_media
+            )
         except Exception as rollback_exc:
             log(f"Could not roll back unverified replacement to private: {str(rollback_exc)[:180]}")
         raise RuntimeError(
