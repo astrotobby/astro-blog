@@ -1586,6 +1586,14 @@ def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, 
             continue
 
         try:
+            motion_score = renderer._video_motion_score(Path(rendered_path))
+            if motion_score < 0.75:
+                log(
+                    f"Motion graphic scene {index + 1} has insufficient pixel movement "
+                    f"({motion_score:.2f}); retaining its live-action footage"
+                )
+                rendered_assets[index] = original
+                continue
             hashes = renderer._visual_hashes(Path(rendered_path))
             duplicate = renderer._find_visual_duplicate(hashes, history + accepted)
             if duplicate:
@@ -1605,6 +1613,7 @@ def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, 
                 "scene": index,
                 "variant": "horizontal",
                 "media_type": "video",
+                "motion_score": motion_score,
                 "visual_hashes": hashes,
             }
             sources = [item for item in sources if int(item.get("scene", -1)) != index]
@@ -1659,9 +1668,14 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
                 "Motion-quality gate: every scene must be real moving footage or a rendered "
                 f"motion graphic; scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
             )
-        if require_motion and len(set(str(value).strip().lower() for value in hashes)) < 2:
+        try:
+            motion_score = float(asset.get("motion_score", 0.0))
+        except (TypeError, ValueError):
+            motion_score = 0.0
+        if require_motion and motion_score < 0.75:
             raise RuntimeError(
-                f"Motion-quality gate: scene {index} has no detectable frame-to-frame movement."
+                f"Motion-quality gate: scene {index} has insufficient visible frame-to-frame "
+                f"movement (score={motion_score:.2f})."
             )
         if require_real_visuals and provider == "original editorial artwork":
             raise RuntimeError(
