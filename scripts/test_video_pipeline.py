@@ -1069,6 +1069,47 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 history.append({"id": source["id"], "visual_hashes": hashes})
 
 
+    def test_original_editorial_recovery_retries_until_global_history_passes(self):
+        with TemporaryDirectory() as temporary_dir:
+            destination = Path(temporary_dir) / "recovery.jpg"
+            calls = []
+
+            def render_candidate(path, width, height, slug, index, variant,
+                                 meta, context_title, run_identity):
+                calls.append((slug, variant))
+                path.write_bytes((f"candidate-{len(calls)}".encode("utf-8")) * 4000)
+                return {
+                    "id": f"original-editorial:candidate-{len(calls)}",
+                    "provider": "Original editorial artwork",
+                    "theme": "technology",
+                }
+
+            with (
+                patch.object(generate_video, "_render_original_editorial_visual",
+                             side_effect=render_candidate),
+                patch.object(generate_video, "_visual_hashes",
+                             return_value=["1234567890abcdef"]),
+                patch.object(generate_video, "_find_visual_duplicate",
+                             side_effect=[
+                                 {"id": "historic-visual-one"},
+                                 {"id": "historic-visual-two"},
+                                 None,
+                             ]),
+            ):
+                asset, source, hashes = generate_video._render_unique_original_editorial_visual(
+                    destination, 1920, 1080, "sample-story", 0,
+                    "horizontal", {"broll": "AI research laboratory"},
+                    "A story about AI research", [{"id": "historic"}],
+                    "github:recovery-test:1",
+                )
+
+            self.assertTrue(Path(asset).is_file())
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(source["id"], "original-editorial:candidate-3")
+            self.assertEqual(source["visual_hashes"], hashes)
+            self.assertEqual(hashes, ["1234567890abcdef"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
