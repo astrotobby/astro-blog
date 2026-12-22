@@ -27,6 +27,11 @@ on:
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/longform_pipeline.py"
+      - "scripts/local_image_backend.py"
+      - "scripts/test_local_image_backend.py"
+      - "scripts/prepare_local_image_backend.sh"
+      - "tests/test_longform_engagement.py"
+      - "tests/test_longform_research_quality.py"
       - "config.yaml"
       - ".github/workflows/video-pipeline-tests.yml"
   pull_request:
@@ -52,6 +57,11 @@ on:
       - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
+      - "scripts/local_image_backend.py"
+      - "scripts/test_local_image_backend.py"
+      - "scripts/prepare_local_image_backend.sh"
+      - "tests/test_longform_engagement.py"
+      - "tests/test_longform_research_quality.py"
       - "scripts/avatar_lipsync.py"
       - "scripts/musetalk_output_relay.py"
       - "scripts/test_musetalk_kaggle_batch.py"
@@ -133,6 +143,14 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_musetalk_output_relay.py' -v
       - name: Test long-form thumbnail duplicate fallback
         run: python -m unittest discover -s tests -p 'test_longform_thumbnail_fallback.py' -v
+      - name: Test narration engagement and unbranded video copy
+        run: python -m unittest discover -s tests -p 'test_longform_engagement.py' -v
+      - name: Test full-text evidence depth and topic matching
+        run: python -m unittest discover -s tests -p 'test_longform_research_quality.py' -v
+      - name: Test local image generator and shell setup expansion
+        run: python -m unittest discover -s scripts -p 'test_local_image_backend.py' -v
+      - name: Test production visual quality gate against generic filler
+        run: python -m unittest scripts.test_video_pipeline.ProductionVisualQualityGateTests -v
       - name: Test LTX and VoiceStudio integration contracts
         run: |
           python -m unittest discover -s tests -p 'test_influencer_ltx.py' -v
