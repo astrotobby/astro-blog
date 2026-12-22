@@ -233,7 +233,7 @@ class CreatePackageLengthTests(unittest.TestCase):
 
     def test_short_first_draft_appends_sourced_continuation_and_keeps_minimum(self):
         first_narration = " ".join(["verified"] * 900)
-        extra_narration = " ".join(["additional"] * 500)
+        extra_narration = " ".join(["additional"] * 1000)
         first_response = json.dumps({
             "title": "Verified technology story",
             "description": "A sourced long-form report.",
@@ -257,7 +257,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1400)
+        self.assertEqual(package["word_count"], 1900)
         self.assertTrue(package["narration"].startswith("verified verified"))
         self.assertTrue(package["narration"].endswith("additional"))
         self.assertEqual(generate.call_count, 2)
@@ -266,7 +266,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", continuation_prompt)
         self.assertIn("Publisher: Example Publisher", continuation_prompt)
         self.assertIn("Primary report about the event", continuation_prompt)
-        self.assertIn("Write at least 500 additional spoken words", continuation_prompt)
+        self.assertIn("Write at least 1,000 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
         first_narration = " ".join(["verified"] * 900)
@@ -301,8 +301,8 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 
     def test_short_continuation_gets_one_bounded_sourced_top_up(self):
-        first_narration = " ".join(["verified"] * 900)
-        first_continuation = " ".join(["additional"] * 150)
+        first_narration = " ".join(["verified"] * 1400)
+        first_continuation = " ".join(["additional"] * 200)
         second_continuation = " ".join(["contextual"] * 100)
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -330,7 +330,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1150)
+        self.assertEqual(package["word_count"], 1700)
         self.assertEqual(generate.call_count, 3)
         top_up_prompt = generate.call_args_list[2].args[0]
         self.assertIn("Write at least 350 additional spoken words", top_up_prompt)
@@ -341,7 +341,7 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_later_revision_rebuilds_story_and_normalizes_whitespace(self):
-        generated = ("spoken " * 1200).replace(" ", "\n  ", 35)
+        generated = ("spoken " * 1800).replace(" ", "\n  ", 35)
         review = {
             "hook": 8.0, "story_arc": 7.0, "retention": 6.5,
             "pacing": 5.5, "specificity": 8.0, "payoff": 7.5,
@@ -368,7 +368,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertIn("pacing=5.5/10", prompt)
         self.assertIn("repeated middle summaries", prompt)
         self.assertIn("SOURCE BUNDLE:", prompt)
-        self.assertEqual(words, 1200)
+        self.assertEqual(words, 1800)
         self.assertNotIn("\n", revised)
 
     def test_failed_topic_is_replaced_with_another_corroborated_story(self):
