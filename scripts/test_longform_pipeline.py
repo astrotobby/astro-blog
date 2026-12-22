@@ -1270,5 +1270,38 @@ class VisualManifestGateTests(unittest.TestCase):
 
 
 
+    def test_motion_quality_gate_rejects_animated_graphics_when_real_footage_is_required(self):
+        assets = [{
+            "id": "motion-graphics:substitute",
+            "provider": "motion-graphics",
+            "media_type": "video",
+            "motion_score": 8.0,
+            "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
+        }]
+        with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            with self.assertRaisesRegex(RuntimeError, "real moving stock footage"):
+                pipeline.validate_visual_manifest("astrotobby", "strict-footage-job", 1, assets)
+
+    def test_render_configuration_locks_male_narrator(self):
+        cfg = {
+            "voice": {
+                "provider": "elevenlabs",
+                "name": "not-the-approved-narrator",
+                "clone": True,
+                "kokoro": {"enabled": True},
+                "voicestudio": {"enabled": True},
+            },
+            "video": {},
+            "influencer": {},
+        }
+        result = pipeline.configure_reliable_longform_render(cfg)
+        self.assertEqual(result["voice"]["provider"], "edge")
+        self.assertEqual(result["voice"]["name"], "en-US-AndrewNeural")
+        self.assertFalse(result["voice"]["clone"])
+        self.assertFalse(result["voice"]["kokoro"]["enabled"])
+        self.assertFalse(result["voice"]["voicestudio"]["enabled"])
+        self.assertTrue(result["video"]["require_male_voice"])
+
+
 if __name__ == "__main__":
     unittest.main()
