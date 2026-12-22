@@ -82,6 +82,26 @@ TOPIC_VISUAL_PROFILES = {
                  "colorbalance=rs=-0.05:bs=0.07:rh=-0.03:bh=0.04,"
                  "vignette=PI/6,unsharp=5:5:0.5:5:5:0.0",
     },
+    "government": {
+        "signals": [
+            "red cross", "federal property", "federal building", "government property",
+            "government", "federal", "congress", "congressional", "democrats", "democrat",
+            "senator", "senators", "lawmakers", "president", "white house",
+            "general services administration", "GSA", "historic", "landmark",
+            "headquarters", "property", "legal", "statutory", "public land",
+            "court", "courthouse", "national mall", "Washington DC", "library foundation",
+        ],
+        "visual_language": [
+            "historic federal government building in Washington DC, neoclassical stone facade, documentary architectural photography",
+            "American Red Cross headquarters exterior, historic landmark architecture, realistic daylight editorial photograph",
+            "United States Capitol exterior with congressional activity, cinematic Washington DC documentary photography",
+            "federal courthouse columns and legal documents on a desk, natural editorial lighting",
+            "landmarked civic building facade with preservation details, architectural documentary photography",
+        ],
+        "grade": "eq=contrast=1.09:saturation=1.02:brightness=0.01:gamma=1.00,"
+                 "colorbalance=rs=0.02:bs=0.03:rh=0.03:bh=-0.02,"
+                 "vignette=PI/6,unsharp=5:5:0.6:5:5:0.0",
+    },
     "finance": {
         "signals": ["finance", "payment", "fintech", "banking", "transaction", "revenue",
                     "investment", "trading", "stock", "currency", "crypto", "wallet",
