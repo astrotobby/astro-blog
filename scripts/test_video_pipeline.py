@@ -264,6 +264,43 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(commons.call_count, 2)
         self.assertEqual(commons.call_args_list[1].args[1]["broll"], "server rack aisle")
 
+    def test_weak_transaction_mention_does_not_misclassify_story_as_finance(self):
+        post = {
+            "title": "A Museum Opens a New Public Gallery",
+            "source_title": "Museum Opens New Public Gallery",
+            "description": "The gallery adds several new exhibits.",
+            "body": "The transaction was discussed briefly in one paragraph.",
+        }
+        self.assertEqual(build_script.detect_topic_category(post), "general_ai")
+
+    def test_red_cross_property_story_is_classified_and_illustrated_as_government(self):
+        post = {
+            "slug": "red-cross-headquarters-sale",
+            "title": "Democrats Vow to Block Reported Sale of Historic Red Cross HQ to Trump's Library Foundation",
+            "source_title": "Top Democrats vow to stop reported plans to sell historic Red Cross HQ to Trump's library foundation",
+            "description": "The landmarked federal headquarters in Washington is at the center of a legal dispute.",
+            "body": (
+                "The American Red Cross says federal law keeps its historic headquarters in federal ownership. "
+                "The General Services Administration manages the property and congressional leaders are reviewing "
+                "the reported plan. The landmarked building sits near the White House and National Mall."
+            ),
+            "url": "https://example.test/red-cross-headquarters",
+        }
+        self.assertEqual(build_script.detect_topic_category(post), "government")
+        primary, fallback = build_script._footage_brief(
+            "The Red Cross says its historic headquarters remains federal property under federal law.",
+            "government",
+            "EXPLAIN",
+        )
+        self.assertIn("red cross headquarters", primary.lower())
+        self.assertNotIn("commodity", primary.lower())
+        self.assertNotIn("bullion", fallback.lower())
+        prompts = build_script.make_scenes(post, self.cfg, narration=(
+            "The American Red Cross says federal law keeps its historic headquarters in federal ownership. "
+            "Congressional leaders are reviewing the reported plan. "
+        ) * 12)
+        self.assertTrue(all("market" not in prompt.lower() and "bullion" not in prompt.lower()
+                            for prompt in prompts))
     def test_topic_classifier_uses_word_boundaries_and_detects_elevator_industry(self):
         post = {
             "title": "The Looming Shortage of Wizard Elevator Mechanics",
@@ -353,6 +390,28 @@ class FootageBriefTests(unittest.TestCase):
         self.assertTrue(all("award-season results display" in prompt for prompt in data_prompts))
         self.assertFalse(any("sci-fi interface" in prompt for prompt in data_prompts))
 
+    def test_red_cross_contextual_search_prioritizes_relevant_civic_images(self):
+        queries = generate_video._contextual_fallback_queries(
+            {"broll": "commodity trading floor", "fallback": "gold bullion bars"},
+            "Democrats Vow to Block Reported Sale of Historic Red Cross HQ to Trump's Library Foundation",
+        )
+        self.assertEqual(queries[:3], [
+            "American Red Cross headquarters Washington DC",
+            "historic federal buildings Washington DC",
+            "US Capitol exterior Washington DC",
+        ])
+
+    def test_red_cross_original_artwork_uses_government_building_motif(self):
+        with TemporaryDirectory() as temporary_dir:
+            destination = Path(temporary_dir) / "civic-fallback.jpg"
+            source = generate_video._render_original_editorial_visual(
+                destination, 1280, 720, "red-cross-headquarters", 4, "horizontal",
+                {"broll": "commodity trading floor", "fallback": "gold bullion bars"},
+                "Historic Red Cross headquarters federal property dispute in Washington DC",
+            )
+            self.assertEqual(source["theme"], "government")
+            self.assertEqual(source["title"], "Public Property")
+            self.assertTrue(destination.is_file())
     def test_commons_context_adds_story_specific_elevator_queries(self):
         queries = generate_video._commons_search_queries({
             "topic_context": "The Looming Shortage of Wizard Elevator Mechanics",
