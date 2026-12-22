@@ -445,7 +445,7 @@ def _generate_with_free_opencode(prompt):
         return ""
     models=_free_opencode_model_ids(env(
         "OPENCODE_FALLBACK_MODELS",
-        "opencode/nemotron-3.5-lightning-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-super-vl-free,opencode/beam-free",
+        "opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free,opencode/subq-savant-1.4-free,opencode/hy4-flash-free,opencode/iceman-free,opencode/flint-v1.1-free",
     ))
     if not models:
         log("No explicitly free OpenCode model is configured; refusing any paid model fallback")
