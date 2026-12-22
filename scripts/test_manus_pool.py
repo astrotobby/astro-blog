@@ -242,13 +242,16 @@ class ManusAccountTests(unittest.TestCase):
             "unsupported_claims": [],
             "repeated_ideas": [],
         })
+        short_draft = dict(results[3])
+        short_draft["narration"] = " ".join(["verified"] * 1612)
+        continuation = {"continuation": " ".join(["additional"] * 250)}
         revised_draft = {"narration": " ".join(["improved"] * 1800)}
         sessions = {
             1: FakeSession(1, result_sequence=[
                 results[1], weak_review, results[4],
             ]),
             2: FakeSession(2, result_sequence=[
-                results[2], results[3], revised_draft,
+                results[2], short_draft, continuation, revised_draft,
             ]),
             3: FakeSession(3, result=results[1]),
             4: FakeSession(4, result=results[4]),
@@ -288,7 +291,11 @@ class ManusAccountTests(unittest.TestCase):
             "final-review": "account-1",
         })
         self.assertEqual(sessions[1].created, 3)
-        self.assertEqual(sessions[2].created, 3)
+        self.assertEqual(sessions[2].created, 4)
+        self.assertTrue(any(
+            key.endswith(":script-expansion:1")
+            for key in package["manus"]["tasks"]
+        ))
         self.assertEqual(sessions[3].created, 0)
         self.assertEqual(sessions[4].created, 0)
 
