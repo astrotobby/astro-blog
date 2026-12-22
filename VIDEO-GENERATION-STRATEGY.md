@@ -26,7 +26,7 @@ The first hosted integration is Agnes Video 2.5 Flash because it exposes a small
 
 The adapter is in `scripts/agnes_video.py`; tests are in `scripts/test_agnes_video.py`. It persists task IDs, resumes polling after timeouts, quarantines ambiguous submission outcomes so it does not submit duplicates, retries a recognised queue-full response once, enforces a 16-clip per-episode cap, validates the returned MP4, and downloads only from approved HTTPS provider-host domains.
 
-The model is optional and disabled by default. To activate it once for unattended scheduled runs, configure the GitHub repository secret `AGNES_API_KEY` and the repository variable `AGNES_VIDEO_ENABLED=true`. The secret is never logged or copied into the job ledger. Without both values, the renderer remains stock-only and fails closed when a scene has no stock source.
+The model is optional and disabled when no API key is present. To activate it once for unattended scheduled runs, configure the GitHub repository secret `AGNES_API_KEY`. The workflow automatically enables the Flash fallback when that secret exists; an explicit repository variable `AGNES_VIDEO_ENABLED=false` can disable it. The secret is never logged or copied into the job ledger. Without the key, the renderer remains stock-only and fails closed when a scene has no stock source.
 
 The provider currently advertises a limited-time zero-cost Flash promotion. Treat that as a promotional offer, not a guaranteed permanent quota or service-level commitment. Queue-full responses, transient provider errors, rate limits, and task delays are handled as bounded failures. The implementation does not switch to a paid model automatically.
 
