@@ -980,6 +980,7 @@ class ManusPool:
 
         review = _normalise_review(review)
         engagement_revisions = 0
+        engagement_expansions = 0
         revision_schema = {
             "type": "object",
             "properties": {"narration": {"type": "string"}},
