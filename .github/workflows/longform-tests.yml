@@ -92,7 +92,7 @@ jobs:
       - name: NVIDIA Magpie word-timed voice tests
         run: python -m unittest discover -s scripts -p "test_nvidia_riva_tts.py" -v
 
-      - name: Four-account Manus Lite API contract tests
+      - name: Race-safe four-account Manus Lite API contract tests
         run: python scripts/test_manus_pool.py
 
       - name: Long-form source, scheduler and media tests
