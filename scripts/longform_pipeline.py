@@ -433,13 +433,53 @@ def _free_opencode_model_ids(configured: str) -> list[str]:
     return accepted
 
 
+def _generate_with_free_opencode(prompt):
+    """Generate narration/script text using only explicitly free OpenCode model IDs."""
+    opencode_key=env("OPENCODE_API_KEY")
+    if not opencode_key:
+        log("No OpenCode credential configured for the free-only text route")
+        return ""
+    executable=shutil.which("opencode")
+    if not executable:
+        log("OPENCODE_API_KEY is configured but the OpenCode CLI is not installed")
+        return ""
+    models=_free_opencode_model_ids(env(
+        "OPENCODE_FALLBACK_MODELS",
+        "opencode/nemotron-3.5-lightning-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-super-vl-free,opencode/beam-free",
+    ))
+    if not models:
+        log("No explicitly free OpenCode model is configured; refusing any paid model fallback")
+        return ""
+    child_env=os.environ.copy()
+    child_env["OPENCODE_API_KEY"]=opencode_key
+    for opencode_model in models:
+        log(f"Trying free OpenCode model {opencode_model}")
+        try:
+            result=subprocess.run(
+                [executable,"run","--standalone","--model",opencode_model,prompt],
+                capture_output=True,text=True,timeout=OPENCODE_REQUEST_TIMEOUT,env=child_env,
+            )
+            if result.returncode:
+                detail=(result.stderr or result.stdout or "no CLI error details")[-500:]
+                log(f"OpenCode free model {opencode_model} failed: {detail}")
+                continue
+            output=(result.stdout or "").strip()
+            if output:
+                return output
+            log(f"OpenCode free model {opencode_model} returned empty output")
+        except Exception as opencode_error:
+            log(f"OpenCode free model {opencode_model} failed: {type(opencode_error).__name__}: {str(opencode_error)[:300]}")
+    return ""
+
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
     Gemini is the preferred production path. Claude Code OAuth and the Anthropic Console
     API remain available as explicit fallbacks. API keys and OAuth tokens are never logged.
     """
-    gemini_key=env("GEMINI_API_KEY")
+    gemini_api_enabled=env("ALLOW_GEMINI_API","false").strip().lower()=="true"
+    gemini_key=env("GEMINI_API_KEY") if gemini_api_enabled else ""
     if gemini_key:
         primary=env("GEMINI_MODEL","gemini-3.8-flash")
         fallback_config=env("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.7-flash")
@@ -508,35 +548,9 @@ def _generate_text(prompt,system,model):
                             fallback_error=gemini_error
                             fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
                             log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
-                opencode_key=env("OPENCODE_API_KEY")
-                if opencode_key:
-                    executable=shutil.which("opencode")
-                    if executable:
-                        models=_free_opencode_model_ids(env(
-                            "OPENCODE_FALLBACK_MODELS",
-                            "opencode/nemotron-3.5-lightning-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-super-vl-free,opencode/beam-free",
-                        ))
-                        child_env=os.environ.copy()
-                        child_env["OPENCODE_API_KEY"]=opencode_key
-                        for opencode_model in models:
-                            log(f"Gemini unavailable; trying OpenCode free model {opencode_model}")
-                            try:
-                                result=subprocess.run(
-                                    [executable,"run","--standalone","--model",opencode_model,prompt],
-                                    capture_output=True,text=True,timeout=OPENCODE_REQUEST_TIMEOUT,env=child_env,
-                                )
-                                if result.returncode:
-                                    detail=(result.stderr or result.stdout or "no CLI error details")[-500:]
-                                    log(f"OpenCode model {opencode_model} failed: {detail}")
-                                    continue
-                                output=(result.stdout or "").strip()
-                                if output:
-                                    return output
-                                log(f"OpenCode model {opencode_model} returned empty output")
-                            except Exception as opencode_error:
-                                log(f"OpenCode model {opencode_model} failed: {type(opencode_error).__name__}: {str(opencode_error)[:300]}")
-                    else:
-                        log("OPENCODE_API_KEY is configured but the OpenCode CLI is not installed")
+                opencode_output=_generate_with_free_opencode(prompt)
+                if opencode_output:
+                    return opencode_output
                 freellmapi_key=env("FREELLMAPI_API_KEY")
                 if freellmapi_key:
                     base_url=env("FREELLMAPI_BASE_URL","http://127.0.0.1:3001/v1").rstrip("/")
@@ -593,6 +607,15 @@ def _generate_text(prompt,system,model):
             raise RuntimeError(f"Gemini generation failed (HTTP {status or 'network'})") from primary_error
 
     allow_claude_subscription=env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK","false").strip().lower()=="true"
+    if not gemini_key:
+        free_output=_generate_with_free_opencode(prompt)
+        if free_output:
+            return free_output
+        raise RuntimeError(
+            "Gemini API is disabled by the zero-cost policy and all configured free OpenCode models failed; "
+            "paid providers remain disabled."
+        )
+
     oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
     if oauth:
         executable=shutil.which("claude")
