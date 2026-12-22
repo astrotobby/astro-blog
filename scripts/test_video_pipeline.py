@@ -155,6 +155,7 @@ class FootageBriefTests(unittest.TestCase):
                 "broll:data center server room|fallback:data center servers"
             )
             with (
+                patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": ""}),
                 patch.object(generate_video, "OUT", output_dir),
                 patch.object(generate_video, "_fetch_video_asset", return_value=(None, None)),
                 patch.object(generate_video, "_fetch_openverse_scene", return_value=(None, None)),
