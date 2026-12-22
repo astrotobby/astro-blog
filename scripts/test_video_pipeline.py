@@ -1339,6 +1339,70 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
         self.assertNotIn("UNRELATED HEADING", page)
         self.assertNotIn("irrelevant search phrase", page)
 
+
+class NoLoopRealFootageTests(unittest.TestCase):
+    def test_strict_shot_planner_slices_unique_source_frames_without_overlap(self):
+        source = Path("unique-stock-clip.mp4")
+        with (
+            patch.object(generate_video, "_longform_motion_required", return_value=True),
+            patch.object(generate_video, "ffprobe_duration", return_value=8.0),
+        ):
+            shots = generate_video._plan_shots(
+                [(source, {})],
+                [(0.0, 6.0)],
+                fps=25,
+                cfg={"video": {"shot_seconds": 2.8}},
+                total_frames=150,
+            )
+        self.assertGreaterEqual(len(shots), 2)
+        intervals = [
+            (shot["source_offset"], shot["source_offset"] + shot["frames"] / 25)
+            for shot in shots
+        ]
+        self.assertAlmostEqual(intervals[0][0], 0.0, places=3)
+        for previous, current in zip(intervals, intervals[1:]):
+            self.assertLessEqual(previous[1], current[0] + 0.05)
+
+    def test_strict_shot_planner_rejects_source_shorter_than_scene(self):
+        with (
+            patch.object(generate_video, "_longform_motion_required", return_value=True),
+            patch.object(generate_video, "ffprobe_duration", return_value=5.5),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "refusing to loop, freeze, or repeat footage"):
+                generate_video._plan_shots(
+                    [(Path("short-stock-clip.mp4"), {})],
+                    [(0.0, 6.0)],
+                    fps=25,
+                    cfg={"video": {"shot_seconds": 2.8}},
+                    total_frames=150,
+                )
+
+    def test_strict_clip_encoder_never_uses_stream_loop(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            source = root / "unique-stock-clip.mp4"
+            output = root / "master.mp4"
+            calls = []
+            def record_run(command, **kwargs):
+                calls.append([str(value) for value in command])
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "ffprobe_duration", return_value=8.0),
+                patch.object(generate_video, "run", side_effect=record_run),
+            ):
+                generate_video.build_clip(
+                    [(source, {})],
+                    [(0.0, 6.0)],
+                    {"w": 1920, "h": 1080},
+                    25,
+                    output,
+                    cfg={"video": {"shot_seconds": 2.8}},
+                    total_duration=6.0,
+                )
+            self.assertGreaterEqual(len(calls), 3)
+            self.assertTrue(all("-stream_loop" not in call for call in calls))
+
 if __name__ == "__main__":
     unittest.main()
 
