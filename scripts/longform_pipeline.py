@@ -1559,11 +1559,11 @@ def _same_youtube_time(actual, expected):
         return False
 
 
-def _private_unscheduled_status(current_status=None):
-    """Build a safe status update that removes publishAt while preserving writable settings.
+def _private_unscheduled_status(current_status=None, contains_synthetic_media=None):
+    """Build a safe private status, removing publishAt and preserving the AI disclosure.
 
-    For videos.update(part='status'), fields in the selected part that are omitted
-    are removed. Do not send publishAt=None: explicitly omit it from this object.
+    The synthetic-media flag is not reliably returned by videos.list, so callers
+    pass the manifest-derived value instead of trying to rediscover it from readback.
     """
     current_status = current_status or {}
     preserved = (
@@ -1578,6 +1578,8 @@ def _private_unscheduled_status(current_status=None):
         for key in preserved
         if key in current_status and current_status[key] is not None
     }
+    if contains_synthetic_media is not None:
+        status["containsSyntheticMedia"] = bool(contains_synthetic_media)
     status["privacyStatus"] = "private"
     return status
 
@@ -1645,7 +1647,7 @@ def schedule_uploaded_video(yt,video_id,target,contains_synthetic_media=None):
     return {"publish_at":publish_at}
 
 
-def publish_uploaded_video_now(yt, video_id, channel, max_wait_seconds=900):
+def publish_uploaded_video_now(yt, video_id, channel, contains_synthetic_media=None, max_wait_seconds=900):
     """Wait for completed YouTube processing, then publish only the exact newly uploaded channel video."""
     expected_channel_id = CHANNELS[channel]["channel_id"]
     deadline = time_module.monotonic() + max_wait_seconds
@@ -1683,9 +1685,11 @@ def publish_uploaded_video_now(yt, video_id, channel, max_wait_seconds=900):
     # and the custom thumbnail have already been verified by the caller.
     preserved = {
         key: status[key]
-        for key in ("selfDeclaredMadeForKids", "license", "embeddable", "publicStatsViewable", "containsSyntheticMedia")
+        for key in ("selfDeclaredMadeForKids", "license", "embeddable", "publicStatsViewable")
         if key in status and status[key] is not None
     }
+    if contains_synthetic_media is not None:
+        preserved["containsSyntheticMedia"] = bool(contains_synthetic_media)
     preserved["privacyStatus"] = "public"
     yt.videos().update(
         part="status", body={"id": video_id, "status": preserved}
@@ -1986,7 +1990,7 @@ def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_
     renderer._save_footage_history(history + [record])
     return thumb, {"id": record["id"], "provider": record["provider"], "visual_hashes": hashes}
 
-def set_and_verify_thumbnail(yt, video_id, thumbnail_path):
+def set_and_verify_thumbnail(yt, video_id, thumbnail_path, contains_synthetic_media=None):
     from googleapiclient.http import MediaFileUpload
     try:
         yt.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(
@@ -2002,7 +2006,7 @@ def set_and_verify_thumbnail(yt, video_id, thumbnail_path):
         check = yt.videos().list(part="status", id=video_id).execute().get("items") or []
         current_status = (check[0].get("status") or {}) if check else {}
         yt.videos().update(part="status", body={
-            "id": video_id, "status": _private_unscheduled_status(current_status)
+            "id": video_id, "status": _private_unscheduled_status(current_status, contains_synthetic_media)
         }).execute()
         check = yt.videos().list(part="status", id=video_id).execute().get("items") or []
         status = (check[0].get("status") or {}) if check else {}
@@ -2212,7 +2216,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         job.update(record,status="uploading",upload_response_received_at=datetime.now(timezone.utc).isoformat())
         save_ledger(ledger)
     uploaded=upload_scheduled(yt,Path(video),package,channel,target,on_uploaded=persist_uploaded_video)
-    set_and_verify_thumbnail(yt,uploaded["video_id"],thumbnail_path)
+    set_and_verify_thumbnail(
+        yt, uploaded["video_id"], thumbnail_path, bool(package.get("contains_synthetic_media"))
+    )
     # Persist successful thumbnail QA before scheduling so a later schedule/API
     # mismatch can be repaired without re-rendering or creating another upload.
     job["thumbnail_verified"]=True
@@ -2235,7 +2241,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         log(f"Quality-check upload verified PRIVATE and UNSCHEDULED: {uploaded['url']}")
         return job
     if publish_now:
-        publication = publish_uploaded_video_now(yt,uploaded["video_id"],channel)
+        publication = publish_uploaded_video_now(
+            yt, uploaded["video_id"], channel, bool(package.get("contains_synthetic_media"))
+        )
         job.update(
             {**uploaded,**publication},
             status="published",
