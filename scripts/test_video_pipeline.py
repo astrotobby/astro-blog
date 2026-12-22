@@ -599,7 +599,7 @@ class FootageBriefTests(unittest.TestCase):
             "id": "coverr:motion-test",
             "provider": "Coverr",
             "media_type": "video",
-            "motion_score": 1.25,
+            "motion_score": 2.5,
             "visual_hashes": ["coverr-frame-hash"],
         }
         with (
