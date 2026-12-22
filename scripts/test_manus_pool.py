@@ -167,7 +167,15 @@ class ManusAccountTests(unittest.TestCase):
                 ManusAccount(
                     number,
                     f"secret-{number}",
-                    session=FakeSession(number, result=results[number]),
+                    session=FakeSession(
+                        number,
+                        result={
+                            1: results[1],
+                            2: results[2],
+                            3: results[4],
+                            4: results[3],
+                        }[number],
+                    ),
                     sleep=lambda _: None,
                     monotonic=lambda: 0,
                 )
