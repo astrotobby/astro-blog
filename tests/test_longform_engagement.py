@@ -56,11 +56,15 @@ class LongformEngagementTests(unittest.TestCase):
         draft += "Welcome to Astro Tobby and DIJITOL NOMAD. "
         with patch.object(
             longform_pipeline, "_generate_text", return_value=draft
-        ):
+        ) as generate:
             revised, words = longform_pipeline.improve_narrative_engagement(
                 "A short draft.", "A sample story", [{"title": "A source", "summary": "Evidence"}],
-                ["The opening needs more tension."], "free-model", "system"
+                ["The opening needs more tension.", "pacing scored 6.0/10; raise this dimension to at least 7/10."],
+                "free-model", "system"
             )
+        prompt = generate.call_args.args[0]
+        self.assertIn("Do not stack rhetorical-question openings", prompt)
+        self.assertIn("pacing scored 6.0/10", prompt)
         lowered = revised.casefold()
         for brand in ("astro tobby", "astrosignal", "dijitol nomad", "ai-gems"):
             self.assertNotIn(brand, lowered)
@@ -114,6 +118,8 @@ class LongformEngagementTests(unittest.TestCase):
         initial_narration = " ".join(["initial"] * 1300)
         revision_one = " ".join(["improved"] * 1260)
         revision_two = " ".join(["stronger"] * 1240)
+        revision_three = " ".join(["clearer"] * 1230)
+        revision_four = " ".join(["sharper"] * 1220)
         initial_response = json.dumps({
             "title": "A verified technology story",
             "description": "A concise viewer-focused report.",
@@ -144,13 +150,15 @@ class LongformEngagementTests(unittest.TestCase):
             with patch.object(longform_pipeline, "_generate_text", return_value=initial_response):
                 with patch.object(
                     longform_pipeline, "review_narrative_engagement",
-                    side_effect=[weak_review, weak_review, passing_review],
+                    side_effect=[weak_review, weak_review, weak_review, weak_review, passing_review],
                 ) as review:
                     with patch.object(
                         longform_pipeline, "improve_narrative_engagement",
                         side_effect=[
                             (revision_one, len(revision_one.split())),
                             (revision_two, len(revision_two.split())),
+                            (revision_three, len(revision_three.split())),
+                            (revision_four, len(revision_four.split())),
                         ],
                     ) as improve:
                         package = longform_pipeline.create_package(
@@ -159,10 +167,10 @@ class LongformEngagementTests(unittest.TestCase):
                             [source],
                         )
 
-        self.assertEqual(review.call_count, 3)
-        self.assertEqual(improve.call_count, 2)
-        self.assertEqual(package["narration"], revision_two)
-        self.assertEqual(package["word_count"], 1240)
+        self.assertEqual(review.call_count, 5)
+        self.assertEqual(improve.call_count, 4)
+        self.assertEqual(package["narration"], revision_four)
+        self.assertEqual(package["word_count"], 1220)
 
 
 if __name__ == "__main__":
