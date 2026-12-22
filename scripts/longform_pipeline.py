@@ -397,7 +397,9 @@ def discover(channel,used_titles):
                 shared=len(lead_tokens & _tokens(row["title"]))
                 if similarity(row["title"],lead["title"])>=.12 or shared>=2:
                     related.append(row)
-              related=matching_reports()
+            return related
+
+        related=matching_reports()
         pool=related if lead.get("source_type")=="commentary" else [lead]+related
 
         def collect_independent_sources(rows):
@@ -432,9 +434,8 @@ def discover(channel,used_titles):
 
         sources=collect_independent_sources(pool)
         if not _has_sufficient_longform_evidence(sources):
-            # Broad feeds often carry only a one-line teaser. Add story-specific
-            # RSS searches and collect a wider independent publisher bundle before
-            # deciding that the story is too thin for an 8-15 minute episode.
+            # Broad feeds often contain only a one-line teaser. Add exact-headline
+            # and entity/keyword RSS searches, then widen the independent bundle.
             targeted=[]
             for query in _headline_search_queries(lead["title"]):
                 targeted.extend(feed(query))
@@ -451,7 +452,6 @@ def discover(channel,used_titles):
         if _has_sufficient_longform_evidence(sources):
             log(f"Selected corroborated story: {lead['title']}")
             return lead,sources
-  return lead,sources
 
     raise RuntimeError(
         "Could not find a fresh story with at least two independent reports and "
