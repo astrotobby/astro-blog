@@ -1800,7 +1800,8 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             from motion_cards import render_motion_scene
 
             motion_asset = render_motion_scene(
-                index, meta, target_w, target_h, variant, context_title
+                index, meta, target_w, target_h, variant, context_title,
+                render_nonce=f"{run_identity}:{slug}",
             )
             if not motion_asset or not _is_video_valid(Path(motion_asset)):
                 raise RuntimeError("HyperFrames did not return a valid moving MP4")
