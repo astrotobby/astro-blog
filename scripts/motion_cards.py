@@ -122,12 +122,12 @@ _STYLE = """
 def _page(card_id, w, h, body, script):
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@600;700&display=block" rel="stylesheet">
+
 <style>{_STYLE} #stage{{width:{w}px;height:{h}px}}</style></head>
 <body>
 <div id="stage" data-composition-id="{card_id}" data-start="0" data-width="{w}" data-height="{h}">
 {body}
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+<script src="../../../.hyperframes/node_modules/gsap/dist/gsap.min.js"></script>
 <script>
 const tl = gsap.timeline({{paused: true}});
 {script}
@@ -371,7 +371,7 @@ if __name__ == "__main__":
         sys.exit("usage: python scripts/motion_cards.py --sample")
     for name, (w, h) in {"9x16": (1080, 1920), "16x9": (1920, 1080)}.items():
         render_card(f"sample_stat_{name}", stat_html(f"s{name}", w, h, "72", "%",
-                    "of companies now use AI agents every day", "astrotobby"),
+                    "of companies now use AI agents every day", ""),
                     OUT / f"sample_stat_{name}.mp4")
         render_card(f"sample_points_{name}", points_html(f"p{name}", w, h,
                     ["Agents now run whole workflows", "Costs dropped 10x in a year",
