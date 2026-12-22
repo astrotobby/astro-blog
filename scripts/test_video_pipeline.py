@@ -1147,6 +1147,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 }
 
             with (
+                patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": ""}),
                 patch.object(generate_video, "OUT", output_dir),
                 patch.object(generate_video, "_fetch_video_asset") as video,
                 patch.object(generate_video, "_fetch_openverse_scene") as openverse,
