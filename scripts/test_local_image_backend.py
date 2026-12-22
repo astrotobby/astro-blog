@@ -106,6 +106,40 @@ class LocalImageBackendTests(unittest.TestCase):
             self.assertEqual(command[command.index("--scheduler") + 1], "lcm")
             self.assertFalse(observed["kwargs"].get("shell", False))
 
+    def test_prepare_script_expands_prefix_and_environment_variables(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "sd-cli"
+            model = root / "model.gguf"
+            output = root / "github-output.txt"
+            binary.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            binary.chmod(0o755)
+            model.write_bytes(b"test-model")
+            environment = os.environ.copy()
+            environment.update({
+                "AI_GEMS_LONGFORM_SDCPP_BINARY": str(binary),
+                "AI_GEMS_LONGFORM_SDCPP_MODEL": str(model),
+                "SDCPP_CACHE_DIR": str(root / "cache"),
+                "GITHUB_OUTPUT": str(output),
+            })
+            script = ROOT / "scripts" / "prepare_local_image_backend.sh"
+            result = subprocess.run(
+                ["bash", str(script), "AI_GEMS_LONGFORM"],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            values = dict(
+                line.split("=", 1)
+                for line in output.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(values["binary"], str(binary.resolve()))
+            self.assertEqual(values["model"], str(model.resolve()))
+            self.assertIn("sd.cpp backend prepared for AI_GEMS_LONGFORM", result.stdout)
+
     def test_enabled_backend_fails_closed_when_binary_or_model_are_missing(self):
         with patch.dict(os.environ, {
             "BLOG2VIDEO_SHORTFORM_ONLY": "true",
