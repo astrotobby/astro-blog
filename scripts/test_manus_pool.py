@@ -228,6 +228,70 @@ class ManusAccountTests(unittest.TestCase):
                 )
             self.assertNotIn("secret-1", state_file.read_text(encoding="utf-8"))
 
+    def test_two_credit_ready_accounts_revise_and_re_review_entirely_in_manus(self):
+        results = sample_results()
+        weak_review = dict(results[4])
+        weak_review.update({
+            "hook": 6.0,
+            "story_arc": 5.0,
+            "retention": 4.0,
+            "pacing": 4.0,
+            "payoff": 5.0,
+            "overall": 5.0,
+            "weaknesses": ["The opening is weak and the middle repeats the same caveat."],
+            "unsupported_claims": [],
+            "repeated_ideas": [],
+        })
+        revised_draft = {"narration": " ".join(["improved"] * 1800)}
+        sessions = {
+            1: FakeSession(1, result_sequence=[
+                results[1], weak_review, results[4],
+            ]),
+            2: FakeSession(2, result_sequence=[
+                results[2], results[3], revised_draft,
+            ]),
+            3: FakeSession(3, result=results[1]),
+            4: FakeSession(4, result=results[4]),
+        }
+        sessions[1].balance = 71
+        sessions[2].balance = 290
+        sessions[3].balance = 24
+        sessions[4].balance = -3
+        accounts = [
+            ManusAccount(
+                number, f"secret-{number}", session=sessions[number],
+                reserve_credits=25, sleep=lambda _: None, monotonic=lambda: 0,
+            )
+            for number in range(1, 5)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            package = pool.generate_longform_package(
+                "astrotobby",
+                {"title": "A verified story requiring stronger retention", "url": "https://example.com/lead"},
+                [{
+                    "publisher": "Example Publisher",
+                    "published_at": "2026-12-20T00:00:00Z",
+                    "title": "A sourced report",
+                    "url": "https://example.com/source",
+                    "article_text": "The board approved the change. It will take effect next month.",
+                }],
+            )
+        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["narration"].split()[0], "improved")
+        self.assertEqual(package["review"]["overall"], 8.0)
+        self.assertEqual(package["manus"]["engagement_revisions"], 1)
+        self.assertEqual(package["manus"]["role_accounts"], {
+            "source-audit": "account-1",
+            "story-outline": "account-2",
+            "script-draft": "account-2",
+            "final-review": "account-1",
+        })
+        self.assertEqual(sessions[1].created, 3)
+        self.assertEqual(sessions[2].created, 3)
+        self.assertEqual(sessions[3].created, 0)
+        self.assertEqual(sessions[4].created, 0)
+
     def test_four_stage_ensemble_routes_around_one_busy_free_account(self):
         results = sample_results()
         with tempfile.TemporaryDirectory() as directory:
