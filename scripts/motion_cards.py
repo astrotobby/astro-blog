@@ -207,6 +207,104 @@ tl.from("#kick", {y: 30, opacity: 0, duration: 0.5, ease: "power3.out"}, 0.1)
     return _page(card_id, w, h, body, script)
 
 
+def motion_scene_html(card_id, w, h, scene_type, headline, query, seed=0):
+    """Create an unbranded, topic-specific kinetic graphic with motion across the full clip."""
+    vertical = h > w
+    scale = min(w, h) / 1080
+    palettes = (
+        ("#071321", "#123B52", "#53D8D0"),
+        ("#130D1D", "#3B1B44", "#F0A4D5"),
+        ("#0A1A18", "#124C42", "#8DE5A5"),
+        ("#1D150A", "#4C3214", "#FFD17C"),
+        ("#11142B", "#282B63", "#9DB7FF"),
+        ("#1A1010", "#51251F", "#FF9D72"),
+    )
+    background, mid, accent = palettes[seed % len(palettes)]
+    text = " ".join((headline or query or "The story behind the change").split())[:100]
+    query = " ".join((query or "").split())[:110]
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]{2,}", query or text)
+    chips = list(dict.fromkeys(words))[:4]
+    chips_html = "".join(
+        f'<span class="chip" id="chip{i}">{html.escape(word.upper())}</span>'
+        for i, word in enumerate(chips)
+    )
+    nodes = "".join(
+        f'<span class="node" id="node{i}" style="left:{12 + ((i * 23 + seed * 7) % 78)}%;'
+        f'top:{12 + ((i * 31 + seed * 11) % 72)}%;background:{accent};"></span>'
+        for i in range(8)
+    )
+    bars = "".join(
+        f'<span class="bar" id="bar{i}" style="height:{25 + ((i * 19 + seed * 13) % 72)}%;'
+        f'background:{accent};"></span>'
+        for i in range(7)
+    )
+    title_size = int((92 if vertical else 78) * scale)
+    label_size = int(25 * scale)
+    top = int((255 if vertical else 220) * scale)
+    css = f"""
+    #stage{{background:radial-gradient(100% 100% at 70% 30%,{mid} 0%,{background} 58%,#04070C 100%);}}
+    .grid{{position:absolute;inset:-15%;opacity:.22;background-image:linear-gradient(rgba(255,255,255,.13) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.13) 1px,transparent 1px);background-size:{int(70*scale)}px {int(70*scale)}px;transform:perspective(900px) rotateX(58deg) scale(1.3);}}
+    .orb{{position:absolute;width:{int(780*scale)}px;height:{int(780*scale)}px;left:65%;top:47%;margin:-{int(390*scale)}px 0 0 -{int(390*scale)}px;border-radius:50%;background:radial-gradient(circle,{accent}66,transparent 68%);filter:blur({int(42*scale)}px);}}
+    .ring{{position:absolute;width:{int(520*scale)}px;height:{int(520*scale)}px;left:64%;top:49%;margin:-{int(260*scale)}px 0 0 -{int(260*scale)}px;border:{max(2,int(4*scale))}px solid {accent}88;border-radius:50%;box-shadow:0 0 50px {accent}44;}}
+    .ring:before,.ring:after{{content:"";position:absolute;inset:13%;border:2px solid {accent}55;border-radius:50%;}}
+    .ring:after{{inset:30%;border-style:dashed;}}
+    .node{{position:absolute;width:{int(17*scale)}px;height:{int(17*scale)}px;border-radius:50%;box-shadow:0 0 24px {accent};}}
+    .copy{{position:absolute;left:{int(88*scale)}px;right:{int(88*scale)}px;top:{top}px;z-index:5;}}
+    .tag{{font:700 {label_size}px/1.2 Arial,sans-serif;letter-spacing:.28em;color:{accent};text-transform:uppercase;}}
+    .headline{{margin-top:{int(28*scale)}px;max-width:{int((850 if vertical else 1190)*scale)}px;font:800 {title_size}px/.98 Arial,sans-serif;letter-spacing:-.045em;color:#F7FAFF;text-shadow:0 8px 50px rgba(0,0,0,.45);}}
+    .sub{{margin-top:{int(30*scale)}px;max-width:{int(820*scale)}px;font:600 {int(30*scale)}px/1.35 Arial,sans-serif;color:#C2D5E3;opacity:.92;}}
+    .chips{{display:flex;flex-wrap:wrap;gap:{int(12*scale)}px;margin-top:{int(34*scale)}px;max-width:{int(900*scale)}px;}}
+    .chip{{padding:{int(12*scale)}px {int(20*scale)}px;border:1px solid {accent}88;border-radius:999px;background:rgba(4,12,23,.58);font:700 {int(19*scale)}px/1 Arial,sans-serif;letter-spacing:.12em;color:#EAFBFF;}}
+    .bars{{position:absolute;right:{int(110*scale)}px;bottom:{int(180*scale)}px;height:{int(240*scale)}px;display:flex;align-items:flex-end;gap:{int(15*scale)}px;opacity:.8;}}
+    .bar{{width:{int(28*scale)}px;border-radius:99px 99px 6px 6px;transform-origin:bottom center;box-shadow:0 0 24px {accent}66;}}
+    .track{{position:absolute;left:{int(90*scale)}px;right:{int(90*scale)}px;bottom:{int(112*scale)}px;height:3px;background:linear-gradient(90deg,transparent,{accent},#fff,transparent);opacity:.8;}}
+    .progress{{position:absolute;left:0;top:-2px;width:100%;height:7px;background:{accent};transform:scaleX(0);transform-origin:left;box-shadow:0 0 18px {accent};}}
+    .scan{{position:absolute;left:0;right:0;height:3px;top:-6px;background:linear-gradient(90deg,transparent,#fff,{accent},transparent);opacity:.85;}}
+    """
+    scene_type = re.sub(r"[^A-Z ]", "", (scene_type or "EXPLAIN").upper())[:18]
+    body = _clip(
+        f'<style>{css}</style><div class="grid" id="grid"></div>'
+        f'<div class="orb" id="orb"></div><div class="ring" id="ring"></div>{nodes}'
+        f'<div class="copy"><div class="tag" id="tag">{html.escape(scene_type or "EXPLAIN")}</div>'
+        f'<div class="headline" id="headline">{html.escape(text)}</div>'
+        f'<div class="sub" id="sub">{html.escape(query)}</div>'
+        f'<div class="chips">{chips_html}</div></div>'
+        f'<div class="bars">{bars}</div><div class="track"><div class="progress" id="progress"></div></div>'
+        f'<div class="scan" id="scan"></div>',
+        style="position:absolute;inset:0", duration=CARD_SECONDS,
+    )
+    script = f"""
+tl.from("#tag", {{y: 34, opacity: 0, duration: 0.55, ease: "power3.out"}}, 0.1)
+  .from("#headline", {{x: -90, opacity: 0, duration: 0.8, ease: "power4.out"}}, 0.35)
+  .from("#sub", {{y: 28, opacity: 0, duration: 0.65, ease: "power3.out"}}, 0.75)
+  .from(".chip", {{y: 24, opacity: 0, stagger: 0.13, duration: 0.45, ease: "power3.out"}}, 1.0)
+  .from(".node", {{scale: 0, opacity: 0, stagger: 0.12, duration: 0.5, ease: "back.out(1.7)"}}, 0.5)
+  .from(".bar", {{scaleY: 0.08, stagger: 0.12, duration: 0.85, ease: "power3.out"}}, 1.1)
+  .to("#ring", {{rotation: 360, duration: {CARD_SECONDS}, ease: "none"}}, 0)
+  .to("#grid", {{x: {int(55*scale)}, y: {-int(35*scale)}, duration: {CARD_SECONDS}, ease: "none"}}, 0)
+  .to("#orb", {{x: {int(120*scale)}, y: {-int(70*scale)}, scale: 1.22, duration: 9, repeat: 1, yoyo: true, ease: "sine.inOut"}}, 0)
+  .to(".node", {{scale: 1.35, opacity: 0.35, duration: 1.7, stagger: 0.22, repeat: 5, yoyo: true, ease: "sine.inOut"}}, 2.4)
+  .to(".bar", {{scaleY: 0.62, duration: 1.1, stagger: 0.16, repeat: 7, yoyo: true, ease: "sine.inOut"}}, 2.2)
+  .to("#progress", {{scaleX: 1, duration: {CARD_SECONDS - 1.0}, ease: "none"}}, 1.0)
+  .to("#scan", {{y: {int(h*1.03)}, duration: 9, repeat: 1, ease: "none"}}, 0);
+"""
+    return _page(card_id, w, h, body, script)
+
+
+def render_motion_scene(index, meta, target_w, target_h, variant, context_title=""):
+    """Render a genuinely animated, unbranded scene to replace a still-image fallback."""
+    scene_type = str((meta or {}).get("scene_type") or "EXPLAIN")
+    narration_beat = str((meta or {}).get("beat") or "").strip()
+    query = str((meta or {}).get("broll") or (meta or {}).get("fallback") or context_title or "")
+    headline = narration_beat or query or context_title or "The story behind the change"
+    seed_text = "|".join((variant, str(index), scene_type, headline, query, context_title))
+    seed = int(__import__("hashlib").sha256(seed_text.encode("utf-8")).hexdigest()[:8], 16)
+    card_id = f"{variant}_motion_scene_{index}_{seed:08x}"
+    page = motion_scene_html(card_id, target_w, target_h, scene_type, headline, query, seed)
+    output = OUT / f"motion_{variant}_{index:02d}_{seed:08x}.mp4"
+    return render_card(card_id, page, output)
+
+
 # ---------- 3. render ----------
 def _cli():
     exe = HF_DIR / "node_modules" / ".bin" / "hyperframes"
