@@ -2404,16 +2404,36 @@ def _motion_filter(kind, width, height, duration):
 
 
 def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
-    """Break each scene into ~1.7-3s shots so the edit never stalls on one clip."""
+    """Split scenes into editorial shots without repeating or looping real footage."""
     shot_seconds = float(cfg.get("video", {}).get("shot_seconds", 2.6))
+    strict_real_footage = _longform_motion_required()
     shots = []
     for index, ((asset, meta), (start, end)) in enumerate(zip(scene_assets, windows)):
+        scene_duration = max(0.0, float(end) - float(start))
+        if scene_duration <= 0:
+            raise RuntimeError(f"Scene {index + 1} has an invalid duration.")
+
+        asset_path = Path(asset)
+        source_duration = 0.0
+        if strict_real_footage:
+            if asset_path.suffix.lower() != ".mp4":
+                raise RuntimeError(
+                    f"Real-footage gate: scene {index + 1} is not an MP4 video source."
+                )
+            source_duration = ffprobe_duration(asset_path)
+            if source_duration + 0.05 < scene_duration:
+                raise RuntimeError(
+                    f"Real-footage gate: scene {index + 1} needs {scene_duration:.2f}s "
+                    f"of unique footage but its source is only {source_duration:.2f}s; "
+                    "refusing to loop, freeze, or repeat footage."
+                )
+
         target = 1.7 if meta.get("scene_type") == "HOOK" else shot_seconds
-        pieces = max(1, int(round((end - start) / target)))
-        if meta.get("card") or meta.get("motion_graphic"):
-            # Preserve actual animated frames; split long scenes at the edit cadence
-            # and seek into the source animation rather than freezing or Ken-Burns zooming it.
-            step = (end - start) / pieces
+        pieces = max(1, int(round(scene_duration / target)))
+        step = scene_duration / pieces
+
+        if not strict_real_footage and (meta.get("card") or meta.get("motion_graphic")):
+            # Non-production compatibility path for legacy callers only.
             for j in range(pieces):
                 shots.append({
                     "scene": index, "shot": j, "asset": asset, "motion": "none",
@@ -2421,17 +2441,25 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
                     "start": start + j * step, "end": start + (j + 1) * step,
                 })
             continue
-        step = (end - start) / pieces
+
         for j in range(pieces):
             source = asset
-            if j % 2 == 1 and meta.get("alt") and Path(meta["alt"]).exists():
+            if not strict_real_footage and j % 2 == 1 and meta.get("alt") and Path(meta["alt"]).exists():
                 source = Path(meta["alt"])
             if index == 0 and j == 0:
                 motion = "punch"
             else:
                 motion = MOTIONS[(index * 2 + j) % len(MOTIONS)]
-            shots.append({"scene": index, "shot": j, "asset": source, "motion": motion,
-                          "start": start + j * step, "end": start + (j + 1) * step})
+            shot = {
+                "scene": index, "shot": j, "asset": source, "motion": motion,
+                "start": start + j * step, "end": start + (j + 1) * step,
+            }
+            if strict_real_footage:
+                # Partition each unique source clip into adjacent, non-overlapping
+                # intervals. Every source frame is used at most once in this scene.
+                shot["source_offset"] = j * step
+            shots.append(shot)
+
     # Frame-exact boundaries so the montage length never drifts from the voice.
     for shot in shots:
         shot["f0"] = int(round(shot["start"] * fps))
@@ -2440,6 +2468,7 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
     if shots:
         shots[-1]["frames"] = max(1, total_frames - shots[-1]["f0"])
     return shots
+
 
 
 def _encode_args(fps):
@@ -2464,7 +2493,15 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
         if asset.suffix.lower() == ".mp4":
             source_duration = ffprobe_duration(asset)
             cmd = ["ffmpeg", "-y", "-v", "error"]
-            if shot.get("card"):
+            if _longform_motion_required():
+                source_offset = float(shot.get("source_offset", 0.0))
+                if source_duration <= 0 or source_offset + seconds > source_duration + 0.05:
+                    raise RuntimeError(
+                        f"Real-footage gate: shot {number + 1} would exceed its source clip; "
+                        "refusing to loop or replay footage."
+                    )
+                cmd += ["-ss", f"{source_offset:.3f}", "-i", str(asset)]
+            elif shot.get("card"):
                 source_offset = float(shot.get("source_offset", 0.0))
                 available = max(source_duration - seconds - 0.05, 0.0)
                 if available > 0:
@@ -2478,7 +2515,6 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
                 cmd += ["-ss", f"{offset:.3f}", "-i", str(asset)]
             else:
                 cmd += ["-stream_loop", "-1", "-i", str(asset)]
-            # Never freeze the last card frame: animated clips are played/looped as video.
             video_filter = (f"fps={fps},{_motion_filter(shot['motion'], width, height, seconds)},"
                             f"setsar=1,format=yuv420p")
             run(cmd + ["-vf", video_filter, "-frames:v", str(frames), *_encode_args(fps), str(segment)])
