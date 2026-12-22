@@ -379,18 +379,20 @@ def _headline_search_queries(title):
 
 
 
-def _has_sufficient_longform_evidence(sources, min_chars=2500):
-    """Require enough independently reported text to support a long episode without web-tool lookups."""
+def _has_sufficient_longform_evidence(sources, min_chars=6000):
+    """Require multiple substantial full-text reports, not unrelated RSS headline teasers."""
     independent = {}
     for source in sources or []:
         publisher = (source.get("publisher") or "").strip().casefold()
         host = urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
         identity = publisher or host or str(source.get("url") or "")
-        text = str(source.get("article_text") or source.get("summary") or "").strip()
-        if identity and text:
-            independent.setdefault(identity, text)
+        # A short RSS summary is not sufficient evidence for a 10-minute narration.
+        # The enrich() stage stores extracted publisher article text separately.
+        article_text = str(source.get("article_text") or "").strip()
+        if identity and len(article_text) >= 1500:
+            independent.setdefault(identity, article_text)
     evidence_chars = sum(len(text) for text in independent.values())
-    return len(independent) >= 2 and evidence_chars >= max(1800, int(min_chars))
+    return len(independent) >= 2 and evidence_chars >= max(6000, int(min_chars))
 
 def discover(channel,used_titles):
     profile=CHANNELS[channel]
@@ -434,7 +436,10 @@ def discover(channel,used_titles):
                 if row["url"]==lead["url"] or _age(row)>30*24 or row.get("source_type")=="commentary":
                     continue
                 shared=len(lead_tokens & _tokens(row["title"]))
-                if similarity(row["title"],lead["title"])>=.12 or shared>=2:
+                # Two generic overlap words ("music", "AI", "technology") do not
+                # establish corroboration. Related reports must share a specific
+                # entity/topic or have substantially stronger title-token overlap.
+                if similarity(row["title"],lead["title"])>=.28 or shared>=3:
                     related.append(row)
             return related
 
