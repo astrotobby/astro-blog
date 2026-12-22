@@ -50,6 +50,8 @@ on:
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"
+      - "scripts/motion_cards.py"
+      - "scripts/setup_hyperframes.sh"
       - "scripts/setup_hyperframes.sh"
       - "tests/test_influencer_ltx.py"
       - "tests/test_voicestudio_endpoint.py"
@@ -121,6 +123,44 @@ jobs:
           PY
       - name: Compile modified Python modules
         run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/motion_cards.py
+      - name: Render and verify a genuinely animated long-form scene
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import io
+          import subprocess
+          from PIL import Image, ImageChops
+          from motion_cards import render_motion_scene
+
+          output = render_motion_scene(
+              0,
+              {
+                  "scene_type": "HOOK",
+                  "beat": "A major shift is unfolding right now",
+                  "broll": "people reacting to a fast moving technology change",
+              },
+              640,
+              360,
+              "horizontal",
+              "Motion graphics integration test",
+              render_nonce="ci-motion-test",
+          )
+          if not output or not output.is_file() or output.stat().st_size < 10000:
+              raise SystemExit("Motion scene renderer did not create a valid MP4")
+          frames = []
+          for timestamp in ("1", "8", "16"):
+              frame = subprocess.check_output([
+                  "ffmpeg", "-v", "error", "-ss", timestamp, "-i", str(output),
+                  "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+              ])
+              frames.append(Image.open(io.BytesIO(frame)).convert("RGB"))
+          changes = [
+              ImageChops.difference(frames[0], frames[1]).getbbox(),
+              ImageChops.difference(frames[1], frames[2]).getbbox(),
+          ]
+          if not all(changes):
+              raise SystemExit("Animated scene frames are identical; motion quality check failed")
+          print(f"Verified actual frame changes in {output} ({output.stat().st_size} bytes)")
+          PY
       - name: Compile modified presenter pipeline modules
         run: python -m py_compile scripts/influencer.py scripts/musetalk_kaggle_batch.py scripts/musetalk_output_relay.py scripts/kaggle_mcp_download_output.py scripts/test_kaggle_mcp_download_output.py scripts/test_video_pipeline.py scripts/test_musetalk_output_relay.py
       - name: Test bounded GitHub Actions branch-push retries
