@@ -826,6 +826,119 @@ def parse_model_json(raw):
     return data
 
 
+
+
+ENGAGEMENT_DIMENSIONS = (
+    "hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity",
+)
+ENGAGEMENT_PASS_SCORE = 7.5
+
+
+def review_narrative_engagement(narration, story_title, model, system):
+    """Score audience retention and story craft before the expensive render stage."""
+    prompt = f"""
+Act as a demanding senior YouTube story editor. Review this voiceover for audience engagement,
+not factual correctness. Score every dimension from 1 to 10 and return ONLY valid JSON:
+{{
+  "hook": 1,
+  "story_arc": 1,
+  "retention": 1,
+  "pacing": 1,
+  "specificity": 1,
+  "payoff": 1,
+  "clarity": 1,
+  "overall": 1,
+  "weaknesses": ["short actionable issue"]
+}}
+
+Scoring guide:
+- hook: does the first 1-2 sentences create immediate curiosity, stakes, or a concrete surprise?
+  Penalize greetings, channel introductions, generic scene-setting, and slow starts.
+- story_arc: does the narration move through a coherent beginning, development, complication,
+  resolution and satisfying ending rather than a disconnected list?
+- retention: does each section earn the next minute with new information, meaningful questions,
+  reveals, consequences or useful examples, while paying off earlier curiosity?
+- pacing: are sentence lengths varied, transitions natural, and explanations tight without
+  repetitive summaries, filler, clichés or long stretches of abstraction?
+- specificity: are there concrete people, events, decisions, examples and understandable details
+  from the supplied story rather than vague commentary?
+- payoff: does the viewer leave understanding what changed, why it matters and what to watch next?
+- clarity: can a general audience follow the terms, stakes and causal links on first listen?
+- overall: your honest total assessment; do not inflate the score.
+
+A strong result starts with the most compelling supported fact or consequence, gives the viewer
+a reason to stay, alternates explanation with concrete developments, uses natural transitions
+and delivers a clear final payoff. It feels like a polished documentary/explainer, not an AI
+essay or a bullet list being read aloud. Do not reward fake cliffhangers or manufactured drama.
+
+Story: {story_title}
+Narration:
+{narration[:15000]}
+"""
+    raw = _generate_text(prompt, system, model)
+    data = parse_model_json(raw)
+    scores = {}
+    for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
+        try:
+            value = float(data.get(key))
+        except (TypeError, ValueError):
+            raise RuntimeError(f"Engagement review omitted a numeric {key} score")
+        if not 1 <= value <= 10:
+            raise RuntimeError(f"Engagement review returned an invalid {key} score: {value}")
+        scores[key] = value
+    weaknesses = data.get("weaknesses") or []
+    if isinstance(weaknesses, str):
+        weaknesses = [weaknesses]
+    scores["weaknesses"] = [str(item).strip() for item in weaknesses if str(item).strip()][:6]
+    return scores
+
+
+def improve_narrative_engagement(narration, story_title, sources, weaknesses, model, system):
+    """Make one source-bounded editorial improvement pass when the engagement gate fails."""
+    evidence = []
+    for index, source in enumerate(sources, 1):
+        evidence.append(
+            f"SOURCE {index}: {source.get('title', '')}\\n"
+            f"Publisher: {source.get('publisher') or 'Unknown'}\\n"
+            f"Evidence: {(source.get('article_text') or source.get('summary') or '')[:3500]}"
+        )
+    prompt = f"""
+Rewrite this voiceover into a more engaging, natural 8-15 minute YouTube documentary/explainer.
+Keep the same verified story and all material facts. Improve only storytelling, clarity and
+retention. Open immediately with the most compelling supported detail or consequence—no greeting,
+no channel introduction and no slow preamble. Make the stakes clear early. Build a strong story arc,
+use specific examples, vary sentence rhythm, create natural forward momentum with meaningful
+questions and mini-payoffs, then resolve the central question with a satisfying ending.
+Remove repeated points, filler, empty hype, clichés and robotic transitions. Do not invent facts,
+dates, numbers, quotations, motives, or events. Preserve uncertainty when sources disagree.
+Do not turn it into bullet points, headings, chapters, stage directions or a list.
+Do not mention any channel, publisher, creator, project or brand name. Never mention Astro Tobby,
+Astrotobby, Astrosignal, DIJITOL NOMAD or AI-GEMS. No branded greeting or sign-off.
+Return ONLY the rewritten spoken narration, with no preamble.
+Target 1,200-1,800 words; absolute minimum 1,100 and maximum 2,000.
+
+Editorial review issues to fix:
+{chr(10).join('- ' + item for item in weaknesses) or '- Strengthen the opening, story arc, pace and ending.'}
+
+Story: {story_title}
+
+SOURCE BUNDLE:
+{chr(10).join(evidence)[:14000]}
+
+CURRENT NARRATION:
+{narration}
+"""
+    revised = _generate_text(prompt, system, model)
+    revised = strip_video_brand_names(revised)
+    revised = re.sub(r"\\s+", " ", revised).strip()
+    words = narration_word_count(revised)
+    if not 1100 <= words <= 2000:
+        raise RuntimeError(
+            f"Engagement revision produced {words} words; expected 1,100-2,000"
+        )
+    return revised, words
+
+
 def create_package(channel,lead,sources):
     if not (env("GEMINI_API_KEY") or env("OPENCODE_API_KEY") or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")):
         raise RuntimeError("GEMINI_API_KEY, OPENCODE_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is required")
@@ -862,12 +975,18 @@ Narration must be 1,200-1,900 spoken words, target about 1,550, absolute minimum
 Never say or display any channel, publisher, creator, project, or brand name. In particular,
 do not mention Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS.
 No branded greeting, sign-off, slogan, logo, watermark, or "welcome to this channel" line.
-Build a complete 8–15 minute episode as eight fully developed spoken segments: hook and stakes (about 100 words),
+Build a complete 8–15 minute episode as eight fully developed spoken movements: immediate hook and stakes (about 100 words),
 verified event and timeline (about 225), context and background (about 225), key people and organisations (about 150),
-verified specifics and examples (about 300), competing perspectives and analysis (about 200), why it matters and
-what happens next (about 220), and a concise wrap-up (about 130). Use only the supplied evidence; do not use external search or tools. Use sourced detail to reach the length;
+verified specifics and vivid examples (about 300), competing perspectives and analysis (about 200), why it matters and
+what happens next (about 220), and a concise, satisfying payoff (about 130). Use only the supplied evidence; do not use external search or tools. Use sourced detail to reach the length;
 never pad or invent. If the source bundle cannot support a section, explain the uncertainty naturally rather
 than guessing. Do not print segment names or headings in the narration.
+Make the opening 1-2 sentences arresting and specific: start with the most surprising supported fact, immediate consequence,
+or a compelling question the story can actually answer. No greeting, channel intro or generic "today we're looking at" opening.
+Make the stakes understandable early. Each movement must add a new fact, consequence, example or perspective; use natural
+transitions and varied sentence rhythm. Sustain curiosity with meaningful questions and mini-payoffs roughly every 45-60 seconds,
+then resolve them. Avoid repeated summaries, filler, hype, artificial cliffhangers and bullet-list narration. End with a memorable
+takeaway and a concrete, source-supported "what happens next" insight.
 Use multiple sources. Clearly distinguish facts from analysis. Do not invent information to fill length.
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 """
@@ -916,6 +1035,35 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 break
             log(f"Continuation attempt {attempt+1} remained below the 1,100-word minimum; requesting one bounded top-up")
     if not 1100<=words<=2000: raise RuntimeError(f"Script word count outside bounds: {words} (minimum 1,100; maximum 2,000)")
+    review = review_narrative_engagement(narration, lead["title"], model, system)
+    weak_dimensions = [
+        key for key in ("hook", "story_arc", "retention", "pacing", "payoff")
+        if review[key] < 7.0
+    ]
+    if review["overall"] < ENGAGEMENT_PASS_SCORE or weak_dimensions:
+        log(
+            f"Engagement gate requested one editorial improvement: overall={review['overall']:.1f}/10; "
+            f"weak dimensions={weak_dimensions or 'none'}"
+        )
+        narration, words = improve_narrative_engagement(
+            narration, lead["title"], sources, review["weaknesses"], model, system
+        )
+        review = review_narrative_engagement(narration, lead["title"], model, system)
+        weak_dimensions = [
+            key for key in ("hook", "story_arc", "retention", "pacing", "payoff")
+            if review[key] < 7.0
+        ]
+    if review["overall"] < ENGAGEMENT_PASS_SCORE or weak_dimensions:
+        raise RuntimeError(
+            f"Narration failed the engagement quality gate: overall={review['overall']:.1f}/10; "
+            f"weak dimensions={weak_dimensions or 'none'}; feedback={review['weaknesses']}"
+        )
+    log(
+        "Engagement quality gate passed: "
+        + ", ".join(f"{key}={review[key]:.1f}/10" for key in (*ENGAGEMENT_DIMENSIONS, "overall"))
+    )
+    narration = strip_video_brand_names(narration)
+    words = narration_word_count(narration)
     title=re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip()[:95]
     desc=str(data.get("description") or "").strip()
     # Keep YouTube descriptions concise and free of citations/source lists for both channels.
