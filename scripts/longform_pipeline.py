@@ -1566,6 +1566,66 @@ def publish_uploaded_video_now(yt, video_id, channel, max_wait_seconds=900):
     }
 
 
+def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, job_id):
+    """Insert animated stat/key-point cards and register their moving MP4 frames."""
+    if not cfg.get("motion_cards", {}).get("enabled"):
+        return assets, stock_sources
+
+    original_assets = list(assets)
+    rendered_assets = renderer._with_motion_cards(script, cfg, assets, "horizontal")
+    if len(rendered_assets) != len(original_assets):
+        raise RuntimeError("Motion graphics changed the scene count; refusing the render")
+
+    history = renderer._load_footage_history()
+    sources = list(stock_sources)
+    accepted = []
+    for index, (original, rendered) in enumerate(zip(original_assets, rendered_assets)):
+        original_path, _original_meta = original
+        rendered_path, rendered_meta = rendered
+        if Path(original_path) == Path(rendered_path) or not (rendered_meta or {}).get("motion_graphic_card"):
+            continue
+
+        try:
+            hashes = renderer._visual_hashes(Path(rendered_path))
+            duplicate = renderer._find_visual_duplicate(hashes, history + accepted)
+            if duplicate:
+                log(
+                    f"Motion graphic scene {index + 1} matched prior visual "
+                    f"{duplicate.get('id', 'unknown')}; keeping its live-action footage"
+                )
+                rendered_assets[index] = original
+                continue
+
+            record = {
+                "id": f"motion-graphics:{job_id}:horizontal:{index}",
+                "provider": "motion-graphics",
+                "creator": "locally rendered",
+                "source_url": "local:hyperframes-motion-graphics",
+                "query": "animated statistical and key-point graphic",
+                "scene": index,
+                "variant": "horizontal",
+                "media_type": "video",
+                "visual_hashes": hashes,
+            }
+            sources = [item for item in sources if int(item.get("scene", -1)) != index]
+            sources.append(record)
+            accepted.append(renderer._history_record(
+                record["id"], record["provider"], hashes,
+                slug=job_id, variant="horizontal",
+            ))
+            log(f"Motion graphic scene {index + 1} registered as a unique animated MP4")
+        except Exception as exc:
+            log(
+                f"Motion graphic scene {index + 1} failed its visual audit "
+                f"({type(exc).__name__}: {str(exc)[:180]}); retaining the original footage"
+            )
+            rendered_assets[index] = original
+
+    if accepted:
+        renderer._save_footage_history(history + accepted)
+    return rendered_assets, sources
+
+
 def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
     """Fail closed unless every rendered scene has a unique, fingerprinted visual.
 
@@ -1581,6 +1641,9 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
     require_real_visuals = str(
         os.environ.get("AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS", "")
     ).strip().lower() in {"1", "true", "yes", "on"}
+    require_motion = str(
+        os.environ.get("AI_GEMS_LONGFORM_REQUIRE_MOTION", "")
+    ).strip().lower() in {"1", "true", "yes", "on"}
     seen_ids = set()
     fingerprint_owner = {}
     accepted_visuals = []
@@ -1590,6 +1653,12 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
         if not asset_id or not hashes:
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
+        media_type = str(asset.get("media_type") or "").strip().casefold()
+        if require_motion and (provider not in {"pexels", "pixabay", "motion-graphics"} or media_type != "video"):
+            raise RuntimeError(
+                "Motion-quality gate: every scene must be real moving footage or a rendered "
+                f"motion graphic; scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
+            )
         if require_real_visuals and provider == "original editorial artwork":
             raise RuntimeError(
                 f"Visual integrity gate: generic editorial template art is forbidden in production (asset {asset_id})"
@@ -1903,9 +1972,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=configure_reliable_longform_render(load_config())
-    cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=5.0
+    cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
-    cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False; cfg["motion_cards"]["enabled"]=False
+    cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
+    cfg["motion_cards"]["enabled"]=True; cfg["motion_cards"]["brand"]=""
+    cfg["motion_cards"]["max_stat_cards"]=2; cfg["motion_cards"]["key_points"]=True
+    # Long-form scenes must be real stock video or rendered motion graphics; stills fail closed.
+    os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"]="true"
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
     cfg.get("voice",{}).get("kokoro",{})["enabled"] = False
     if cfg.get("voice",{}).get("elevenlabs"): cfg["voice"]["elevenlabs"]["speed"]=0.98
@@ -1913,6 +1986,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     write_json(f"out/longform_{key}.json",script)
     job["status"]="rendering"; save_ledger(ledger,dry_run)
     assets,stock_sources=renderer.fetch_scene_assets(script,cfg,"horizontal")
+    assets,stock_sources=apply_longform_motion_graphics(
+        script,cfg,assets,stock_sources,channel,key
+    )
     video,_duration,_words,voice=renderer.render_variant("horizontal",package["narration"],script,cfg,assets,None)
     media=check_media(Path(video))
     visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)
