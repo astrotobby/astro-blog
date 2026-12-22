@@ -1599,13 +1599,12 @@ def _wait_for_video_status(yt, video_id, predicate, attempts=12, interval_second
     return last_status
 
 
-def schedule_uploaded_video(yt,video_id,target):
-    """Assign the release time only after thumbnail QA and poll until YouTube reflects it."""
+def schedule_uploaded_video(yt,video_id,target,contains_synthetic_media=None):
+    """Assign the release time only after thumbnail QA and preserve the synthetic-media disclosure."""
     publish_at=target.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z")
-    current_status = _read_video_status(yt, video_id)
     scheduled_status = {"privacyStatus":"private","publishAt":publish_at}
-    if current_status.get("containsSyntheticMedia") is not None:
-        scheduled_status["containsSyntheticMedia"] = current_status["containsSyntheticMedia"]
+    if contains_synthetic_media is not None:
+        scheduled_status["containsSyntheticMedia"] = bool(contains_synthetic_media)
     yt.videos().update(part="status",body={
         "id":video_id,
         "status":scheduled_status,
@@ -2097,7 +2096,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                         })
                         save_ledger(ledger, dry_run)
                         return job
-                    scheduled=schedule_uploaded_video(yt,job["video_id"],target)
+                    scheduled=schedule_uploaded_video(yt,job["video_id"],target,bool((job.get("package") or {}).get("contains_synthetic_media")))
                     job.update({"url":f"https://youtu.be/{job['video_id']}",**scheduled,"status":"scheduled",
                                 "reconciled":True,"scheduled_at":datetime.now(timezone.utc).isoformat()})
                     save_ledger(ledger,dry_run); return job
@@ -2245,7 +2244,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         )
         save_ledger(ledger)
         return job
-    scheduled=schedule_uploaded_video(yt,uploaded["video_id"],target)
+    scheduled=schedule_uploaded_video(yt,uploaded["video_id"],target,bool(package.get("contains_synthetic_media")))
     job.update({**uploaded,**scheduled},status="scheduled",thumbnail_verified=True,scheduled_at=datetime.now(timezone.utc).isoformat())
     save_ledger(ledger); return job
 
