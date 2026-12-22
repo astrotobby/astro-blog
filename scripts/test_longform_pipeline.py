@@ -252,7 +252,6 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
-        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]) as generate:
                 package = pipeline.create_package(
@@ -290,7 +289,6 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
-        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]):
                 package = pipeline.create_package(
@@ -324,7 +322,6 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
-        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(
                 pipeline, "_generate_text",
