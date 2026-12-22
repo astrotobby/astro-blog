@@ -270,10 +270,10 @@ def motion_scene_html(card_id, w, h, scene_type, headline, query, seed=0):
             '<div class="sound-ring ring-a"></div><div class="sound-ring ring-b"></div>'
         )
         motion_script = f"""
-tl.to("#vinyl", {{rotation: 360, duration: 7, repeat: -1, ease: "none"}}, 0)
-  .to("#tonearm", {{rotation: -5, duration: 3.5, yoyo: true, repeat: -1, ease: "sine.inOut"}}, 0)
-  .to(".wave-bar", {{scaleY: 0.16, duration: 0.42, stagger: 0.035, yoyo: true, repeat: -1, ease: "sine.inOut"}}, 0)
-  .to(".sound-ring", {{scale: 1.25, opacity: 0, duration: 2.8, stagger: 1.4, repeat: -1, ease: "power1.out"}}, 0);
+tl.to("#vinyl", {{rotation: 360, duration: 7, repeat: 0, ease: "none"}}, 0)
+  .to("#tonearm", {{rotation: -5, duration: 3.5, yoyo: true, repeat: 0, ease: "sine.inOut"}}, 0)
+  .to(".wave-bar", {{scaleY: 0.16, duration: 0.42, stagger: 0.035, yoyo: true, repeat: 0, ease: "sine.inOut"}}, 0)
+  .to(".sound-ring", {{scale: 1.25, opacity: 0, duration: 2.8, stagger: 1.4, repeat: 0, ease: "power1.out"}}, 0);
 """
     elif theme == "sports":
         visual = (
@@ -284,9 +284,9 @@ tl.to("#vinyl", {{rotation: 360, duration: 7, repeat: -1, ease: "none"}}, 0)
             '<div class="sport-ball" id="sport-ball"></div>'
         )
         motion_script = """
-tl.to(".light-a", {x: 160, rotation: 8, duration: 5, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".light-b", {x: -140, rotation: -8, duration: 6, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to("#sport-ball", {x: 360, y: -95, rotation: 720, duration: 2.8, repeat: -1, yoyo: true, ease: "power1.inOut"}, 0);
+tl.to(".light-a", {x: 160, rotation: 8, duration: 5, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".light-b", {x: -140, rotation: -8, duration: 6, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to("#sport-ball", {x: 360, y: -95, rotation: 720, duration: 2.8, repeat: 0, yoyo: true, ease: "power1.inOut"}, 0);
 """
     elif theme == "finance":
         visual = (
@@ -298,9 +298,9 @@ tl.to(".light-a", {x: 160, rotation: 8, duration: 5, repeat: -1, yoyo: true, eas
         )
         motion_script = """
 tl.from(".finance-bar", {scaleY: 0.02, stagger: 0.075, duration: 0.9, transformOrigin: "bottom", ease: "power3.out"}, 0)
-  .to(".finance-bar", {scaleY: 0.62, stagger: 0.11, duration: 1.35, yoyo: true, repeat: -1, transformOrigin: "bottom", ease: "sine.inOut"}, 1)
-  .to(".trend path", {strokeDashoffset: 0, duration: 5.5, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".chart-orb", {x: 450, y: -90, duration: 7, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0);
+  .to(".finance-bar", {scaleY: 0.62, stagger: 0.11, duration: 1.35, yoyo: true, repeat: 0, transformOrigin: "bottom", ease: "sine.inOut"}, 1)
+  .to(".trend path", {strokeDashoffset: 0, duration: 5.5, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".chart-orb", {x: 450, y: -90, duration: 7, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0);
 """
     elif theme == "nature":
         visual = (
@@ -310,9 +310,9 @@ tl.from(".finance-bar", {scaleY: 0.02, stagger: 0.075, duration: 0.9, transformO
             '<div class="water"></div>'
         )
         motion_script = """
-tl.to(".sun", {y: -45, scale: 1.12, duration: 8, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".leaf", {x: 80, y: -45, rotation: 35, duration: 5, stagger: 0.25, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".water", {backgroundPositionX: "100%", duration: 6, repeat: -1, yoyo: true, ease: "none"}, 0);
+tl.to(".sun", {y: -45, scale: 1.12, duration: 8, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".leaf", {x: 80, y: -45, rotation: 35, duration: 5, stagger: 0.25, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".water", {backgroundPositionX: "100%", duration: 6, repeat: 0, yoyo: true, ease: "none"}, 0);
 """
     elif theme == "technology":
         visual = (
@@ -322,11 +322,11 @@ tl.to(".sun", {y: -45, scale: 1.12, duration: 8, repeat: -1, yoyo: true, ease: "
             '<div class="pulse-core"></div><div class="data-beam"></div>'
         )
         motion_script = """
-tl.to(".orbit-a", {rotation: 360, duration: 12, repeat: -1, ease: "none"}, 0)
-  .to(".orbit-b", {rotation: -360, duration: 17, repeat: -1, ease: "none"}, 0)
-  .to(".node", {scale: 1.75, opacity: 0.25, duration: 1.25, stagger: 0.18, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".pulse-core", {scale: 1.35, opacity: 0.35, duration: 2.4, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".data-beam", {x: 900, opacity: 0.1, duration: 3.6, repeat: -1, ease: "none"}, 0);
+tl.to(".orbit-a", {rotation: 360, duration: 12, repeat: 0, ease: "none"}, 0)
+  .to(".orbit-b", {rotation: -360, duration: 17, repeat: 0, ease: "none"}, 0)
+  .to(".node", {scale: 1.75, opacity: 0.25, duration: 1.25, stagger: 0.18, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".pulse-core", {scale: 1.35, opacity: 0.35, duration: 2.4, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".data-beam", {x: 900, opacity: 0.1, duration: 3.6, repeat: 0, ease: "none"}, 0);
 """
     else:
         visual = (
@@ -336,11 +336,11 @@ tl.to(".orbit-a", {rotation: 360, duration: 12, repeat: -1, ease: "none"}, 0)
             '<div class="pulse-core"></div><div class="scan-line"></div>'
         )
         motion_script = """
-tl.to(".orbit-a", {rotation: 360, duration: 14, repeat: -1, ease: "none"}, 0)
-  .to(".orbit-b", {rotation: -360, duration: 19, repeat: -1, ease: "none"}, 0)
-  .to(".node", {scale: 1.7, opacity: 0.2, duration: 1.4, stagger: 0.2, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".pulse-core", {scale: 1.4, opacity: 0.3, duration: 2.8, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
-  .to(".scan-line", {y: HEIGHT, duration: 7, repeat: -1, ease: "none"}, 0);
+tl.to(".orbit-a", {rotation: 360, duration: 14, repeat: 0, ease: "none"}, 0)
+  .to(".orbit-b", {rotation: -360, duration: 17.5, repeat: 0, ease: "none"}, 0)
+  .to(".node", {scale: 1.7, opacity: 0.2, duration: 1.4, stagger: 0.2, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".pulse-core", {scale: 1.4, opacity: 0.3, duration: 2.8, repeat: 0, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".scan-line", {y: HEIGHT, duration: 7, repeat: 0, ease: "none"}, 0);
 """.replace("HEIGHT", str(h))
 
     css = f"""
