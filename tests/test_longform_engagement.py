@@ -68,5 +68,47 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertLessEqual(words, 2000)
 
 
+    def test_production_visual_manifest_rejects_generic_editorial_templates(self):
+        from unittest.mock import patch
+
+        with patch.dict(
+            "os.environ", {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}
+        ), patch.object(
+            longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
+        ):
+            with self.assertRaisesRegex(RuntimeError, "generic editorial template art is forbidden"):
+                longform_pipeline.validate_visual_manifest(
+                    "digital_nomad",
+                    "unbranded-visual-test",
+                    1,
+                    [{
+                        "id": "original-template-visual",
+                        "provider": "Original editorial artwork",
+                        "visual_hashes": ["1234567890abcdef"],
+                    }],
+                )
+
+    def test_production_visual_manifest_accepts_local_generated_realistic_scene_assets(self):
+        from unittest.mock import patch
+
+        with patch.dict(
+            "os.environ", {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}
+        ), patch.object(
+            longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
+        ):
+            result = longform_pipeline.validate_visual_manifest(
+                "digital_nomad",
+                "local-image-test",
+                1,
+                [{
+                    "id": "sd.cpp:unique-scene",
+                    "provider": "sd.cpp-local",
+                    "visual_hashes": ["abcdef1234567890"],
+                }],
+            )
+        self.assertEqual(result["asset_count"], 1)
+        self.assertEqual(result["policy"], "global-zero-reuse")
+
+
 if __name__ == "__main__":
     unittest.main()
