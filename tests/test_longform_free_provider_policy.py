@@ -15,10 +15,31 @@ from longform_pipeline import (  # noqa: E402
     _free_opencode_model_ids,
     _generate_text,
     configure_reliable_longform_render,
+    _has_sufficient_longform_evidence,
 )
 
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
+    def test_thin_sources_are_rejected_before_longform_generation(self):
+        sources = [
+            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 400},
+            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": "b" * 515},
+        ]
+        self.assertFalse(_has_sufficient_longform_evidence(sources))
+
+    def test_independent_sources_with_at_least_2500_chars_are_accepted(self):
+        sources = [
+            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 1300},
+            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": "b" * 1300},
+        ]
+        self.assertTrue(_has_sufficient_longform_evidence(sources))
+
+    def test_duplicate_publisher_does_not_count_twice_toward_evidence_gate(self):
+        sources = [
+            {"publisher": "Same Publisher", "url": "https://a.example/story", "article_text": "a" * 1400},
+            {"publisher": "Same Publisher", "url": "https://a.example/another", "article_text": "b" * 1400},
+        ]
+        self.assertFalse(_has_sufficient_longform_evidence(sources))
     def test_longform_render_disables_all_external_avatar_and_lipsync_dependencies(self):
         cfg = {
             "avatar": {"enabled": True},
