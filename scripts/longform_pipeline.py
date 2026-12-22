@@ -13,6 +13,7 @@ sys.path.append(str(Path.cwd()))  # keep this repo's scripts/common.py ahead of 
 from common import OUT, ROOT, env, load_config, log, write_json
 import build_script
 import generate_video as renderer
+import manus_pool
 
 EAT = ZoneInfo("Africa/Nairobi")
 
@@ -1013,8 +1014,15 @@ Return the complete revised narration only. Do not describe your plan or editori
     return revised, words
 
 def create_package(channel,lead,sources):
-    if not (env("GEMINI_API_KEY") or env("OPENCODE_API_KEY") or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")):
-        raise RuntimeError("GEMINI_API_KEY, OPENCODE_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is required")
+    if not (
+        env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
+        or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")
+        or manus_pool.is_configured()
+    ):
+        raise RuntimeError(
+            "Configure the existing free text provider or all four Manus API keys "
+            "(MANUS_API_KEY_1 through MANUS_API_KEY_4)."
+        )
     profile=CHANNELS[channel]; model=env("LONGFORM_MODEL","claude-sonnet-5")
     evidence=[]
     for i,s in enumerate(sources,1):
@@ -1066,7 +1074,39 @@ takeaway and a concrete, source-supported "what happens next" insight.
 Use multiple sources. Clearly distinguish facts from analysis. Do not invent information to fill length.
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 """
-    raw=_generate_text(prompt,system,model)
+    manus_result = None
+    if manus_pool.is_configured():
+        try:
+            pool = manus_pool.from_env()
+            if pool is None:
+                raise manus_pool.ManusPoolError("Four Manus API keys were not all loaded")
+            manus_result = pool.generate_longform_package(
+                channel, lead, sources,
+                min_words=MIN_LONGFORM_WORDS,
+                max_words=MAX_LONGFORM_WORDS,
+            )
+            raw = json.dumps({
+                "title": manus_result["title"],
+                "description": manus_result["description"],
+                "tags": manus_result["tags"],
+                "narration": manus_result["narration"],
+            }, ensure_ascii=False)
+            model = str(manus_result.get("model") or "Manus API v2 / Manus 2.0 Lite")
+            log(
+                "Manus four-account ensemble completed: source audit, story outline, "
+                f"script draft, and retention/fact review ({manus_result.get('word_count')} words)"
+            )
+        except manus_pool.ManusPoolError as exc:
+            log(
+                f"Manus Lite pool unavailable or below its credit reserve "
+                f"({type(exc).__name__}: {str(exc)[:240]}); falling back to the configured free text provider"
+            )
+            if not (env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
+                    or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")):
+                raise
+            raw = _generate_text(prompt, system, model)
+    else:
+        raw = _generate_text(prompt, system, model)
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))
     words=narration_word_count(narration)
@@ -1112,13 +1152,22 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             log(f"Continuation attempt {attempt+1} remained below the {MIN_LONGFORM_WORDS:,}-word minimum; requesting one bounded top-up")
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS: raise RuntimeError(f"Script word count outside bounds: {words} (minimum {MIN_LONGFORM_WORDS:,}; maximum {MAX_LONGFORM_WORDS:,})")
     weak_dimensions = []
+    initial_manus_review = dict(manus_result.get("review") or {}) if manus_result else None
     for revision in range(ENGAGEMENT_MAX_REVISIONS + 1):
-        review = review_narrative_engagement(narration, lead["title"], model, system)
+        if revision == 0 and initial_manus_review:
+            review = initial_manus_review
+            log("Using Manus account 4's independent retention and source-support review")
+        else:
+            review = review_narrative_engagement(narration, lead["title"], model, system)
         weak_dimensions = [
             key for key in ENGAGEMENT_DIMENSIONS
             if review[key] < 7.0
         ]
-        if review["overall"] >= ENGAGEMENT_PASS_SCORE and not weak_dimensions:
+        if (
+            review["overall"] >= ENGAGEMENT_PASS_SCORE
+            and not weak_dimensions
+            and not review.get("weaknesses")
+        ):
             break
         if revision >= ENGAGEMENT_MAX_REVISIONS:
             raise NarrativeQualityGateError(
@@ -1149,8 +1198,8 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     )
     narration = strip_video_brand_names(narration)
     words = narration_word_count(narration)
-    title=re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip()[:95]
-    desc=str(data.get("description") or "").strip()
+    title=strip_video_brand_names(re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip())[:95]
+    desc=strip_video_brand_names(str(data.get("description") or "").strip())
     # Keep YouTube descriptions concise and free of citations/source lists for both channels.
     # Research citations remain in the internal evidence and narration workflow, not the description.
     desc=re.sub(r"(?is)\n\s*(?:sources?(?: and further reading)?|references?|citations?|further reading)\s*:.*$", "", desc)
@@ -1167,7 +1216,16 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     if isinstance(raw_tags,str): raw_tags=raw_tags.split(",")
     tags=[re.sub(r"[^A-Za-z0-9]","",str(x).replace(" ",""))[:30] for x in raw_tags if str(x).strip()][:15]
     if not title or not desc or not tags: raise RuntimeError("Model omitted title, description or tags")
-    return {"title":title,"description":desc,"tags":tags,"narration":narration,"word_count":words,"model":model}
+    return {
+        "title":title,
+        "description":desc,
+        "tags":tags,
+        "narration":narration,
+        "word_count":words,
+        "model":model,
+        "manus":manus_result.get("manus") if manus_result else None,
+        "editorial_review":review,
+    }
 
 
 
