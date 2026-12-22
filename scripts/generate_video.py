@@ -2010,7 +2010,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             if motion_score < MIN_VISIBLE_MOTION_SCORE:
                 log(
                     f"scene {index + 1}: stock MP4 motion score {motion_score:.2f} "
-                    "is below threshold; switching to animated motion graphics"
+                    "is below threshold; rejecting the clip (no still, graphic, or generated substitute is permitted)"
                 )
                 Path(video_asset).unlink(missing_ok=True)
                 if meta.get("alt") and Path(meta["alt"]).exists():
