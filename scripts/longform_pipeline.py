@@ -57,7 +57,7 @@ ASTROTOBBY_YOUTUBE_HANDLE = "@VALUETAINMENT"
 
 class ArticleText(HTMLParser):
     HIDE={"script","style","nav","footer","header","aside","form","noscript"}
-    TEXT={"p","h1","h2","h3","blockquote"}
+    TEXT={"p","h1","h2","h3","blockquote","article","main"}
     def __init__(self):
         super().__init__(convert_charrefs=True); self.hidden=0; self.depth=0; self.buf=[]; self.parts=[]; self.description=""
     def handle_starttag(self, tag, attrs):
@@ -82,6 +82,27 @@ class ArticleText(HTMLParser):
         if self.depth and not self.hidden:
             value=re.sub(r"\s+"," ",data).strip()
             if value: self.buf.append(value)
+
+
+
+def _structured_article_body(html_text: str) -> str:
+    """Extract publisher-supplied JSON-LD articleBody text when visible HTML is sparse."""
+    bodies=[]
+    pattern=re.compile(r'"articleBody"\s*:\s*("(?:\\.|[^"\\])*")',re.I)
+    for match in pattern.finditer(html_text or ""):
+        try:
+            body=json.loads(match.group(1))
+        except (TypeError,ValueError):
+            continue
+        if isinstance(body,str):
+            body=html.unescape(re.sub(r"<[^>]+>"," ",body))
+            body=re.sub(r"\s+"," ",body).strip()
+            if len(body)>200:
+                bodies.append(body)
+    if not bodies:
+        return ""
+    return max(bodies,key=len)
+
 
 
 def _tokens(value):
@@ -312,14 +333,15 @@ def enrich(item):
         r=requests.get(row["url"],headers={"User-Agent":UA},timeout=25,allow_redirects=True)
         row["url"]=r.url
         if r.ok and "html" in r.headers.get("content-type","").lower():
-            p=ArticleText(); p.feed(r.text[:2_000_000])
-            extracted="\n\n".join(p.parts).strip() or (p.description or "").strip()
-            # Keep the RSS publisher summary alongside page extracts: many publisher
-            # pages expose only a short teaser or bot-check HTML to server-side fetches.
-            # Discarding the RSS snippet was causing good multi-publisher bundles to
-            # look like they contained almost no supporting evidence.
-            chunks=[x for x in (extracted, summary) if x]
-            row["article_text"]="\n\n[Publisher feed summary]\n".join(chunks)[:9000]
+            page_html=r.text[:2_000_000]
+            p=ArticleText(); p.feed(page_html)
+            visible="\n\n".join(p.parts).strip() or (p.description or "").strip()
+            structured=_structured_article_body(page_html)
+            extracted=structured if len(structured)>len(visible) else visible
+            # Keep the RSS summary as corroboration and use embedded JSON-LD
+            # articleBody when the publisher renders the main text client-side.
+            chunks=[x for x in (extracted, visible if extracted!=visible else "", summary) if x]
+            row["article_text"]="\n\n[Publisher feed summary]\n".join(chunks)[:12000]
         else:
             row["article_text"]=summary
     except Exception as exc:
