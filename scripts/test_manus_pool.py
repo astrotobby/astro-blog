@@ -280,7 +280,7 @@ class ManusAccountTests(unittest.TestCase):
 
         values = {f"MANUS_API_KEY_{i}": f"key-{i}" for i in range(1, 4)}
         values["MANUS_API_KEY_4"] = ""
-        with patch.dict(os.environ, values, clear=False):
+        with patch.dict(os.environ, values, clear=True):
             self.assertFalse(ManusPool.is_configured())
             self.assertIsNone(ManusPool.from_env())
 
