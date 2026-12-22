@@ -945,6 +945,53 @@ class TopicTests(unittest.TestCase):
         self.assertIn("short but valid extracted article paragraph", result["article_text"])
         self.assertIn(rss_summary, result["article_text"])
 
+    def test_enrichment_uses_secondary_reader_when_direct_article_is_too_short(self):
+        direct = SimpleNamespace(
+            url="https://publisher.example/story",
+            ok=True,
+            headers={"content-type": "text/html"},
+            text="<html><body><p>Short article stub from the publisher.</p></body></html>",
+        )
+        full_text = "# Verified report\\n\\n" + (
+            "The publisher reports the sequence of events and identifies the people involved. "
+            "The report attributes the details to named public records and official statements. "
+        ) * 35
+        reader = SimpleNamespace(
+            raise_for_status=lambda: None,
+            text=full_text,
+        )
+        with patch.object(pipeline.requests, "get", side_effect=[direct, reader]) as get:
+            result = pipeline.enrich({
+                "title": "Example story",
+                "url": "https://publisher.example/story",
+                "summary": "Short RSS teaser only.",
+                "publisher": "Example Publisher",
+            })
+        self.assertEqual(get.call_count, 2)
+        self.assertIn("named public records", result["article_text"])
+        self.assertEqual(result["extraction_method"], "jina-reader")
+        self.assertGreaterEqual(len(result["article_text"]), 1500)
+        self.assertEqual(get.call_args_list[1].args[0],
+                         "https://r.jina.ai/https://publisher.example/story")
+
+    def test_secondary_reader_does_not_count_thin_or_failed_responses_as_full_text(self):
+        direct = SimpleNamespace(
+            url="https://publisher.example/story",
+            ok=False,
+            headers={"content-type": "text/html"},
+            text="",
+        )
+        reader_error = RuntimeError("HTTP 429")
+        with patch.object(pipeline.requests, "get", side_effect=[direct, reader_error]):
+            result = pipeline.enrich({
+                "title": "Example story",
+                "url": "https://publisher.example/story",
+                "summary": "A short feed summary only.",
+                "publisher": "Example Publisher",
+            })
+        self.assertEqual(result["article_text"], "A short feed summary only.")
+        self.assertNotIn("extraction_method", result)
+
     def test_astrotobby_source_pool_contains_requested_publishers_and_video_refs(self):
         queries = pipeline.CHANNELS["astrotobby"]["queries"]
         self.assertEqual(pipeline.CHANNELS["astrotobby"]["channel_id"], "UCxndvpcFaVhN1bJxgWIjG_A")
