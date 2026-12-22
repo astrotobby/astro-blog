@@ -52,7 +52,7 @@ class LongformEngagementTests(unittest.TestCase):
         draft = (
             "This story explains a concrete decision and its consequences for the people involved. "
             "Each new detail changes what happens next and makes the stakes easier to understand. "
-        ) * 50
+        ) * 64
         draft += "Welcome to Astro Tobby and DIJITOL NOMAD. "
         with patch.object(
             longform_pipeline, "_generate_text", return_value=draft
@@ -68,8 +68,8 @@ class LongformEngagementTests(unittest.TestCase):
         lowered = revised.casefold()
         for brand in ("astro tobby", "astrosignal", "dijitol nomad", "ai-gems"):
             self.assertNotIn(brand, lowered)
-        self.assertGreaterEqual(words, 1100)
-        self.assertLessEqual(words, 2000)
+        self.assertGreaterEqual(words, longform_pipeline.MIN_LONGFORM_WORDS)
+        self.assertLessEqual(words, longform_pipeline.MAX_LONGFORM_WORDS)
 
 
     def test_production_visual_manifest_rejects_generic_editorial_templates(self):
@@ -92,26 +92,32 @@ class LongformEngagementTests(unittest.TestCase):
                     }],
                 )
 
-    def test_production_visual_manifest_accepts_local_generated_realistic_scene_assets(self):
-        from unittest.mock import patch
-
+    def test_production_visual_manifest_rejects_generated_still_scene_assets(self):
         with patch.dict(
-            "os.environ", {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}
+            "os.environ",
+            {
+                "AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true",
+                "AI_GEMS_LONGFORM_REQUIRE_MOTION": "true",
+            },
         ), patch.object(
             longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
         ):
-            result = longform_pipeline.validate_visual_manifest(
-                "digital_nomad",
-                "local-image-test",
-                1,
-                [{
-                    "id": "sd.cpp:unique-scene",
-                    "provider": "sd.cpp-local",
-                    "visual_hashes": ["abcdef1234567890"],
-                }],
-            )
-        self.assertEqual(result["asset_count"], 1)
-        self.assertEqual(result["policy"], "global-zero-reuse")
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Motion-quality gate: every scene must be real moving stock footage",
+            ):
+                longform_pipeline.validate_visual_manifest(
+                    "digital_nomad",
+                    "local-image-test",
+                    1,
+                    [{
+                        "id": "sd.cpp:unique-scene",
+                        "provider": "sd.cpp-local",
+                        "media_type": "image",
+                        "motion_score": 0.0,
+                        "visual_hashes": ["abcdef1234567890"],
+                    }],
+                )
 
 
     def test_create_package_retries_engagement_revision_until_quality_gate_passes(self):
