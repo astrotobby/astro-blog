@@ -1045,6 +1045,91 @@ class MediaGateTests(unittest.TestCase):
                     pipeline.check_media(path)
 
 
+class PrivateQualityCheckUploadTests(unittest.TestCase):
+    class Request:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def execute(self):
+            return self.payload
+
+    class FakeVideos:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def list(self, **kwargs):
+            return PrivateQualityCheckUploadTests.Request({"items": self.rows})
+
+    class FakeYouTube:
+        def __init__(self, rows):
+            self.api = PrivateQualityCheckUploadTests.FakeVideos(rows)
+
+        def videos(self):
+            return self.api
+
+    def test_accepts_video_owned_by_expected_channel_when_private_and_unscheduled(self):
+        yt = self.FakeYouTube([{
+            "id": "qa-video",
+            "snippet": {"channelId": "UC_expected"},
+            "status": {"privacyStatus": "private"},
+        }])
+        result = pipeline.verify_private_quality_check_upload(yt, "qa-video", "UC_expected")
+        self.assertEqual(result["video_id"], "qa-video")
+        self.assertEqual(result["privacy_status"], "private")
+        self.assertIsNone(result["publish_at"])
+        self.assertEqual(result["url"], "https://youtu.be/qa-video")
+
+    def test_rejects_quality_check_video_with_a_public_status(self):
+        yt = self.FakeYouTube([{
+            "id": "qa-video",
+            "snippet": {"channelId": "UC_expected"},
+            "status": {"privacyStatus": "public"},
+        }])
+        with self.assertRaisesRegex(RuntimeError, "must remain private"):
+            pipeline.verify_private_quality_check_upload(yt, "qa-video", "UC_expected")
+
+    def test_rejects_quality_check_video_with_a_scheduled_publish_time(self):
+        yt = self.FakeYouTube([{
+            "id": "qa-video",
+            "snippet": {"channelId": "UC_expected"},
+            "status": {
+                "privacyStatus": "private",
+                "publishAt": "2026-12-23T18:00:00Z",
+            },
+        }])
+        with self.assertRaisesRegex(RuntimeError, "no scheduled publication"):
+            pipeline.verify_private_quality_check_upload(yt, "qa-video", "UC_expected")
+
+    def test_rejects_wrong_channel_ownership(self):
+        yt = self.FakeYouTube([{
+            "id": "qa-video",
+            "snippet": {"channelId": "UC_other"},
+            "status": {"privacyStatus": "private"},
+        }])
+        with self.assertRaisesRegex(RuntimeError, "different YouTube channel"):
+            pipeline.verify_private_quality_check_upload(yt, "qa-video", "UC_expected")
+
+    def test_rejects_missing_or_ambiguous_video_lookup(self):
+        for rows in ([], [{}, {}]):
+            with self.subTest(rows=len(rows)):
+                with self.assertRaisesRegex(RuntimeError, "exact quality-check video"):
+                    pipeline.verify_private_quality_check_upload(
+                        self.FakeYouTube(rows), "qa-video", "UC_expected"
+                    )
+
+    def test_quality_check_mode_cannot_be_combined_with_dry_run_or_immediate_publication(self):
+        with self.assertRaisesRegex(ValueError, "requires upload mode"):
+            pipeline.run_job(
+                "digital_nomad", "14:20", "2099-12-23",
+                dry_run=True, quality_check_only=True,
+            )
+        with self.assertRaisesRegex(ValueError, "cannot be combined with --publish-now"):
+            pipeline.run_job(
+                "digital_nomad", "14:20", "2099-12-23",
+                publish_now=True, quality_check_only=True,
+            )
+
+
 class VisualManifestGateTests(unittest.TestCase):
     def test_final_gate_rejects_one_perceptually_matching_frame(self):
         assets = [
