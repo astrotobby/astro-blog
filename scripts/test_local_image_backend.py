@@ -94,6 +94,9 @@ class LocalImageBackendTests(unittest.TestCase):
             command = observed["command"]
             self.assertEqual(command[command.index("-m") + 1], str(model.resolve()))
             self.assertEqual(command[command.index("-p") + 1], "A cinematic scene with a laptop")
+            self.assertIn("-n", command)
+            self.assertIn("watermark", command[command.index("-n") + 1])
+            self.assertIn("repeated template", command[command.index("-n") + 1])
             self.assertEqual(command[command.index("-o") + 1], str(image_path.resolve()))
             self.assertEqual(command[command.index("--steps") + 1], "12")
             self.assertEqual(command[command.index("-H") + 1], "768")
