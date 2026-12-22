@@ -639,10 +639,10 @@ class ScheduleTests(unittest.TestCase):
     def test_four_publication_times_are_converted_from_kenya_to_utc(self):
         fixed_now = datetime(2026, 11, 18, 8, 0, tzinfo=pipeline.EAT)
         expected = {
-            ("astrotobby", "06:00"): "2026-11-19T03:00:00+00:00",
-            ("astrotobby", "16:00"): "2026-11-19T13:00:00+00:00",
-            ("digital_nomad", "07:40"): "2026-11-19T04:40:00+00:00",
-            ("digital_nomad", "17:40"): "2026-11-19T14:40:00+00:00",
+            ("astrotobby", "10:00"): "2026-11-19T07:00:00+00:00",
+            ("astrotobby", "15:00"): "2026-11-19T12:00:00+00:00",
+            ("digital_nomad", "12:00"): "2026-11-19T09:00:00+00:00",
+            ("digital_nomad", "18:00"): "2026-11-19T15:00:00+00:00",
         }
         for (channel, slot), value in expected.items():
             with self.subTest(channel=channel, slot=slot):
@@ -651,24 +651,24 @@ class ScheduleTests(unittest.TestCase):
 
     def test_wrong_channel_slot_is_rejected(self):
         with self.assertRaises(ValueError):
-            pipeline.publish_time("astrotobby", "12:00", "2026-11-19")
+            pipeline.publish_time("astrotobby", "18:00", "2026-11-19")
         with self.assertRaises(ValueError):
-            pipeline.publish_time("digital_nomad", "06:00", "2026-11-19")
+            pipeline.publish_time("digital_nomad", "10:00", "2026-11-19")
 
     def test_past_slot_is_rejected_for_manual_target_date(self):
         now = datetime(2026, 11, 18, 11, 0, tzinfo=pipeline.EAT)
         with self.assertRaisesRegex(ValueError, "future"):
-            pipeline.publish_time("astrotobby", "06:00", "2026-11-18", now)
+            pipeline.publish_time("astrotobby", "10:00", "2026-11-18", now)
 
     def test_job_ids_are_stable_and_slot_specific(self):
         target = datetime(2026, 11, 19, 7, 0, tzinfo=timezone.utc)
         self.assertEqual(
-            pipeline.make_job_id("astrotobby", "06:00", target),
-            "20261119_astrotobby_0600",
+            pipeline.make_job_id("astrotobby", "10:00", target),
+            "20261119_astrotobby_1000",
         )
         self.assertNotEqual(
             pipeline.make_job_id("astrotobby", "06:00", target),
-            pipeline.make_job_id("digital_nomad", "07:40", target),
+            pipeline.make_job_id("digital_nomad", "12:00", target),
         )
 
     def test_youtube_schedule_comparison_accepts_equivalent_iso8601_formats(self):
