@@ -208,7 +208,12 @@ tl.from("#kick", {y: 30, opacity: 0, duration: 0.5, ease: "power3.out"}, 0.1)
 
 
 def motion_scene_html(card_id, w, h, scene_type, headline, query, seed=0):
-    """Create an unbranded, topic-specific kinetic graphic with motion across the full clip."""
+    """Create a fully animated, text-free visual metaphor tied to the scene topic.
+
+    Query/headline values are used only to select the visual family. They are never
+    rendered, so brand names, filler labels, search phrases, and unrelated text
+    cannot leak into the video. Narration captions remain the only text overlay.
+    """
     vertical = h > w
     scale = min(w, h) / 1080
     palettes = (
@@ -220,76 +225,172 @@ def motion_scene_html(card_id, w, h, scene_type, headline, query, seed=0):
         ("#1A1010", "#51251F", "#FF9D72"),
     )
     background, mid, accent = palettes[seed % len(palettes)]
-    text = " ".join((headline or query or "The story behind the change").split())[:100]
-    query = " ".join((query or "").split())[:110]
-    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]{2,}", query or text)
-    chips = list(dict.fromkeys(words))[:4]
-    chips_html = "".join(
-        f'<span class="chip" id="chip{i}">{html.escape(word.upper())}</span>'
-        for i, word in enumerate(chips)
+    context = " ".join((str(query or ""), str(scene_type or ""))).casefold()
+
+    if any(word in context for word in ("music", "song", "audio", "album", "artist", "concert", "sound")):
+        theme = "music"
+    elif any(word in context for word in ("football", "soccer", "basketball", "sport", "stadium", "match", "athlete")):
+        theme = "sports"
+    elif any(word in context for word in ("money", "market", "finance", "stock", "revenue", "economy", "price")):
+        theme = "finance"
+    elif any(word in context for word in ("forest", "wildlife", "nature", "ocean", "climate", "animal", "plant")):
+        theme = "nature"
+    elif any(word in context for word in ("technology", "software", "computer", "data", "robot", "artificial intelligence", "server", "digital")):
+        theme = "technology"
+    else:
+        theme = "cinematic"
+
+    bars = "".join(
+        f'<i class="wave-bar" style="--bar:{18 + ((i * 17 + seed * 11) % 82)}%;--i:{i};"></i>'
+        for i in range( forty := 40 )
     )
     nodes = "".join(
-        f'<span class="node" id="node{i}" style="left:{12 + ((i * 23 + seed * 7) % 78)}%;'
-        f'top:{12 + ((i * 31 + seed * 11) % 72)}%;background:{accent};"></span>'
-        for i in range(8)
+        f'<i class="node" style="--x:{8 + ((i * 23 + seed * 7) % 84)}%;'
+        f'--y:{10 + ((i * 31 + seed * 11) % 78)}%;--delay:{(i % 7) * 0.17}s;"></i>'
+        for i in range(12)
     )
-    bars = "".join(
-        f'<span class="bar" id="bar{i}" style="height:{25 + ((i * 19 + seed * 13) % 72)}%;'
-        f'background:{accent};"></span>'
-        for i in range(7)
+    finance_bars = "".join(
+        f'<i class="finance-bar" style="--bar:{22 + ((i * 19 + seed * 13) % 70)}%;--i:{i};"></i>'
+        for i in range(12)
     )
-    title_size = int((92 if vertical else 78) * scale)
-    label_size = int(25 * scale)
-    top = int((255 if vertical else 220) * scale)
-    css = f"""
-    #stage{{background:radial-gradient(100% 100% at 70% 30%,{mid} 0%,{background} 58%,#04070C 100%);}}
-    .grid{{position:absolute;inset:-15%;opacity:.22;background-image:linear-gradient(rgba(255,255,255,.13) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.13) 1px,transparent 1px);background-size:{int(70*scale)}px {int(70*scale)}px;transform:perspective(900px) rotateX(58deg) scale(1.3);}}
-    .orb{{position:absolute;width:{int(780*scale)}px;height:{int(780*scale)}px;left:65%;top:47%;margin:-{int(390*scale)}px 0 0 -{int(390*scale)}px;border-radius:50%;background:radial-gradient(circle,{accent}66,transparent 68%);filter:blur({int(42*scale)}px);}}
-    .ring{{position:absolute;width:{int(520*scale)}px;height:{int(520*scale)}px;left:64%;top:49%;margin:-{int(260*scale)}px 0 0 -{int(260*scale)}px;border:{max(2,int(4*scale))}px solid {accent}88;border-radius:50%;box-shadow:0 0 50px {accent}44;}}
-    .ring:before,.ring:after{{content:"";position:absolute;inset:13%;border:2px solid {accent}55;border-radius:50%;}}
-    .ring:after{{inset:30%;border-style:dashed;}}
-    .node{{position:absolute;width:{int(17*scale)}px;height:{int(17*scale)}px;border-radius:50%;box-shadow:0 0 24px {accent};}}
-    .copy{{position:absolute;left:{int(88*scale)}px;right:{int(88*scale)}px;top:{top}px;z-index:5;}}
-    .tag{{font:700 {label_size}px/1.2 Arial,sans-serif;letter-spacing:.28em;color:{accent};text-transform:uppercase;}}
-    .headline{{margin-top:{int(28*scale)}px;max-width:{int((850 if vertical else 1190)*scale)}px;font:800 {title_size}px/.98 Arial,sans-serif;letter-spacing:-.045em;color:#F7FAFF;text-shadow:0 8px 50px rgba(0,0,0,.45);}}
-    .sub{{margin-top:{int(30*scale)}px;max-width:{int(820*scale)}px;font:600 {int(30*scale)}px/1.35 Arial,sans-serif;color:#C2D5E3;opacity:.92;}}
-    .chips{{display:flex;flex-wrap:wrap;gap:{int(12*scale)}px;margin-top:{int(34*scale)}px;max-width:{int(900*scale)}px;}}
-    .chip{{padding:{int(12*scale)}px {int(20*scale)}px;border:1px solid {accent}88;border-radius:999px;background:rgba(4,12,23,.58);font:700 {int(19*scale)}px/1 Arial,sans-serif;letter-spacing:.12em;color:#EAFBFF;}}
-    .bars{{position:absolute;right:{int(110*scale)}px;bottom:{int(180*scale)}px;height:{int(240*scale)}px;display:flex;align-items:flex-end;gap:{int(15*scale)}px;opacity:.8;}}
-    .bar{{width:{int(28*scale)}px;border-radius:99px 99px 6px 6px;transform-origin:bottom center;box-shadow:0 0 24px {accent}66;}}
-    .track{{position:absolute;left:{int(90*scale)}px;right:{int(90*scale)}px;bottom:{int(112*scale)}px;height:3px;background:linear-gradient(90deg,transparent,{accent},#fff,transparent);opacity:.8;}}
-    .progress{{position:absolute;left:0;top:-2px;width:100%;height:7px;background:{accent};transform:scaleX(0);transform-origin:left;box-shadow:0 0 18px {accent};}}
-    .scan{{position:absolute;left:0;right:0;height:3px;top:-6px;background:linear-gradient(90deg,transparent,#fff,{accent},transparent);opacity:.85;}}
-    """
-    scene_type = re.sub(r"[^A-Z ]", "", (scene_type or "EXPLAIN").upper())[:18]
-    body = _clip(
-        f'<style>{css}</style><div class="grid" id="grid"></div>'
-        f'<div class="orb" id="orb"></div><div class="ring" id="ring"></div>{nodes}'
-        f'<div class="copy"><div class="tag" id="tag">{html.escape(scene_type or "EXPLAIN")}</div>'
-        f'<div class="headline" id="headline">{html.escape(text)}</div>'
-        f'<div class="sub" id="sub">{html.escape(query)}</div>'
-        f'<div class="chips">{chips_html}</div></div>'
-        f'<div class="bars">{bars}</div><div class="track"><div class="progress" id="progress"></div></div>'
-        f'<div class="scan" id="scan"></div>',
-        style="position:absolute;inset:0", duration=CARD_SECONDS,
+    leaves = "".join(
+        f'<i class="leaf" style="--x:{10 + ((i * 19 + seed * 5) % 82)}%;'
+        f'--y:{15 + ((i * 29 + seed * 9) % 70)}%;--r:{(i * 37 + seed * 13) % 170 - 85}deg;'
+        f'--delay:{(i % 6) * 0.23}s;"></i>'
+        for i in range(14)
     )
-    script = f"""
-tl.from("#tag", {{y: 34, opacity: 0, duration: 0.55, ease: "power3.out"}}, 0.1)
-  .from("#headline", {{x: -90, opacity: 0, duration: 0.8, ease: "power4.out"}}, 0.35)
-  .from("#sub", {{y: 28, opacity: 0, duration: 0.65, ease: "power3.out"}}, 0.75)
-  .from(".chip", {{y: 24, opacity: 0, stagger: 0.13, duration: 0.45, ease: "power3.out"}}, 1.0)
-  .from(".node", {{scale: 0, opacity: 0, stagger: 0.12, duration: 0.5, ease: "back.out(1.7)"}}, 0.5)
-  .from(".bar", {{scaleY: 0.08, stagger: 0.12, duration: 0.85, ease: "power3.out"}}, 1.1)
-  .to("#ring", {{rotation: 360, duration: {CARD_SECONDS}, ease: "none"}}, 0)
-  .to("#grid", {{x: {int(55*scale)}, y: {-int(35*scale)}, duration: {CARD_SECONDS}, ease: "none"}}, 0)
-  .to("#orb", {{x: {int(120*scale)}, y: {-int(70*scale)}, scale: 1.22, duration: 9, repeat: 1, yoyo: true, ease: "sine.inOut"}}, 0)
-  .to(".node", {{scale: 1.35, opacity: 0.35, duration: 1.7, stagger: 0.22, repeat: 5, yoyo: true, ease: "sine.inOut"}}, 2.4)
-  .to(".bar", {{scaleY: 0.62, duration: 1.1, stagger: 0.16, repeat: 7, yoyo: true, ease: "sine.inOut"}}, 2.2)
-  .to("#progress", {{scaleX: 1, duration: {CARD_SECONDS - 1.0}, ease: "none"}}, 1.0)
-  .to("#scan", {{y: {int(h*1.03)}, duration: 9, repeat: 1, ease: "none"}}, 0);
-"""
-    return _page(card_id, w, h, body, script)
 
+    if theme == "music":
+        visual = (
+            '<div class="music-glow"></div>'
+            '<div class="vinyl" id="vinyl"><i class="groove groove-a"></i>'
+            '<i class="groove groove-b"></i><i class="vinyl-core"></i></div>'
+            '<div class="tonearm" id="tonearm"><i></i></div>'
+            f'<div class="waveform" id="waveform">{bars}</div>'
+            '<div class="sound-ring ring-a"></div><div class="sound-ring ring-b"></div>'
+        )
+        motion_script = f"""
+tl.to("#vinyl", {{rotation: 360, duration: 7, repeat: -1, ease: "none"}}, 0)
+  .to("#tonearm", {{rotation: -5, duration: 3.5, yoyo: true, repeat: -1, ease: "sine.inOut"}}, 0)
+  .to(".wave-bar", {{scaleY: 0.16, duration: 0.42, stagger: 0.035, yoyo: true, repeat: -1, ease: "sine.inOut"}}, 0)
+  .to(".sound-ring", {{scale: 1.25, opacity: 0, duration: 2.8, stagger: 1.4, repeat: -1, ease: "power1.out"}}, 0);
+"""
+    elif theme == "sports":
+        visual = (
+            '<div class="stadium-glow"></div><div class="stadium-bowl"></div>'
+            '<div class="field"><i class="field-mid"></i><i class="field-circle"></i>'
+            '<i class="field-box field-box-a"></i><i class="field-box field-box-b"></i></div>'
+            '<div class="spotlight light-a"></div><div class="spotlight light-b"></div>'
+            '<div class="sport-ball" id="sport-ball"></div>'
+        )
+        motion_script = """
+tl.to(".light-a", {x: 160, rotation: 8, duration: 5, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".light-b", {x: -140, rotation: -8, duration: 6, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to("#sport-ball", {x: 360, y: -95, rotation: 720, duration: 2.8, repeat: -1, yoyo: true, ease: "power1.inOut"}, 0);
+"""
+    elif theme == "finance":
+        visual = (
+            '<div class="chart-grid"></div>'
+            f'<div class="finance-bars" id="finance-bars">{finance_bars}</div>'
+            '<svg class="trend" viewBox="0 0 1000 420" preserveAspectRatio="none">'
+            '<path d="M20 350 C130 320 140 240 250 265 S390 315 475 210 S610 240 700 130 S860 165 980 35" />'
+            '</svg><div class="chart-orb"></div>'
+        )
+        motion_script = """
+tl.from(".finance-bar", {scaleY: 0.02, stagger: 0.075, duration: 0.9, transformOrigin: "bottom", ease: "power3.out"}, 0)
+  .to(".finance-bar", {scaleY: 0.62, stagger: 0.11, duration: 1.35, yoyo: true, repeat: -1, transformOrigin: "bottom", ease: "sine.inOut"}, 1)
+  .to(".trend path", {strokeDashoffset: 0, duration: 5.5, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".chart-orb", {x: 450, y: -90, duration: 7, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0);
+"""
+    elif theme == "nature":
+        visual = (
+            '<div class="sun"></div><div class="horizon"></div>'
+            '<div class="mountain mountain-a"></div><div class="mountain mountain-b"></div>'
+            f'<div class="leaves" id="leaves">{leaves}</div>'
+            '<div class="water"></div>'
+        )
+        motion_script = """
+tl.to(".sun", {y: -45, scale: 1.12, duration: 8, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".leaf", {x: 80, y: -45, rotation: 35, duration: 5, stagger: 0.25, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".water", {backgroundPositionX: "100%", duration: 6, repeat: -1, yoyo: true, ease: "none"}, 0);
+"""
+    elif theme == "technology":
+        visual = (
+            '<div class="tech-grid"></div><div class="orbit orbit-a"></div>'
+            '<div class="orbit orbit-b"></div>'
+            f'<div class="network" id="network">{nodes}</div>'
+            '<div class="pulse-core"></div><div class="data-beam"></div>'
+        )
+        motion_script = """
+tl.to(".orbit-a", {rotation: 360, duration: 12, repeat: -1, ease: "none"}, 0)
+  .to(".orbit-b", {rotation: -360, duration: 17, repeat: -1, ease: "none"}, 0)
+  .to(".node", {scale: 1.75, opacity: 0.25, duration: 1.25, stagger: 0.18, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".pulse-core", {scale: 1.35, opacity: 0.35, duration: 2.4, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".data-beam", {x: 900, opacity: 0.1, duration: 3.6, repeat: -1, ease: "none"}, 0);
+"""
+    else:
+        visual = (
+            '<div class="cinema-grid"></div><div class="cinema-glow"></div>'
+            '<div class="orbit orbit-a"></div><div class="orbit orbit-b"></div>'
+            f'<div class="network" id="network">{nodes}</div>'
+            '<div class="pulse-core"></div><div class="scan-line"></div>'
+        )
+        motion_script = """
+tl.to(".orbit-a", {rotation: 360, duration: 14, repeat: -1, ease: "none"}, 0)
+  .to(".orbit-b", {rotation: -360, duration: 19, repeat: -1, ease: "none"}, 0)
+  .to(".node", {scale: 1.7, opacity: 0.2, duration: 1.4, stagger: 0.2, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".pulse-core", {scale: 1.4, opacity: 0.3, duration: 2.8, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
+  .to(".scan-line", {y: {h}, duration: 7, repeat: -1, ease: "none"}, 0);
+"""
+
+    css = f"""
+    #stage{{overflow:hidden;background:radial-gradient(ellipse at 68% 42%,{mid} 0%,{background} 54%,#03060B 100%);}}
+    .music-glow,.stadium-glow,.cinema-glow{{position:absolute;width:75%;height:75%;left:25%;top:12%;border-radius:50%;background:radial-gradient(circle,{accent}55,transparent 70%);filter:blur({int(55*scale)}px);}}
+    .vinyl{{position:absolute;width:{int(680*scale)}px;height:{int(680*scale)}px;left:55%;top:49%;margin:-{int(340*scale)}px 0 0 -{int(340*scale)}px;border-radius:50%;background:repeating-radial-gradient(circle,#080A10 0px,#080A10 {max(2,int(5*scale))}px,#252A36 {max(3,int(7*scale))}px);box-shadow:0 0 85px {accent}66,inset 0 0 40px #000;}}
+    .groove{{position:absolute;inset:17%;border:2px solid {accent}55;border-radius:50%;}}
+    .groove-b{{inset:31%;border-color:#FFFFFF33;}}
+    .vinyl-core{{position:absolute;width:18%;height:18%;left:41%;top:41%;border-radius:50%;background:radial-gradient(circle,#F8F8F8 0 7%,{accent} 8% 34%,#111827 35% 100%);}}
+    .tonearm{{position:absolute;width:{int(420*scale)}px;height:{max(8,int(12*scale))}px;left:62%;top:21%;background:linear-gradient(90deg,#D7E1EE,{accent});border-radius:99px;transform-origin:12% 50%;transform:rotate(25deg);box-shadow:0 0 24px {accent}88;}}
+    .tonearm i{{position:absolute;right:-{int(20*scale)}px;top:-{int(7*scale)}px;width:{int(32*scale)}px;height:{int(28*scale)}px;border-radius:5px;background:#D7E1EE;}}
+    .waveform{{position:absolute;left:6%;right:6%;bottom:14%;height:24%;display:flex;align-items:center;justify-content:center;gap:{max(3,int(5*scale))}px;}}
+    .wave-bar{{flex:1;max-width:{int(17*scale)}px;height:var(--bar);border-radius:99px;background:linear-gradient(180deg,#FFFFFF,{accent});box-shadow:0 0 16px {accent}66;transform:scaleY(.45);}}
+    .sound-ring{{position:absolute;left:55%;top:49%;width:70%;height:70%;margin:-35% 0 0 -35%;border:2px solid {accent}99;border-radius:50%;opacity:0;}}
+    .sound-ring.ring-b{{width:92%;height:92%;margin:-46% 0 0 -46%;}}
+    .stadium-bowl{{position:absolute;left:5%;top:18%;width:90%;height:75%;border:4px solid {accent}77;border-bottom:0;border-radius:50% 50% 0 0;box-shadow:0 -30px 80px {accent}22;}}
+    .field{{position:absolute;left:9%;right:9%;bottom:12%;height:30%;border:4px solid #FFFFFF88;border-radius:4%;background:linear-gradient(110deg,#0B513E,{mid});box-shadow:0 0 70px {accent}33;}}
+    .field-mid{{position:absolute;left:50%;top:0;bottom:0;border-left:3px solid #FFFFFF88;}}
+    .field-circle{{position:absolute;width:22%;height:60%;left:39%;top:20%;border:3px solid #FFFFFF88;border-radius:50%;}}
+    .field-box{{position:absolute;top:24%;height:52%;width:13%;border:3px solid #FFFFFF88;}}
+    .field-box-a{{left:0;border-left:0;}} .field-box-b{{right:0;border-right:0;}}
+    .spotlight{{position:absolute;top:-18%;width:40%;height:80%;background:linear-gradient(180deg,#FFFFFF55,transparent);filter:blur(18px);transform-origin:top center;}}
+    .light-a{{left:8%;transform:rotate(18deg);}} .light-b{{right:8%;transform:rotate(-18deg);}}
+    .sport-ball{{position:absolute;left:47%;top:47%;width:{int(74*scale)}px;height:{int(74*scale)}px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#FFFFFF,#B8C4D2 50%,#263449 100%);box-shadow:0 12px 35px #0009;}}
+    .chart-grid,.tech-grid,.cinema-grid{{position:absolute;inset:0;opacity:.24;background-image:linear-gradient(#FFFFFF22 1px,transparent 1px),linear-gradient(90deg,#FFFFFF22 1px,transparent 1px);background-size:{int(72*scale)}px {int(72*scale)}px;}}
+    .finance-bars{{position:absolute;left:8%;right:8%;bottom:13%;height:54%;display:flex;align-items:flex-end;justify-content:space-around;gap:{int(18*scale)}px;}}
+    .finance-bar{{flex:1;height:var(--bar);max-width:{int(70*scale)}px;transform:scaleY(.05);transform-origin:bottom;border-radius:{int(8*scale)}px {int(8*scale)}px 0 0;background:linear-gradient(180deg,{accent},#FFFFFF22);box-shadow:0 0 30px {accent}44;}}
+    .trend{{position:absolute;left:7%;top:14%;width:86%;height:63%;overflow:visible;}}
+    .trend path{{fill:none;stroke:#FFFFFF;stroke-width:7;stroke-linecap:round;stroke-dasharray:2600;stroke-dashoffset:2600;filter:drop-shadow(0 0 13px {accent});}}
+    .chart-orb,.sun{{position:absolute;width:{int(120*scale)}px;height:{int(120*scale)}px;left:15%;top:16%;border-radius:50%;background:radial-gradient(circle,#FFFFFF,{accent}66,transparent 72%);}}
+    .sun{{width:{int(240*scale)}px;height:{int(240*scale)}px;left:68%;top:10%;box-shadow:0 0 90px {accent}55;}}
+    .horizon{{position:absolute;left:0;right:0;bottom:26%;height:2px;background:linear-gradient(90deg,transparent,#FFFFFFAA,transparent);}}
+    .mountain{{position:absolute;bottom:24%;width:75%;height:42%;background:linear-gradient(135deg,{mid},{background});clip-path:polygon(0 100%,50% 0,100% 100%);}}
+    .mountain-a{{left:-8%;}} .mountain-b{{right:-18%;height:34%;width:68%;opacity:.8;}}
+    .water{{position:absolute;left:0;right:0;bottom:0;height:26%;background:repeating-linear-gradient(0deg,{accent}00 0 12px,{accent}66 13px 15px);background-size:100% 40px;}}
+    .leaves{{position:absolute;inset:0;}}
+    .leaf{{position:absolute;left:var(--x);top:var(--y);width:{int(88*scale)}px;height:{int(34*scale)}px;border-radius:100% 0 100% 0;background:linear-gradient(130deg,{accent},#FFFFFF33);box-shadow:0 0 25px {accent}44;transform:rotate(var(--r));}}
+    .orbit{{position:absolute;left:52%;top:48%;width:65%;height:65%;margin:-32.5% 0 0 -32.5%;border:2px solid {accent}88;border-radius:50%;box-shadow:0 0 60px {accent}22;}}
+    .orbit-b{{width:45%;height:82%;margin:-41% 0 0 -22.5%;border-color:#FFFFFF66;}}
+    .network{{position:absolute;inset:0;}}
+    .node{{position:absolute;left:var(--x);top:var(--y);width:{int(18*scale)}px;height:{int(18*scale)}px;border-radius:50%;background:{accent};box-shadow:0 0 28px {accent};}}
+    .pulse-core{{position:absolute;left:52%;top:48%;width:{int(210*scale)}px;height:{int(210*scale)}px;margin:-{int(105*scale)}px 0 0 -{int(105*scale)}px;border:5px solid {accent};border-radius:50%;box-shadow:0 0 70px {accent}88;}}
+    .data-beam,.scan-line{{position:absolute;left:-35%;top:0;bottom:0;width:12px;background:linear-gradient(180deg,transparent,#FFFFFF,{accent},transparent);box-shadow:0 0 35px {accent};}}
+    """
+    body = _clip(
+        f'<style>{css}</style>{visual}',
+        style="position:absolute;inset:0",
+        duration=CARD_SECONDS,
+    )
+    return _page(card_id, w, h, body, motion_script)
 
 def render_motion_scene(index, meta, target_w, target_h, variant, context_title="", render_nonce=""):
     """Render a genuinely animated, unbranded scene to replace a still-image fallback."""
