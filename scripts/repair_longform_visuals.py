@@ -356,6 +356,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         job["status"] = "published"
     else:
         job["status"] = str(job.get("status") or "published")
+    job["title"] = package["title"]
     job["package"] = package
     job["stock_sources"] = stock_sources
     job["media"] = media
