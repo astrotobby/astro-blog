@@ -13,6 +13,7 @@ from manus_pool import (
     ManusPool,
     ManusPoolError,
     ManusSubmissionUnknown,
+    ManusTaskRejected,
     ManusTaskWaiting,
     PROFILE,
 )
@@ -40,6 +41,7 @@ class FakeSession:
         self.active = active or []
         self.post_timeout = post_timeout
         self.waiting = waiting
+        self.reject_create_once = False
         self.headers = {}
         self.calls = []
         self.created = 0
@@ -63,6 +65,12 @@ class FakeSession:
                 self.current_result = self.result_sequence.pop(0)
             if self.post_timeout:
                 raise requests.Timeout("lost response")
+            if self.reject_create_once:
+                self.reject_create_once = False
+                return FakeResponse(
+                    {"error": {"message": "message content must be at most 5000 estimated tokens"}},
+                    status_code=400,
+                )
             return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}-{self.created}"})
         if url.endswith("/task.listMessages"):
             if self.waiting:
@@ -200,6 +208,14 @@ class ManusAccountTests(unittest.TestCase):
             ])
             self.assertEqual(package["review"]["overall"], 8.0)
             self.assertEqual(len(package["tags"]), 8)
+            writer_request = next(
+                call[3] for call in sessions[4].calls if call[1].endswith("/task.create")
+            )
+            review_request = next(
+                call[3] for call in sessions[3].calls if call[1].endswith("/task.create")
+            )
+            self.assertLess(len(writer_request["message"]["content"]), 13500)
+            self.assertLess(len(review_request["message"]["content"]), 13500)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(len(state["tasks"]), 4)
             for number, account in enumerate(accounts, 1):
@@ -306,6 +322,38 @@ class ManusAccountTests(unittest.TestCase):
             pool = ManusPool(accounts, state_file=Path(directory) / "state.json")
             eligible = pool._eligible_accounts()
         self.assertEqual([a.account_number for a in eligible], [3, 1, 2])
+
+    def test_definitive_prompt_size_rejection_can_be_retried_without_duplicate_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = {number: FakeSession(number, result=sample_results()[number])
+                        for number in range(1, 5)}
+            sessions[2].reject_create_once = True
+            accounts = [
+                ManusAccount(number, f"secret-{number}", session=sessions[number],
+                             sleep=lambda _: None, monotonic=lambda: 0)
+                for number in range(1, 5)
+            ]
+            state_file = Path(directory) / "manus_tasks.json"
+            pool = ManusPool(accounts, state_file=state_file)
+            task_key = "episode:script-draft"
+            schema = {"type": "object", "properties": {}, "required": [],
+                      "additionalProperties": False}
+            with self.assertRaises(ManusTaskRejected):
+                pool._run_task(2, task_key, "Script draft", "oversized prompt", schema)
+
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            record = state["tasks"][task_key]
+            self.assertEqual(record["status"], "rejected")
+            self.assertTrue(record["safe_to_retry"])
+            self.assertFalse(record.get("task_id"))
+
+            result = pool._run_task(2, task_key, "Script draft", "compacted prompt", schema)
+            self.assertEqual(result, sample_results()[2])
+            self.assertEqual(sessions[2].created, 2)
+            self.assertEqual(
+                json.loads(state_file.read_text(encoding="utf-8"))["tasks"][task_key]["status"],
+                "completed",
+            )
 
     def test_unknown_create_timeout_is_quarantined_and_never_retried(self):
         session = FakeSession(1, post_timeout=True)
