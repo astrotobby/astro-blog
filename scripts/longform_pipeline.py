@@ -1,4 +1,4 @@
-"""End-to-end ten-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
+"""End-to-end 8–15-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
 from __future__ import annotations
 import argparse, email.utils, hashlib, html, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
 import xml.etree.ElementTree as ET
@@ -26,9 +26,9 @@ ANTHROPIC_REQUEST_TIMEOUT = 120
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
- "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00"),"fresh":72,
+ "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("06:00","09:20","12:40","16:00","19:20"),"fresh":72,
    "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d']},
- "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("12:00","18:00"),"fresh":168,
+ "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("07:40","11:00","14:20","17:40","21:00"),"fresh":168,
    "queries":['("artificial intelligence" OR AI OR automation OR software OR technology OR developer) when:7d','("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) when:7d']}
 }
 
@@ -697,11 +697,11 @@ Source bundle:
 
 Return ONLY valid JSON: title, description, tags (array), narration (string).
 Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items.
-Narration must be 2,050-2,250 spoken words, target about 2,150, absolute minimum 1,850.
-Build a complete 10+ minute episode as eight fully developed spoken segments: hook and stakes (about 150 words),
-verified event and timeline (about 300), context and background (about 300), key people and organisations (about 250),
-verified specifics and examples (about 350), competing perspectives and analysis (about 300), why it matters and
-what happens next (about 300), and a concise wrap-up (about 150). Use sourced detail to reach the length; never pad
+Narration must be 1,200-1,900 spoken words, target about 1,550, absolute minimum 1,100.
+Build a complete 8–15 minute episode as eight fully developed spoken segments: hook and stakes (about 100 words),
+verified event and timeline (about 225), context and background (about 225), key people and organisations (about 150),
+verified specifics and examples (about 300), competing perspectives and analysis (about 200), why it matters and
+what happens next (about 220), and a concise wrap-up (about 130). Use sourced detail to reach the length; never pad
 or invent. Do not print segment names or headings in the narration.
 Use multiple sources. Clearly distinguish facts from analysis. Do not invent information to fill length.
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
@@ -710,24 +710,24 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     data=parse_model_json(raw)
     narration=re.sub(r"\s+"," ",str(data.get("narration",""))).strip()
     words=narration_word_count(narration)
-    if words>2500:
-        narration=trim_narration_to_word_limit(narration,2500)
+    if words>2000:
+        narration=trim_narration_to_word_limit(narration,2000)
         words=narration_word_count(narration)
-        log(f"Trimmed initial narration to the 2,500-word ceiling: {words} words")
+        log(f"Trimmed initial narration to the 2,000-word ceiling: {words} words")
     log(f"Initial generated narration length: {words} words")
-    if words<1850:
+    if words<1100:
         source_context="\n\n".join(evidence)[:18000]
         # Some fallback models return a materially shorter continuation than requested.
         # Make one bounded follow-up request rather than failing an otherwise usable draft.
         for attempt in range(2):
-            minimum_additions=1850-words
+            minimum_additions=1100-words
             target_additions=(
                 min(1200,max(500,minimum_additions+200)) if attempt==0
                 else min(1200,max(350,minimum_additions+250))
             )
             expansion_prompt=(
                 f"Write at least {target_additions} additional spoken words to append to the existing narration. "
-                f"The current narration has {words} words; the final script must contain at least 1,850 words. "
+                f"The current narration has {words} words; the final script must contain at least 1,100 words. "
                 "Continue naturally from its final sentence. Do not repeat its hook, timeline or any paragraph. "
                 "Add concrete, specific details supported by the source bundle below; do not invent dates, quotes, numbers, motives or events. "
                 "Do not stop early: provide at least the requested number of words unless the source bundle cannot support that much detail. "
@@ -736,7 +736,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             )
             expanded=_generate_text(expansion_prompt,system,model)
             expanded=re.sub(r"\s+"," ",expanded).strip()
-            available_words=max(0,2500-words)
+            available_words=max(0,2000-words)
             expanded_words=narration_word_count(expanded)
             if expanded_words>available_words:
                 expanded=trim_narration_to_word_limit(expanded,available_words)
@@ -747,10 +747,10 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             narration=f"{narration} {expanded}".strip()
             words=narration_word_count(narration)
             log(f"Appended sourced narration; continuation attempt {attempt+1}/2; final length: {words} words")
-            if words>=1850:
+            if words>=1100:
                 break
-            log(f"Continuation attempt {attempt+1} remained below the 1,850-word minimum; requesting one bounded top-up")
-    if not 1850<=words<=2500: raise RuntimeError(f"Script word count outside bounds: {words} (minimum 1,850)")
+            log(f"Continuation attempt {attempt+1} remained below the 1,100-word minimum; requesting one bounded top-up")
+    if not 1100<=words<=2000: raise RuntimeError(f"Script word count outside bounds: {words} (minimum 1,100; maximum 2,000)")
     title=re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip()[:95]
     desc=str(data.get("description") or "").strip()
     # Keep YouTube descriptions concise and free of citations/source lists for both channels.
@@ -789,7 +789,8 @@ def build_render_script(job_id,lead,sources,package,cfg):
 def check_media(path):
     if not path.exists() or path.stat().st_size<100_000: raise RuntimeError("Rendered master missing or too small")
     duration=renderer.ffprobe_duration(path)
-    if duration<600: raise RuntimeError(f"Final video is only {duration:.1f}s; 600s minimum required")
+    if duration<480: raise RuntimeError(f"Final video is only {duration:.1f}s; 480s (8 minutes) minimum required")
+    if duration>900: raise RuntimeError(f"Final video is {duration:.1f}s; 900s (15 minutes) maximum allowed")
     p=subprocess.run(["ffprobe","-v","error","-show_entries","stream=codec_type,width,height","-of","json",str(path)],
                      capture_output=True,text=True,timeout=60,check=True)
     streams=json.loads(p.stdout).get("streams") or []
