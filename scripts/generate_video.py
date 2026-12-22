@@ -249,7 +249,7 @@ def _visual_frame_hashes(image) -> list[str]:
     return sorted(hashes)
 
 def _video_motion_score(path: Path) -> float:
-    """Measure frame-to-frame pixel change using three evenly spaced samples."""
+    """Measure average visible motion across a clip, not just one changing pair."""
     from PIL import Image, ImageChops, ImageStat
 
     path = Path(path)
@@ -259,7 +259,8 @@ def _video_motion_score(path: Path) -> float:
     frame_size = (96, 54)
     raw_size = frame_size[0] * frame_size[1]
     frames = []
-    for fraction in (0.15, 0.50, 0.85):
+    # Five samples make it harder for one scene cut to disguise otherwise static footage.
+    for fraction in (0.10, 0.30, 0.50, 0.70, 0.90):
         timestamp = max(0.0, min(duration - 0.04, duration * fraction))
         result = subprocess.run(
             [
@@ -278,7 +279,9 @@ def _video_motion_score(path: Path) -> float:
         ImageStat.Stat(ImageChops.difference(left, right)).mean[0]
         for left, right in zip(frames, frames[1:])
     ]
-    return max(changes, default=0.0)
+    # Average all four intervals so one cut cannot make an otherwise static clip pass.
+    return sum(changes) / max(1, len(changes))
+
 
 
 def _visual_hashes(path: Path) -> list[str]:
@@ -476,8 +479,16 @@ def make_voice(narration, cfg, tag=""):
     edge/gTTS fallbacks remain available when those providers are not configured.
     """
     voice_cfg = cfg["voice"]
+    male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
+    if male_voice_required:
+        voice_cfg["provider"] = "edge"
+        voice_cfg["name"] = "en-US-AndrewNeural"
+        voice_cfg["clone"] = False
+        voice_cfg.setdefault("kokoro", {})["enabled"] = False
+        voice_cfg.setdefault("voicestudio", {})["enabled"] = False
     if (
-        voice_cfg.get("provider", "elevenlabs") == "elevenlabs"
+        not male_voice_required
+        and voice_cfg.get("provider", "elevenlabs") == "elevenlabs"
         and os.environ.get("ALLOW_PAID_ELEVENLABS_TTS", "false").strip().lower() == "true"
         and os.environ.get("ELEVENLABS_API_KEY", "").strip()
     ):
@@ -504,7 +515,8 @@ def make_voice(narration, cfg, tag=""):
     # existing voice providers continue unchanged.
     nvidia_result = None
     if (
-        os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
+        not male_voice_required
+        and os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
         and os.environ.get("NVIDIA_API_KEY", "").strip()
     ):
         try:
@@ -526,11 +538,11 @@ def make_voice(narration, cfg, tag=""):
     # VoiceStudio is intentionally behind cloud providers. It is loopback-only by
     # default, so it is useful for a local desktop render but not reachable from
     # a standard GitHub-hosted runner.
-    local_voice = _voicestudio_voice(narration, voice_cfg, tag)
+    local_voice = None if male_voice_required else _voicestudio_voice(narration, voice_cfg, tag)
     if local_voice:
         return local_voice[0], local_voice[1], None, "voicestudio"
 
-    if (voice_cfg.get("kokoro") or {}).get("enabled"):
+    if not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
         # Free, no-quota neural voice; captions are aligned from the actual audio.
         try:
             from tts_kokoro import synthesize as kokoro_synthesize
@@ -549,7 +561,11 @@ def make_voice(narration, cfg, tag=""):
 
 def _make_voice_fallback(narration, cfg, tag=""):
     voice_cfg = cfg["voice"]
-    if voice_cfg.get("clone"):
+    male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
+    if male_voice_required:
+        voice_cfg["name"] = "en-US-AndrewNeural"
+        voice_cfg["clone"] = False
+    if voice_cfg.get("clone") and not male_voice_required:
         clone_out = OUT / f"voiceover{tag}.wav"
         clone_out.unlink(missing_ok=True)
         try:
@@ -584,8 +600,13 @@ def _make_voice_fallback(narration, cfg, tag=""):
         if not out.exists() or out.stat().st_size < 1024:
             raise RuntimeError("edge-tts produced no usable audio")
     except Exception as exc:
-        log(f"edge-tts failed ({type(exc).__name__}: {str(exc)[:180]}); falling back to gTTS")
         out.unlink(missing_ok=True)
+        if male_voice_required:
+            raise RuntimeError(
+                "Required male Edge TTS narrator (en-US-AndrewNeural) failed; "
+                "refusing to substitute an unverified voice."
+            ) from exc
+        log(f"edge-tts failed ({type(exc).__name__}: {str(exc)[:180]}); falling back to gTTS")
         _gtts_fallback(narration, out)
         word_timings = None
         provider = "gTTS"
@@ -2005,48 +2026,11 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             return video_asset, meta, provenance
 
     if _longform_motion_required():
-        try:
-            from motion_cards import render_motion_scene
-
-            motion_asset = render_motion_scene(
-                index, meta, target_w, target_h, variant, context_title,
-                render_nonce=f"{run_identity}:{slug}",
-            )
-            if not motion_asset or not _is_video_valid(Path(motion_asset)):
-                raise RuntimeError("HyperFrames did not return a valid moving MP4")
-            motion_meta = dict(meta)
-            motion_score = _video_motion_score(Path(motion_asset))
-            if motion_score < MIN_VISIBLE_MOTION_SCORE:
-                raise RuntimeError(
-                    f"Animated motion graphic motion score {motion_score:.2f} is below threshold"
-                )
-            motion_hashes = _visual_hashes(Path(motion_asset))
-            motion_meta.update({
-                "card": True,
-                "motion_graphic": True,
-                "_motion_score": motion_score,
-                "_motion_hashes": motion_hashes,
-            })
-            motion_source = {
-                "id": f"motion-graphics:{run_identity}:{variant}:{index}",
-                "provider": "motion-graphics",
-                "creator": "locally rendered",
-                "source_url": "local:hyperframes-motion-graphics",
-                "query": meta.get("beat") or meta.get("broll") or context_title,
-                "scene": index,
-                "variant": variant,
-                "media_type": "video",
-            }
-            log(
-                f"scene {index + 1}: no usable stock clip; rendered a fully animated "
-                "motion-graphics scene instead of a still image"
-            )
-            return Path(motion_asset), motion_meta, motion_source
-        except Exception as exc:
-            raise RuntimeError(
-                f"Scene {index + 1} has no real action footage and its animated "
-                f"motion-graphics fallback failed: {type(exc).__name__}: {str(exc)[:220]}"
-            ) from exc
+        raise RuntimeError(
+            f"Scene {index + 1} has no sufficiently active real footage from an approved "
+            "stock-video provider. Static images, generated stills, slideshows, and "
+            "motion-graphic substitutes are not valid for this production."
+        )
 
     destination = OUT / f"scene_{index:02d}_{variant}.jpg"
     destination.unlink(missing_ok=True)
