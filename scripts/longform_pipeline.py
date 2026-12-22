@@ -1659,6 +1659,10 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
                 "Motion-quality gate: every scene must be real moving footage or a rendered "
                 f"motion graphic; scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
             )
+        if require_motion and len(set(str(value).strip().lower() for value in hashes)) < 2:
+            raise RuntimeError(
+                f"Motion-quality gate: scene {index} has no detectable frame-to-frame movement."
+            )
         if require_real_visuals and provider == "original editorial artwork":
             raise RuntimeError(
                 f"Visual integrity gate: generic editorial template art is forbidden in production (asset {asset_id})"
