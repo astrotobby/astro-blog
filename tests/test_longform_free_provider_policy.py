@@ -40,10 +40,10 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         ]
         self.assertFalse(_has_sufficient_longform_evidence(sources))
 
-    def test_independent_sources_with_at_least_2500_chars_are_accepted(self):
+    def test_independent_sources_with_at_least_6000_chars_are_accepted(self):
         sources = [
-            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 1300},
-            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": "b" * 1300},
+            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 3200},
+            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": "b" * 3200},
         ]
         self.assertTrue(_has_sufficient_longform_evidence(sources))
 
