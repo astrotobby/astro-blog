@@ -140,7 +140,10 @@ class ManusAccount:
         for row in rows:
             status = str(row.get("status") or "").casefold()
             background = bool(row.get("has_running_background_jobs"))
-            if status in {"running", "waiting", "queued", "pending"} or background:
+            # A waiting task has paused for a user decision. If it has no
+            # background work, it is not consuming an actively running agent slot.
+            # Leave the task itself untouched; never answer or confirm it here.
+            if status in {"running", "queued", "pending"} or background:
                 active.append({
                     "id": str(row.get("id") or ""),
                     "status": status,
@@ -493,6 +496,7 @@ class ManusPool:
         not treated as a failure of the entire four-key pool.
         """
         eligible: list[ManusAccount] = []
+        balances: dict[int, int] = {}
         unavailable: list[str] = []
         for account in self.accounts:
             try:
@@ -504,9 +508,11 @@ class ManusPool:
                     continue
                 active = account.active_tasks()
                 if active:
-                    unavailable.append(f"{account.label}: already has an active task")
+                    statuses = ",".join(sorted({str(item.get("status") or "unknown") for item in active}))
+                    unavailable.append(f"{account.label}: live tasks still running ({statuses})")
                     continue
                 eligible.append(account)
+                balances[account.account_number] = balance.total
             except ManusPoolError as exc:
                 unavailable.append(f"{account.label}: {str(exc)[:140]}")
         if len(eligible) < 3:
@@ -515,6 +521,9 @@ class ManusPool:
                 "At least three idle Manus Lite accounts with spendable credits are required "
                 f"for the four-stage editorial run; found {len(eligible)}. {detail}"
             )
+        # Spend the lowest-credit accounts on the short audit/outline jobs;
+        # reserve the best-funded account for the long script draft.
+        eligible.sort(key=lambda account: (balances[account.account_number], account.account_number))
         return eligible
 
     def generate_longform_package(
@@ -636,10 +645,10 @@ class ManusPool:
         role_accounts = {
             "source-audit": eligible[0],
             "story-outline": eligible[1],
-            "script-draft": eligible[2],
+            "script-draft": eligible[-1],
         }
         if len(eligible) >= 4:
-            role_accounts["final-review"] = eligible[3]
+            role_accounts["final-review"] = eligible[-2]
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             audit_future = executor.submit(
