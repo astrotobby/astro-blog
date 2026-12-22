@@ -926,8 +926,10 @@ questions and mini-payoffs, then resolve the central question with a satisfying 
 Remove repeated points, filler, empty hype, clichés and robotic transitions. Do not invent facts,
 dates, numbers, quotations, motives, or events. Preserve uncertainty when sources disagree.
 Do not turn it into bullet points, headings, chapters, stage directions or a list.
-Do not mention any channel, publisher, creator, project or brand name. Never mention Astro Tobby,
-Astrotobby, Astrosignal, DIJITOL NOMAD or AI-GEMS. No branded greeting or sign-off.
+Do not mention or display the creator's own channel/project identity: Astro Tobby,
+Astrotobby, Astrosignal, DIJITOL NOMAD or AI-GEMS. Do not add a channel greeting, creator sign-off,
+logo, watermark or brand overlay. Preserve story-relevant company, product, institution and brand names
+when needed for factual accuracy.
 Return ONLY the rewritten spoken narration, with no preamble.
 Target 1,200-1,800 words; absolute minimum 1,100 and maximum 2,000.
 
@@ -986,9 +988,10 @@ Source bundle:
 Return ONLY valid JSON: title, description, tags (array), narration (string).
 Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items.
 Narration must be 1,200-1,900 spoken words, target about 1,550, absolute minimum 1,100.
-Never say or display any channel, publisher, creator, project, or brand name. In particular,
-do not mention Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS.
-No branded greeting, sign-off, slogan, logo, watermark, or "welcome to this channel" line.
+Never mention or display the creator's own channel or project identity:
+Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS. Do not add a creator
+introduction, channel sign-off, slogan, logo, watermark, or branded overlay. Keep story-relevant
+companies, products, institutions and other brands when they are part of the verified facts.
 Build a complete 8–15 minute episode as eight fully developed spoken movements: immediate hook and stakes (about 100 words),
 verified event and timeline (about 225), context and background (about 225), key people and organisations (about 150),
 verified specifics and vivid examples (about 300), competing perspectives and analysis (about 200), why it matters and
