@@ -90,7 +90,7 @@ class FakeSession:
                         "structured_output_result": {
                             "success": False,
                             "value": None,
-                            "error": "The source reports needed for the audit are absent from the visible message.",
+                            "error": "The source reports are not visible in the message body, so a full source audit cannot be completed.",
                         },
                     },
                     {
