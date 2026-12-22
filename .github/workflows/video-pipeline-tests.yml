@@ -131,6 +131,7 @@ jobs:
           import io
           import subprocess
           from PIL import Image, ImageChops
+          from generate_video import _video_motion_score
           from motion_cards import render_motion_scene
 
           output = render_motion_scene(
@@ -148,6 +149,18 @@ jobs:
           )
           if not output or not output.is_file() or output.stat().st_size < 10000:
               raise SystemExit("Motion scene renderer did not create a valid MP4")
+          motion_score = _video_motion_score(output)
+          if motion_score < 0.75:
+              raise SystemExit(f"Rendered motion scene is too static (score={motion_score:.2f})")
+          static_video = output.with_name("static-check.mp4")
+          subprocess.run([
+              "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+              "-i", "color=c=navy:s=640x360:r=25:d=3",
+              "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(static_video),
+          ], check=True)
+          static_score = _video_motion_score(static_video)
+          if static_score >= 0.75:
+              raise SystemExit(f"Static MP4 incorrectly passed motion check (score={static_score:.2f})")
           frames = []
           for timestamp in ("1", "8", "16"):
               frame = subprocess.check_output([
@@ -161,7 +174,7 @@ jobs:
           ]
           if not all(changes):
               raise SystemExit("Animated scene frames are identical; motion quality check failed")
-          print(f"Verified actual frame changes in {output} ({output.stat().st_size} bytes)")
+          print(f"Verified moving frames (score={motion_score:.2f}) and rejected static MP4 (score={static_score:.2f}): {output} ({output.stat().st_size} bytes)")
           PY
       - name: Compile modified presenter pipeline modules
         run: python -m py_compile scripts/influencer.py scripts/musetalk_kaggle_batch.py scripts/musetalk_output_relay.py scripts/kaggle_mcp_download_output.py scripts/test_kaggle_mcp_download_output.py scripts/test_video_pipeline.py scripts/test_musetalk_output_relay.py
