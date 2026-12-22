@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_video  # noqa: E402
-from longform_pipeline import _free_opencode_model_ids  # noqa: E402
+from longform_pipeline import _free_opencode_model_ids, _generate_text  # noqa: E402
 
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
@@ -35,6 +35,53 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
     def test_opencode_allowlist_deduplicates_and_ignores_blanks(self):
         raw = "opencode/beam-free, ,opencode/beam-free"
         self.assertEqual(_free_opencode_model_ids(raw), ["opencode/beam-free"])
+
+    def test_gemini_disabled_routes_directly_to_mocked_free_opencode(self):
+        from types import SimpleNamespace
+        with patch.dict(os.environ, {
+            "ALLOW_GEMINI_API": "false",
+            "GEMINI_API_KEY": "must-not-be-used",
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/beam-free,opencode/big-pickle",
+            "FREELLMAPI_API_KEY": "",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
+            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
+            "ANTHROPIC_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+        }):
+            with patch("longform_pipeline.shutil.which", return_value="/mock/opencode"):
+                with patch("longform_pipeline.subprocess.run", return_value=SimpleNamespace(
+                    returncode=0, stdout="free-model output", stderr=""
+                )) as run:
+                    with patch("longform_pipeline.requests.post") as http_post:
+                        output = _generate_text("prompt", "system", "unused")
+        self.assertEqual(output, "free-model output")
+        args = run.call_args.args[0]
+        self.assertIn("opencode/beam-free", args)
+        self.assertNotIn("opencode/big-pickle", args)
+        http_post.assert_not_called()
+
+    def test_gemini_enabled_flag_is_required_even_when_key_is_present(self):
+        from types import SimpleNamespace
+        with patch.dict(os.environ, {
+            "ALLOW_GEMINI_API": "false",
+            "GEMINI_API_KEY": "must-not-be-used",
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/beam-free",
+            "FREELLMAPI_API_KEY": "",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
+            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
+            "ANTHROPIC_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+        }):
+            with patch("longform_pipeline.shutil.which", return_value="/mock/opencode"):
+                with patch("longform_pipeline.subprocess.run", return_value=SimpleNamespace(
+                    returncode=0, stdout="free-only output", stderr=""
+                )):
+                    with patch("longform_pipeline.requests.post") as http_post:
+                        output = _generate_text("prompt", "system", "unused")
+        self.assertEqual(output, "free-only output")
+        http_post.assert_not_called()
 
     def test_metered_tts_credentials_are_ignored_without_explicit_opt_in(self):
         fake_path = Path("voiceover-free-policy-test.mp3")
