@@ -918,6 +918,10 @@ class ManusPool:
         for revision_number in range(1, 3):
             if _review_passes(review):
                 break
+            revision_feedback = [
+                _clip(item, 180)
+                for item in (review.get("weaknesses") or [])[:8]
+            ]
             revision_prompt = (
                 "ROLE: SENIOR LONG-FORM STORY EDITOR AND SCRIPT REWRITER. Return JSON containing "
                 "the complete revised narration only. Make decisive structural changes to fix the "
@@ -926,15 +930,14 @@ class ManusPool:
                 "the timeline, mechanism, stakes, evidence or next development; remove repeated "
                 "caveats, redundant summaries and background that does not move the story; add "
                 "natural transitions and meaningful mini-payoffs; end with a concise, fresh, "
-                "source-supported payoff. Correct every flagged overstatement. Preserve attribution "
-                "and uncertainty. Use only the supplied audit and source excerpts; never invent names, "
-                "dates, figures, quotations, motives or events. Keep the narration between "
+                "source-supported payoff. Correct flagged overstatements. Preserve attribution and "
+                "uncertainty. Use only the compact audit and outline below; never invent names, dates, "
+                "figures, quotations, motives or events. Keep the narration between "
                 f"{min_words} and {max_words} spoken words. No headings, lists, stage directions, "
                 "URLs, channel identity, branding or sign-off.\n\n"
-                f"EDITORIAL SCORECARD: {json.dumps({k: review.get(k) for k in ('hook','story_arc','retention','pacing','specificity','payoff','clarity','overall')}, ensure_ascii=False)}\n"
-                f"REQUIRED FIXES: {json.dumps(review.get('weaknesses') or [], ensure_ascii=False)}\n\n"
-                f"SOURCE AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
-                f"VERIFIED SOURCE EXCERPTS: {writer_evidence}\n\n"
+                f"SCORECARD: {json.dumps({k: review.get(k) for k in ('hook','story_arc','retention','pacing','specificity','payoff','clarity','overall')}, ensure_ascii=False)}\n"
+                f"TOP REQUIRED FIXES: {json.dumps(revision_feedback, ensure_ascii=False)}\n"
+                f"FACT AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n\n"
                 f"COMPLETE PREVIOUS NARRATION ({word_count} words):\n{narration}"
             )
             revised = self._run_task(
