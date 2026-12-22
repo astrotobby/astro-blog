@@ -336,7 +336,15 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         ):
             raise RuntimeError("YouTube did not return a custom thumbnail after upload")
     except Exception as exc:
-        log(f"Custom thumbnail could not be verified; YouTube's generated thumbnail remains: {str(exc)[:200]}")
+        # Leave the original public if thumbnail QA fails. Also roll back the
+        # replacement to private so a half-verified repair is never exposed.
+        try:
+            set_private_and_verify(yt, replacement["video_id"], identity["id"])
+        except Exception as rollback_exc:
+            log(f"Could not roll back unverified replacement to private: {str(rollback_exc)[:180]}")
+        raise RuntimeError(
+            f"Replacement thumbnail verification failed; original video remains public: {str(exc)[:220]}"
+        ) from exc
 
     # The replacement is verified with the original visibility and scheduled release time
     # before the old version is made private.
