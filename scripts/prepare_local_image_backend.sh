@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-prefix="\${1:-}"
+prefix="${1:-}"
 case "$prefix" in
   BLOG2VIDEO|AI_GEMS_LONGFORM) ;;
   *) echo "Usage: $0 BLOG2VIDEO|AI_GEMS_LONGFORM" >&2; exit 2 ;;
 esac
 
-binary_var="\${prefix}_SDCPP_BINARY"
-model_var="\${prefix}_SDCPP_MODEL"
-requested_binary="\${!binary_var:-}"
-requested_model="\${!model_var:-}"
+binary_var="${prefix}_SDCPP_BINARY"
+model_var="${prefix}_SDCPP_MODEL"
+requested_binary="${!binary_var:-}"
+requested_model="${!model_var:-}"
 
-cache_root="\${SDCPP_CACHE_DIR:-.cache/sd-cpp}"
+cache_root="${SDCPP_CACHE_DIR:-.cache/sd-cpp}"
 bin_dir="$cache_root/bin"
 model_dir="$cache_root/models"
 mkdir -p "$bin_dir" "$model_dir"
@@ -67,10 +67,10 @@ fi
 
 # Catch missing runtime libraries before the render job starts.
 if [[ "$(uname -s)" == "Linux" ]]; then
-  LD_LIBRARY_PATH="$(dirname "$binary"):\${LD_LIBRARY_PATH:-}" "$binary" --help >/dev/null
+  LD_LIBRARY_PATH="$(dirname "$binary"):${LD_LIBRARY_PATH:-}" "$binary" --help >/dev/null
 fi
 
-if [[ -n "\${GITHUB_OUTPUT:-}" ]]; then
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
     printf 'binary=%s\n' "$binary"
     printf 'model=%s\n' "$model"
