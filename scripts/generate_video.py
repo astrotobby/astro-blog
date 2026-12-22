@@ -1245,6 +1245,26 @@ def _contextual_fallback_queries(meta, context_title=""):
     ).lower()
     queries = []
 
+    # Government, legal and landmark-property stories need civic architecture,
+    # not generic finance/technology stock footage.
+    if "red cross" in context:
+        queries.extend([
+            "American Red Cross headquarters Washington DC",
+            "historic federal buildings Washington DC",
+            "US Capitol exterior Washington DC",
+        ])
+    elif any(term in context for term in (
+        "federal property", "federal building", "government property",
+        "general services administration", "GSA", "historic headquarters",
+        "landmarked property", "white house", "US Capitol", "Congress",
+        "federal law", "courthouse",
+    )):
+        queries.extend([
+            "historic federal building Washington DC",
+            "United States Capitol building exterior",
+            "federal courthouse architecture",
+        ])
+
     # Prioritize real-world story subjects before generic technology fallbacks.
     if any(term in context for term in (
         "gold", "bullion", "precious metal", "precious metals", "safe haven",
@@ -1380,6 +1400,14 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
     )):
         theme, headline = "workforce", "THE WORKFORCE SHIFT"
         accent = (234, 177, 90)
+    elif any(term in context for term in (
+        "red cross", "federal property", "federal building", "government property",
+        "government", "general services administration", "gsa", "us capitol",
+        "congress", "white house", "federal law", "historic headquarters",
+        "landmarked property", "historic federal",
+    )):
+        theme, headline = "government", "PUBLIC PROPERTY"
+        accent = (91, 166, 225)
     elif any(term in context for term in (
         "gold bullion", "commodities", "financial market", "trading floor",
         "precious metal", "investment",
@@ -1539,6 +1567,54 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
             draw.rounded_rectangle((x - head_r * 2, floor - int(height * 0.16),
                                     x + head_r * 2, floor + int(height * 0.02)),
                                    radius=12, fill=(20 + person * 12, 46, 68, 245))
+    elif theme == "government":
+        # A recognizable civic-building facade: pediment, columns, entrance and
+        # broad steps. The seed changes proportions and column count per scene.
+        building_left = right_left + int(width * 0.015)
+        building_right = int(width * 0.965)
+        roof_top = int(height * (0.17 + ((seed >> 5) % 5) * 0.012))
+        roof_base = int(height * 0.35)
+        body_bottom = int(height * 0.80)
+        roof_center = (building_left + building_right) // 2
+        draw.polygon(
+            [(building_left, roof_base), (roof_center, roof_top),
+             (building_right, roof_base)],
+            fill=(16, 35, 54, 245), outline=(*accent, 235),
+        )
+        draw.rectangle((building_left + 12, roof_base, building_right - 12, body_bottom),
+                       fill=(17, 42, 62, 242), outline=(*accent, 210), width=4)
+        columns = 4 + (seed % 3)
+        inner_left = building_left + int(width * 0.035)
+        inner_right = building_right - int(width * 0.035)
+        col_gap = (inner_right - inner_left) / columns
+        col_w = max(12, int(width * 0.014))
+        for col in range(columns):
+            cx = int(inner_left + (col + 0.5) * col_gap)
+            draw.rounded_rectangle(
+                (cx - col_w // 2, roof_base + int(height * 0.045),
+                 cx + col_w // 2, body_bottom - int(height * 0.07)),
+                radius=max(3, int(width * 0.003)),
+                fill=(166, 190, 205, 210), outline=(230, 240, 246, 170), width=2,
+            )
+            draw.line((cx - col_w, roof_base + int(height * 0.05),
+                       cx + col_w, roof_base + int(height * 0.05)),
+                      fill=(*accent, 235), width=max(4, int(height * 0.008)))
+        door_w = int(width * 0.075)
+        door_h = int(height * 0.22)
+        door_x = roof_center - door_w // 2
+        draw.rectangle((door_x, body_bottom - door_h, door_x + door_w, body_bottom),
+                       fill=(5, 18, 31, 248), outline=(*accent, 235), width=3)
+        for step in range(3):
+            inset = int(width * (0.025 + step * 0.018))
+            y = body_bottom + int(height * (0.025 + step * 0.045))
+            draw.rectangle((building_left - inset, y, building_right + inset,
+                            y + max(8, int(height * 0.018))),
+                           fill=(124, 151, 169, 220 - step * 25))
+        flag_x = building_right - int(width * 0.035)
+        flag_top = roof_top - int(height * 0.08)
+        draw.line((flag_x, flag_top, flag_x, roof_base), fill=(224, 232, 239, 220), width=4)
+        draw.polygon([(flag_x, flag_top), (flag_x + int(width * 0.06), flag_top + int(height * 0.025)),
+                      (flag_x, flag_top + int(height * 0.05))], fill=(*accent, 235))
     elif theme == "markets":
         base_y = int(height * 0.82)
         bar_w = int(width * 0.055)
