@@ -31,7 +31,7 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(result["hook"], 8.0)
         prompt = generate.call_args.args[0]
         self.assertIn("first 1-2 sentences", prompt)
-        self.assertIn("mini-payoffs", prompt)
+        self.assertIn("meaningful questions", prompt)
         self.assertIn("satisfying ending", prompt)
 
     def test_engagement_review_rejects_invalid_score(self):
@@ -52,7 +52,7 @@ class LongformEngagementTests(unittest.TestCase):
         draft = (
             "This story explains a concrete decision and its consequences for the people involved. "
             "Each new detail changes what happens next and makes the stakes easier to understand. "
-        ) * 145
+        ) * 50
         draft += "Welcome to Astro Tobby and DIJITOL NOMAD. "
         with patch.object(
             longform_pipeline, "_generate_text", return_value=draft
