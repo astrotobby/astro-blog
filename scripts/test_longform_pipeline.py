@@ -1157,6 +1157,30 @@ class VisualManifestGateTests(unittest.TestCase):
         self.assertEqual(result["policy"], "global-zero-reuse")
         self.assertEqual(result["asset_count"], 2)
 
+    def test_motion_quality_gate_rejects_static_image_scenes(self):
+        assets = [{
+            "id": "openverse:still",
+            "provider": "Openverse",
+            "media_type": "image",
+            "visual_hashes": ["1234567890abcdef"],
+        }]
+        with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            with self.assertRaisesRegex(RuntimeError, "Motion-quality gate"):
+                pipeline.validate_visual_manifest("astrotobby", "motion-job", 1, assets)
+
+    def test_motion_quality_gate_accepts_action_footage_and_motion_graphics(self):
+        assets = [
+            {"id": "pexels:action", "provider": "Pexels", "media_type": "video",
+             "visual_hashes": ["1234567890abcdef"]},
+            {"id": "motion-graphics:scene", "provider": "motion-graphics", "media_type": "video",
+             "visual_hashes": ["fedcba0987654321"]},
+        ]
+        with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 2, assets)
+        self.assertEqual(result["asset_count"], 2)
+        self.assertEqual(result["policy"], "global-zero-reuse")
+
+
 
 if __name__ == "__main__":
     unittest.main()
