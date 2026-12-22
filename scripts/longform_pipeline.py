@@ -15,6 +15,22 @@ import build_script
 import generate_video as renderer
 
 EAT = ZoneInfo("Africa/Nairobi")
+
+# Channel and project names must never be rendered, spoken, or captioned in video assets.
+VIDEO_BRAND_NAME_PATTERN = re.compile(
+    r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai\s*-\s*gems)\b"
+)
+
+
+def strip_video_brand_names(value):
+    """Remove channel/project branding from copy that becomes voice or on-screen text."""
+    text = VIDEO_BRAND_NAME_PATTERN.sub("", str(value or ""))
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"([,;:])\s*([,;:])+", r"\1", text)
+    return text.strip(" \t\r\n-—,;:")
+
+
 UA = "Mozilla/5.0 (compatible; AstroTobbyLongform/1.0)"
 
 # Bound provider waits so transient model outages cannot occupy a workflow step for hours.
@@ -857,7 +873,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
 """
     raw=_generate_text(prompt,system,model)
     data=parse_model_json(raw)
-    narration=re.sub(r"\s+"," ",str(data.get("narration",""))).strip()
+    narration=strip_video_brand_names(data.get("narration",""))
     words=narration_word_count(narration)
     if words>2000:
         narration=trim_narration_to_word_limit(narration,2000)
