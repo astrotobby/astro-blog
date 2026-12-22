@@ -1871,9 +1871,20 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             log(f"image fallback failed: {exc}")
         time.sleep(2 * (attempt + 1))  # short backoff; image fallback is best-effort
 
-    # Last resort: render original, scene-specific editorial artwork locally.
-    # Unlike a black placeholder, this produces a real visual; its content hash
-    # is recorded by fetch_scene_assets and checked against permanent visual history.
+    # In quality-controlled long-form production, never replace missing story footage
+    # with a repeated abstract template graphic. A failed visual source is a render
+    # failure, not permission to lower the editorial standard.
+    require_real_visuals = str(
+        os.environ.get("AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS", "")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    if require_real_visuals:
+        raise RuntimeError(
+            f"Scene {index + 1} has no usable topic-specific visual after licensed-media, "
+            "local image-generation and free image-service attempts; refusing generic template art."
+        )
+
+    # Non-production previews retain the locally drawn fallback, but live long-form
+    # production must pass the real-visuals gate above.
     try:
         original_source = _render_original_editorial_visual(
             destination, target_w, target_h, slug, index, variant, meta,
@@ -1881,8 +1892,8 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
         )
         if destination.exists() and destination.stat().st_size > 10_000:
             log(
-                f"scene {index + 1}: external visual sources exhausted; "
-                f"using original {original_source.get('theme')} editorial artwork"
+                f"scene {index + 1}: using original {original_source.get('theme')} "
+                "editorial artwork for a non-production preview"
             )
             return destination, meta, original_source
     except Exception as exc:
@@ -1890,7 +1901,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
 
     raise RuntimeError(
         f"No usable visual asset for scene {index + 1}: stock footage, licensed images, "
-        "generated-image service and original editorial fallback all failed; refusing to render a black placeholder"
+        "local generation and free image service all failed; refusing to render a generic placeholder"
     )
 
 
