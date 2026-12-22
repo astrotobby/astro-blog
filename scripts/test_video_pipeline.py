@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_script  # noqa: E402
 import generate_video  # noqa: E402
+import motion_cards  # noqa: E402
 import influencer  # noqa: E402
 import longform_pipeline as longform_pipeline  # noqa: E402
 import seed_footage_history  # noqa: E402
@@ -1303,6 +1304,40 @@ class ProductionVisualQualityGateTests(unittest.TestCase):
                     )
             editorial.assert_not_called()
 
+
+
+class StrictNarrationAndVisualTextTests(unittest.TestCase):
+    def test_male_edge_voice_failure_does_not_fall_back_to_unverified_gtts(self):
+        with TemporaryDirectory() as temporary_dir:
+            cfg = {
+                "voice": {
+                    "name": "en-US-AndrewNeural",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": False,
+                },
+                "video": {"require_male_voice": True},
+            }
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video.asyncio, "run", side_effect=RuntimeError("mock Edge failure")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "male Edge TTS narrator"):
+                    generate_video._make_voice_fallback("A short test narration.", cfg)
+
+    def test_motion_scene_fallback_contains_no_brand_or_unrelated_text(self):
+        page = motion_cards.motion_scene_html(
+            "text-free-card",
+            1920,
+            1080,
+            "EXPLAIN",
+            "CHANNEL BRAND AND UNRELATED HEADING",
+            "irrelevant search phrase",
+            seed=7,
+        )
+        self.assertNotIn("CHANNEL BRAND", page)
+        self.assertNotIn("UNRELATED HEADING", page)
+        self.assertNotIn("irrelevant search phrase", page)
 
 if __name__ == "__main__":
     unittest.main()
