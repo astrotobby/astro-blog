@@ -48,6 +48,8 @@ FOOTAGE_HISTORY_DAYS = None
 FOOTAGE_HISTORY_LIMIT = None
 VISUAL_PHASH_THRESHOLD = 5
 VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0.92)
+# Require obvious scene movement; tiny compression/camera drift is not enough.
+MIN_VISIBLE_MOTION_SCORE = 2.0
 VISUAL_SELECTION_ATTEMPTS = 5
 ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
@@ -969,7 +971,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                                 alt_motion_score = _video_motion_score(alt_destination)
                             except Exception as exc:
                                 log(f"alternate footage motion check failed: {exc}")
-                            if alt_motion_score is None or alt_motion_score < 0.75:
+                            if alt_motion_score is None or alt_motion_score < MIN_VISIBLE_MOTION_SCORE:
                                 log(
                                     f"alternate footage {alt['id']} has no sufficient movement; "
                                     "skipping it"
@@ -1984,7 +1986,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     if video_asset:
         if _longform_motion_required():
             motion_score = _video_motion_score(Path(video_asset))
-            if motion_score < 0.75:
+            if motion_score < MIN_VISIBLE_MOTION_SCORE:
                 log(
                     f"scene {index + 1}: stock MP4 motion score {motion_score:.2f} "
                     "is below threshold; switching to animated motion graphics"
@@ -2014,7 +2016,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
                 raise RuntimeError("HyperFrames did not return a valid moving MP4")
             motion_meta = dict(meta)
             motion_score = _video_motion_score(Path(motion_asset))
-            if motion_score < 0.75:
+            if motion_score < MIN_VISIBLE_MOTION_SCORE:
                 raise RuntimeError(
                     f"Animated motion graphic motion score {motion_score:.2f} is below threshold"
                 )
