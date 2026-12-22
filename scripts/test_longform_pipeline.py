@@ -266,7 +266,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", continuation_prompt)
         self.assertIn("Publisher: Example Publisher", continuation_prompt)
         self.assertIn("Primary report about the event", continuation_prompt)
-        self.assertIn("Write at least 1,000 additional spoken words", continuation_prompt)
+        self.assertIn("Write at least 1000 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
         first_narration = " ".join(["verified"] * 900)
@@ -1279,7 +1279,7 @@ class VisualManifestGateTests(unittest.TestCase):
             "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
         }]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
-            with self.assertRaisesRegex(RuntimeError, "real moving stock footage"):
+            with self.assertRaisesRegex(RuntimeError, "unique moving stock or approved AI-generated video clip"):
                 pipeline.validate_visual_manifest("astrotobby", "strict-footage-job", 1, assets)
 
     def test_render_configuration_locks_male_narrator(self):
