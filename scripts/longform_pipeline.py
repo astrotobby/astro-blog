@@ -433,7 +433,7 @@ def _free_opencode_model_ids(configured: str) -> list[str]:
     return accepted
 
 
-def _generate_with_free_opencode(prompt):
+def _generate_with_free_opencode(prompt, system=""):
     """Generate narration/script text using only explicitly free OpenCode model IDs."""
     opencode_key=env("OPENCODE_API_KEY")
     if not opencode_key:
@@ -452,11 +452,15 @@ def _generate_with_free_opencode(prompt):
         return ""
     child_env=os.environ.copy()
     child_env["OPENCODE_API_KEY"]=opencode_key
+    full_prompt = (
+        f"System instructions:\\n{system.strip()}\\n\\nUser request:\\n{prompt}"
+        if system and system.strip() else prompt
+    )
     for opencode_model in models:
         log(f"Trying free OpenCode model {opencode_model}")
         try:
             result=subprocess.run(
-                [executable,"run","--standalone","--model",opencode_model,prompt],
+                [executable,"run","--standalone","--model",opencode_model,full_prompt],
                 capture_output=True,text=True,timeout=OPENCODE_REQUEST_TIMEOUT,env=child_env,
             )
             if result.returncode:
@@ -548,7 +552,7 @@ def _generate_text(prompt,system,model):
                             fallback_error=gemini_error
                             fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
                             log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
-                opencode_output=_generate_with_free_opencode(prompt)
+                opencode_output=_generate_with_free_opencode(prompt,system)
                 if opencode_output:
                     return opencode_output
                 freellmapi_key=env("FREELLMAPI_API_KEY")
@@ -608,7 +612,7 @@ def _generate_text(prompt,system,model):
 
     allow_claude_subscription=env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK","false").strip().lower()=="true"
     if not gemini_key:
-        free_output=_generate_with_free_opencode(prompt)
+        free_output=_generate_with_free_opencode(prompt,system)
         if free_output:
             return free_output
         raise RuntimeError(
