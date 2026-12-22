@@ -424,7 +424,11 @@ def make_voice(narration, cfg, tag=""):
     edge/gTTS fallbacks remain available when those providers are not configured.
     """
     voice_cfg = cfg["voice"]
-    if voice_cfg.get("provider", "elevenlabs") == "elevenlabs":
+    if (
+        voice_cfg.get("provider", "elevenlabs") == "elevenlabs"
+        and os.environ.get("ALLOW_PAID_ELEVENLABS_TTS", "false").strip().lower() == "true"
+        and os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    ):
         eleven_out = OUT / f"voiceover{tag}_11labs.mp3"
         eleven_out.unlink(missing_ok=True)
         try:
@@ -446,14 +450,18 @@ def make_voice(narration, cfg, tag=""):
     # NVIDIA Magpie returns PCM audio and per-word offsets together over Riva gRPC.
     # It is optional: without NVIDIA_API_KEY the helper exits immediately and the
     # existing voice providers continue unchanged.
-    try:
-        from tts_nvidia_riva import synthesize as nvidia_synthesize
-        nvidia_result = nvidia_synthesize(
-            narration, OUT / f"voiceover{tag}_nvidia_magpie.wav", cfg
-        )
-    except Exception as exc:  # noqa
-        log(f"NVIDIA Magpie voice fallback failed ({type(exc).__name__}: {str(exc)[:180]})")
-        nvidia_result = None
+    nvidia_result = None
+    if (
+        os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
+        and os.environ.get("NVIDIA_API_KEY", "").strip()
+    ):
+        try:
+            from tts_nvidia_riva import synthesize as nvidia_synthesize
+            nvidia_result = nvidia_synthesize(
+                narration, OUT / f"voiceover{tag}_nvidia_magpie.wav", cfg
+            )
+        except Exception as exc:  # noqa
+            log(f"NVIDIA Magpie voice fallback failed ({type(exc).__name__}: {str(exc)[:180]})")
     if nvidia_result:
         nvidia_path, nvidia_words = nvidia_result
         duration = ffprobe_duration(nvidia_path)
