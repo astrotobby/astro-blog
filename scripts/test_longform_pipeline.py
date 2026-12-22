@@ -945,6 +945,23 @@ class TopicTests(unittest.TestCase):
         self.assertIn("short but valid extracted article paragraph", result["article_text"])
         self.assertIn(rss_summary, result["article_text"])
 
+    def test_headline_only_lead_is_rejected_even_when_related_reports_are_long(self):
+        lead = {
+            "title": "I’d Never Seen an Avengers Movie. So I Started With Doomsday",
+            "url": "https://variety.example/headline-only",
+            "publisher": "Variety",
+            "source_type": "news",
+        }
+        key = pipeline.hashlib.sha256(lead["url"].encode()).hexdigest()
+        cache = {
+            key: {"article_text": "", "summary": "A short headline-only RSS teaser."},
+            "other-a": {"article_text": "A" * 5000, "publisher": "Box Office Report A"},
+            "other-b": {"article_text": "B" * 5000, "publisher": "Box Office Report B"},
+        }
+        self.assertFalse(pipeline._lead_has_substantive_article_text(lead, cache))
+        lead["source_type"] = "commentary"
+        self.assertTrue(pipeline._lead_has_substantive_article_text(lead, cache))
+
     def test_enrichment_uses_secondary_reader_when_direct_article_is_too_short(self):
         direct = SimpleNamespace(
             url="https://publisher.example/story",
