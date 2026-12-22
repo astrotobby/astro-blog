@@ -182,7 +182,7 @@ class AgnesVideoTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(AgnesVideoError, "outcome is unknown"):
             client.generate_clip(**args)
-        with self.assertRaisesRegex(AgnesVideoError, "unresolved Agnes submission"):
+        with self.assertRaisesRegex(AgnesVideoError, "duplicate generation is blocked"):
             client.generate_clip(**args)
         self.assertEqual(len(session.posts), 1)
         state = json.loads(self.state_file.read_text(encoding="utf-8"))
