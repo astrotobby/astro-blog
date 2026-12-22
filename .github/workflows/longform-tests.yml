@@ -13,6 +13,7 @@ on:
       - "scripts/tts_elevenlabs.py"
       - "scripts/test_elevenlabs_tts.py"
       - "scripts/test_longform_pipeline.py"
+      - "tests/test_longform_engagement.py"
       - "tests/test_longform_free_provider_policy.py"
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
@@ -34,6 +35,7 @@ on:
       - "scripts/tts_elevenlabs.py"
       - "scripts/test_elevenlabs_tts.py"
       - "scripts/test_longform_pipeline.py"
+      - "tests/test_longform_engagement.py"
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
       - "scripts/test_blog_quality.py"
@@ -92,6 +94,9 @@ jobs:
 
       - name: Long-form source, scheduler and media tests
         run: python scripts/test_longform_pipeline.py
+
+      - name: Long-form engagement quality tests
+        run: python -m unittest discover -s tests -p "test_longform_engagement.py" -v
 
       - name: Zero-cost narration and provider policy tests
         run: python tests/test_longform_free_provider_policy.py
