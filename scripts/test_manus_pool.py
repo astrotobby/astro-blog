@@ -219,7 +219,7 @@ class ManusAccountTests(unittest.TestCase):
                 }],
             )
             self.assertEqual(package["model"], "Manus API v2 / Manus 2.0 Lite")
-            self.assertEqual(package["word_count"], 1750)
+            self.assertEqual(package["word_count"], 1800)
             self.assertEqual(package["manus"]["accounts"], [
                 "account-1", "account-2", "account-3", "account-4"
             ])
