@@ -437,6 +437,24 @@ def _headline_search_queries(title):
 
 
 
+def _lead_has_substantive_article_text(lead, enriched_cache, min_chars=1500):
+    """Require the selected non-commentary lead itself to contain real article text.
+
+    Two unrelated or tangentially related long reports must not turn a headline-only
+    lead into a viable story. Commentary/video leads are exempt because they are
+    deliberately corroborated by independent full-text news reports.
+    """
+    if str((lead or {}).get("source_type") or "news").casefold() == "commentary":
+        return True
+    url = str((lead or {}).get("url") or "")
+    if not url:
+        return False
+    cache_key = hashlib.sha256(url.encode()).hexdigest()
+    source = (enriched_cache or {}).get(cache_key) or {}
+    article_text = str(source.get("article_text") or "").strip()
+    return len(article_text) >= max(1500, int(min_chars))
+
+
 def _has_sufficient_longform_evidence(sources, min_chars=6000):
     """Require multiple substantial full-text reports, not unrelated RSS headline teasers."""
     independent = {}
@@ -561,16 +579,21 @@ def discover(channel,used_titles):
                 pool=related if lead.get("source_type")=="commentary" else [lead]+related
                 sources=collect_independent_sources(pool)
 
+        lead_full_text = _lead_has_substantive_article_text(lead, enriched_cache)
         evidence_chars=sum(len(x.get("article_text") or x.get("summary") or "") for x in sources)
-        diagnostics.append(f"{lead['title'][:70]}: {len(sources)} independent reports, {evidence_chars} evidence chars")
+        diagnostics.append(
+            f"{lead['title'][:70]}: {len(sources)} independent reports, "
+            f"{evidence_chars} evidence chars, lead_full_text={lead_full_text}"
+        )
         log(f"Research candidate check: {diagnostics[-1]}")
-        if _has_sufficient_longform_evidence(sources):
+        if lead_full_text and _has_sufficient_longform_evidence(sources):
             log(f"Selected corroborated story: {lead['title']}")
             return lead,sources
 
     raise RuntimeError(
-        "Could not find a fresh story with at least two independent reports and "
-        "6,000 source-evidence characters. Thinly sourced stories are skipped so the "
+        "Could not find a fresh story with a substantive full-text lead, at least two "
+        "independent full-text reports and 6,000 source-evidence characters. Headline-only "
+        "leads and tangential corroboration are skipped so the "
         "script generator never has to invent detail or purchase web-search access. "
         "Last checks: "+"; ".join(diagnostics[-8:])
     )
