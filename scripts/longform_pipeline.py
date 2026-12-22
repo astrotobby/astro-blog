@@ -477,16 +477,19 @@ def _generate_text(prompt,system,model):
             return call_gemini(primary)
         except Exception as primary_error:
             status=getattr(getattr(primary_error,"response",None),"status_code",None)
-            if status in (429,500,502,503,504) or status is None:
+            if status in (401,403,429,500,502,503,504) or status is None:
                 fallback_error=primary_error
-                for fallback_model in fallback_models:
-                    log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
-                    try:
-                        return call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
-                    except Exception as gemini_error:
-                        fallback_error=gemini_error
-                        fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
-                        log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
+                if status in (401,403):
+                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to free providers")
+                else:
+                    for fallback_model in fallback_models:
+                        log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
+                        try:
+                            return call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
+                        except Exception as gemini_error:
+                            fallback_error=gemini_error
+                            fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
+                            log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
                 opencode_key=env("OPENCODE_API_KEY")
                 if opencode_key:
                     executable=shutil.which("opencode")
@@ -547,7 +550,8 @@ def _generate_text(prompt,system,model):
                     except Exception as free_error:
                         log(f"FreeLLMAPI fallback unavailable: {type(free_error).__name__}: {str(free_error)[:300]}")
 
-                anthropic_key=env("ANTHROPIC_API_KEY")
+                allow_paid_anthropic=env("ALLOW_PAID_ANTHROPIC_FALLBACK","false").strip().lower()=="true"
+                anthropic_key=env("ANTHROPIC_API_KEY") if allow_paid_anthropic else ""
                 if anthropic_key:
                     anthropic_model=env("ANTHROPIC_FALLBACK_MODEL","claude-sonnet-4-5-20250929")
                     log(f"Gemini models unavailable; falling back to Anthropic API model {anthropic_model}")
@@ -570,7 +574,8 @@ def _generate_text(prompt,system,model):
                 raise RuntimeError(f"Gemini primary and fallback models unavailable (HTTP {status or 'network'} / {getattr(getattr(fallback_error,'response',None),'status_code',None) or 'network'}); no usable OpenCode, FreeLLMAPI or Anthropic fallback configured") from fallback_error
             raise RuntimeError(f"Gemini generation failed (HTTP {status or 'network'})") from primary_error
 
-    oauth=env("CLAUDE_CODE_OAUTH_TOKEN")
+    allow_claude_subscription=env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK","false").strip().lower()=="true"
+    oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
     if oauth:
         executable=shutil.which("claude")
         if not executable:
@@ -588,9 +593,10 @@ def _generate_text(prompt,system,model):
             raise RuntimeError("Claude Code CLI returned an empty response")
         return output
 
-    key=env("ANTHROPIC_API_KEY")
+    allow_paid_anthropic=env("ALLOW_PAID_ANTHROPIC_FALLBACK","false").strip().lower()=="true"
+    key=env("ANTHROPIC_API_KEY") if allow_paid_anthropic else ""
     if not key:
-        raise RuntimeError("Neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is configured")
+        raise RuntimeError("No free text-generation credential is available; Gemini is unset and paid Claude/Anthropic fallbacks are disabled")
     import anthropic
     client=anthropic.Anthropic(api_key=key,timeout=ANTHROPIC_REQUEST_TIMEOUT)
     response=client.messages.create(model=model,max_tokens=8500,system=system,messages=[{"role":"user","content":prompt}])
