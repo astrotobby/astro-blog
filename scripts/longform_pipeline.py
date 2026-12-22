@@ -20,7 +20,7 @@ UA = "Mozilla/5.0 (compatible; AstroTobbyLongform/1.0)"
 GEMINI_REQUEST_TIMEOUT = (10, 75)  # connect, read seconds
 GEMINI_MAX_ATTEMPTS = 2
 GEMINI_FALLBACK_ATTEMPTS = 1
-OPENCODE_REQUEST_TIMEOUT = 110
+OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
 FREELLMAPI_REQUEST_TIMEOUT = (10, 75)
 ANTHROPIC_REQUEST_TIMEOUT = 120
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
@@ -443,10 +443,17 @@ def _generate_with_free_opencode(prompt, system=""):
     if not executable:
         log("OPENCODE_API_KEY is configured but the OpenCode CLI is not installed")
         return ""
-    models=_free_opencode_model_ids(env(
+    configured_models=_free_opencode_model_ids(env(
         "OPENCODE_FALLBACK_MODELS",
-        "opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free,opencode/subq-savant-1.4-free,opencode/hy4-flash-free,opencode/iceman-free,opencode/flint-v1.1-free",
+        "opencode/hy4-flash-free,opencode/subq-savant-1.4-free,opencode/iceman-free,opencode/flint-v1.1-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free",
     ))
+    preferred=env("OPENCODE_PRODUCTION_MODEL","").strip()
+    models=[]
+    if preferred and preferred.casefold().endswith("-free"):
+        models.append(preferred)
+    models.extend(model for model in configured_models if model not in models)
+    max_models=max(1,min(int(env("OPENCODE_MAX_FREE_MODEL_ATTEMPTS","3")),5))
+    models=models[:max_models]
     if not models:
         log("No explicitly free OpenCode model is configured; refusing any paid model fallback")
         return ""
@@ -471,6 +478,19 @@ def _generate_with_free_opencode(prompt, system=""):
             if output:
                 return output
             log(f"OpenCode free model {opencode_model} returned empty output")
+        except subprocess.TimeoutExpired as timeout_error:
+            stdout=getattr(timeout_error,"stdout",b"") or b""
+            stderr=getattr(timeout_error,"stderr",b"") or b""
+            if isinstance(stdout,bytes):
+                stdout=stdout.decode("utf-8",errors="replace")
+            if isinstance(stderr,bytes):
+                stderr=stderr.decode("utf-8",errors="replace")
+            detail=(str(stderr).strip() or str(stdout).strip())[-600:]
+            log(
+                f"OpenCode free model {opencode_model} timed out after "
+                f"{OPENCODE_REQUEST_TIMEOUT}s"
+                + (f": {detail}" if detail else "")
+            )
         except Exception as opencode_error:
             log(f"OpenCode free model {opencode_model} failed: {type(opencode_error).__name__}: {str(opencode_error)[:300]}")
     return ""
@@ -744,7 +764,7 @@ Owner-supplied Astrotobby video and channel references (use only when directly r
 {editorial_references}
 
 Source bundle:
-{chr(10).join(evidence)[:26000]}
+{chr(10).join(evidence)[:15000]}
 
 Return ONLY valid JSON: title, description, tags (array), narration (string).
 Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items.
