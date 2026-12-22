@@ -1757,6 +1757,31 @@ def set_and_verify_thumbnail(yt, video_id, thumbnail_path):
         raise
 
 
+
+
+def verify_private_quality_check_upload(yt, video_id, expected_channel_id):
+    """Verify a QA upload is owned by the expected channel and has no public release time."""
+    rows = yt.videos().list(
+        part="status,snippet", id=video_id
+    ).execute().get("items") or []
+    if len(rows) != 1:
+        raise RuntimeError("YouTube did not return the exact quality-check video")
+    remote = rows[0]
+    status = remote.get("status") or {}
+    snippet = remote.get("snippet") or {}
+    if snippet.get("channelId") != expected_channel_id:
+        raise RuntimeError("Quality-check upload belongs to a different YouTube channel")
+    if status.get("privacyStatus") != "private" or status.get("publishAt"):
+        raise RuntimeError("Quality-check upload must remain private with no scheduled publication")
+    return {
+        "video_id": video_id,
+        "url": f"https://youtu.be/{video_id}",
+        "privacy_status": "private",
+        "publish_at": None,
+        "channel_id": expected_channel_id,
+    }
+
+
 def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publish_now=False,quality_check_only=False):
     if publish_now and dry_run:
         raise ValueError("--publish-now cannot be combined with --dry-run")
@@ -1784,18 +1809,8 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 "Use a new slot for scheduled production."
             )
         yt, _, _, identity = yt_service(channel)
-        rows = yt.videos().list(part="status,snippet", id=job.get("video_id")).execute().get("items") or []
-        if not rows:
-            raise RuntimeError("Quality-check upload is no longer visible to its owning channel.")
-        current = rows[0]
-        status = current.get("status") or {}
-        snippet = current.get("snippet") or {}
-        if (
-            snippet.get("channelId") != identity["id"]
-            or status.get("privacyStatus") != "private"
-            or status.get("publishAt")
-        ):
-            raise RuntimeError("Quality-check upload is not private and unscheduled; refusing to change it.")
+        verified = verify_private_quality_check_upload(yt, job.get("video_id"), identity["id"])
+        job.update(verified)
         log(f"{key} verified as a private, unscheduled quality-check video: {job.get('url','')}")
         return job
     if job and job.get("status") in ("scheduled","published"):
@@ -1921,21 +1936,11 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     job["thumbnail_verified_at"]=datetime.now(timezone.utc).isoformat()
     save_ledger(ledger)
     if quality_check_only:
-        rows = yt.videos().list(
-            part="status,snippet", id=uploaded["video_id"]
-        ).execute().get("items") or []
-        if len(rows) != 1:
-            raise RuntimeError("YouTube did not return the newly uploaded quality-check video")
-        remote = rows[0]
-        remote_status = remote.get("status") or {}
-        remote_snippet = remote.get("snippet") or {}
-        if remote_snippet.get("channelId") != identity["id"]:
-            raise RuntimeError("Quality-check upload belongs to a different YouTube channel")
-        if remote_status.get("privacyStatus") != "private" or remote_status.get("publishAt"):
-            raise RuntimeError("Quality-check upload must remain private with no scheduled publication")
+        verified = verify_private_quality_check_upload(yt, uploaded["video_id"], identity["id"])
         job.update(
             {
                 **uploaded,
+                **verified,
                 "status": "quality_check_private",
                 "thumbnail_verified": True,
                 "quality_check_only": True,
