@@ -192,8 +192,8 @@ class ManusAccountTests(unittest.TestCase):
                 self.assertEqual(
                     state["accounts"][f"account-{number}"]["total_credits"], 300
                 )
-                self.assertTrue(
-                    all(f"secret-{number}" not in json.dumps(state).split())
+                self.assertNotIn(
+                    f"secret-{number}", state_file.read_text(encoding="utf-8")
                 )
             self.assertNotIn("secret-1", state_file.read_text(encoding="utf-8"))
 
