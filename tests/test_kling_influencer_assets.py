@@ -100,12 +100,25 @@ class KlingInfluencerAssetsTests(unittest.TestCase):
         self.assertIn('cfg["video"]["fps"]=25', pipeline)
         self.assertNotIn('cfg["video"]["fps"]=24', pipeline)
 
-    def test_longform_pipeline_keeps_the_influencer_enabled(self):
+    def test_longform_pipeline_uses_voiceover_montage_without_presenter_or_lipsync(self):
         pipeline = (ROOT / "scripts/longform_pipeline.py").read_text(encoding="utf-8")
-        self.assertIn('cfg["influencer"]["enabled"]=True', pipeline)
-        self.assertIn('cfg["influencer"]["ltx"]=False', pipeline)
-        self.assertIn('cfg["influencer"]["lipsync_backend"]="musetalk"', pipeline)
-        self.assertNotIn('cfg["influencer"]["enabled"]=False', pipeline)
+        self.assertIn("configure_reliable_longform_render(load_config())", pipeline)
+        source = (ROOT / "scripts/longform_pipeline.py").read_text(encoding="utf-8")
+        self.assertIn('influencer["enabled"] = False', source)
+        self.assertIn('influencer["require_lipsync"] = False', source)
+        self.assertIn('influencer["lipsync_backend"] = "disabled"', source)
+        self.assertIn('influencer["ltx"] = False', source)
+        cfg = {"avatar": {"enabled": True}, "influencer": {
+            "enabled": True, "require_lipsync": True,
+            "lipsync_backend": "musetalk", "ltx": True,
+        }}
+        from longform_pipeline import configure_reliable_longform_render
+        configured = configure_reliable_longform_render(cfg)
+        self.assertFalse(configured["avatar"]["enabled"])
+        self.assertFalse(configured["influencer"]["enabled"])
+        self.assertFalse(configured["influencer"]["require_lipsync"])
+        self.assertEqual(configured["influencer"]["lipsync_backend"], "disabled")
+        self.assertFalse(configured["influencer"]["ltx"])
 
 
 if __name__ == "__main__":
