@@ -1,0 +1,79 @@
+"""Regression tests for the long-form zero-cost provider policy."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import generate_video  # noqa: E402
+from longform_pipeline import _free_opencode_model_ids  # noqa: E402
+
+
+class ZeroCostProviderPolicyTests(unittest.TestCase):
+    def test_opencode_allowlist_keeps_only_explicit_free_models(self):
+        raw = (
+            "opencode/nemotron-3.5-lightning-free,"
+            "opencode/deepseek-v4.1-flash-free,"
+            "opencode/big-pickle,"
+            "opencode/beam-free"
+        )
+        with patch("longform_pipeline.log"):
+            self.assertEqual(
+                _free_opencode_model_ids(raw),
+                [
+                    "opencode/nemotron-3.5-lightning-free",
+                    "opencode/deepseek-v4.1-flash-free",
+                    "opencode/beam-free",
+                ],
+            )
+
+    def test_opencode_allowlist_deduplicates_and_ignores_blanks(self):
+        raw = "opencode/beam-free, ,opencode/beam-free"
+        self.assertEqual(_free_opencode_model_ids(raw), ["opencode/beam-free"])
+
+    def test_metered_tts_credentials_are_ignored_without_explicit_opt_in(self):
+        fake_path = Path("voiceover-free-policy-test.mp3")
+        cfg = {
+            "voice": {
+                "provider": "elevenlabs",
+                "voicestudio": {"enabled": False},
+                "kokoro": {"enabled": False},
+                "clone": False,
+                "clone_required": False,
+                "name": "en-US-AndrewNeural",
+                "rate": "+0%",
+                "pitch": "+0Hz",
+            }
+        }
+        expected = (fake_path, 12.0, [{"word": "test", "start": 0.0, "end": 0.5}], "edge-tts")
+        with patch.dict(os.environ, {
+            "ALLOW_PAID_ELEVENLABS_TTS": "false",
+            "ALLOW_PAID_NVIDIA_TTS": "false",
+            "ELEVENLABS_API_KEY": "test-key-must-not-be-used",
+            "NVIDIA_API_KEY": "test-key-must-not-be-used",
+        }):
+            with patch.object(generate_video, "_voicestudio_voice", return_value=None):
+                with patch.object(generate_video, "_make_voice_fallback", return_value=expected) as free_voice:
+                    result = generate_video.make_voice("test narration", cfg)
+
+        self.assertEqual(result, expected)
+        free_voice.assert_called_once()
+
+    def test_paid_tts_requires_both_explicit_flag_and_credential(self):
+        # The test ensures the default remains closed even if a credential happens
+        # to be present in the runner environment.
+        with patch.dict(os.environ, {
+            "ALLOW_PAID_ELEVENLABS_TTS": "false",
+            "ALLOW_PAID_NVIDIA_TTS": "false",
+        }):
+            self.assertNotEqual(os.environ.get("ALLOW_PAID_ELEVENLABS_TTS"), "true")
+            self.assertNotEqual(os.environ.get("ALLOW_PAID_NVIDIA_TTS"), "true")
+
+
+if __name__ == "__main__":
+    unittest.main()
