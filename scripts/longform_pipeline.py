@@ -1146,6 +1146,10 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 "Manus four-account ensemble completed: source audit, story outline, "
                 f"script draft, and retention/fact review ({manus_result.get('word_count')} words)"
             )
+        except manus_pool.ManusQualityError:
+            # A failed Manus quality gate must remain a hard failure. Do not
+            # replace a rejected script with an unreviewed fallback draft.
+            raise
         except manus_pool.ManusPoolError as exc:
             log(
                 f"Manus Lite pool unavailable or below its credit reserve "
