@@ -42,7 +42,8 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
             "ALLOW_GEMINI_API": "false",
             "GEMINI_API_KEY": "must-not-be-used",
             "OPENCODE_API_KEY": "test-opencode-key",
-            "OPENCODE_FALLBACK_MODELS": "opencode/subq-savant-1.4-free,opencode/big-pickle",
+            "OPENCODE_FALLBACK_MODELS": "opencode/subq-savant-1.4-free,opencode/hy4-flash-free,opencode/big-pickle",
+            "OPENCODE_PRODUCTION_MODEL": "opencode/hy4-flash-free",
             "FREELLMAPI_API_KEY": "",
             "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
             "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
@@ -57,7 +58,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
                         output = _generate_text("prompt", "system", "unused")
         self.assertEqual(output, "free-model output")
         args = run.call_args.args[0]
-        self.assertIn("opencode/subq-savant-1.4-free", args)
+        self.assertIn("opencode/hy4-flash-free", args)
         self.assertNotIn("opencode/big-pickle", args)
         self.assertIn("System instructions:", args[-1])
         self.assertIn("system", args[-1])
