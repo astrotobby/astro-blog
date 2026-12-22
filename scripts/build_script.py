@@ -225,6 +225,21 @@ FOOTAGE_BROLL_PROFILES = {
             (("hospital", "healthcare"), "modern hospital corridor"),
         ),
     },
+    "government": {
+        "fallbacks": (
+            "historic federal building Washington DC exterior",
+            "historic landmark headquarters exterior",
+            "United States Capitol building congressional hearing",
+        ),
+        "matches": (
+            (("red cross", "headquarters"), "American Red Cross headquarters exterior Washington DC"),
+            (("GSA", "general services administration", "federal", "government", "agency"),
+             "federal government building Washington DC"),
+            (("congress", "democrats", "senator", "lawmakers"), "United States Capitol congressional hearing"),
+            (("law", "legal", "court", "statutory"), "federal courthouse and legal documents"),
+            (("historic", "landmark", "property", "building"), "historic landmark building Washington DC"),
+        ),
+    },
     "finance": {
         "fallbacks": (
             "commodity trading floor screens",
@@ -317,6 +332,15 @@ FOOTAGE_BROLL_PROFILES = {
 # environment, or real-world application. They directly address the common failure
 # mode where an AI article is illustrated by generic mountains or forests.
 CONCRETE_FOOTAGE_MATCHES = (
+    (("red cross", "red cross headquarters"), "American Red Cross headquarters exterior Washington DC"),
+    (("general services administration", "GSA", "federal property", "federal building"),
+     "historic federal government building Washington DC"),
+    (("historic headquarters", "landmarked property", "historic landmark"),
+     "historic landmark building exterior Washington DC"),
+    (("congress", "democrats", "senators", "lawmakers"),
+     "United States Capitol congressional hearing"),
+    (("federal law", "legal challenge", "statutory ownership", "courthouse"),
+     "federal courthouse and legal documents"),
     (("gold", "bullion", "precious metal", "precious metals"), "gold bullion bars and commodities trading"),
     (("commodity", "commodities", "futures", "metal prices"), "commodities trading floor and market screens"),
     (("elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway", "vertical transport"), "elevator mechanic servicing a lift"),
@@ -347,6 +371,20 @@ FOOTAGE_VARIETY_POOL = (
 # Repeated queries must stay inside the article's subject category. The general
 # technology pool is reserved for AI/model stories rather than leaking into culture.
 FOOTAGE_VARIETY_POOLS = {
+    "government": (
+        "US Capitol exterior Washington DC",
+        "historic federal office building facade",
+        "American Red Cross headquarters exterior",
+        "congressional hearing room",
+        "federal courthouse columns",
+        "historic landmark building restoration",
+        "government property records and maps",
+        "Washington DC civic architecture near National Mall",
+        "legal documents on government desk",
+        "Supreme Court exterior Washington DC",
+        "White House exterior Washington DC",
+        "historic stone institutional building interior",
+    ),
     "general_ai": FOOTAGE_VARIETY_POOL,
     "llm_model": FOOTAGE_VARIETY_POOL,
     "entertainment": (
@@ -743,6 +781,9 @@ def detect_topic_category(post) -> str:
         if score > best_score:
             best_score = score
             best_cat = cat
+    if best_cat != "general_ai" and best_score < 1.5:
+        log(f"topic category: ignoring weak {best_cat} signal (score={best_score}); using general_ai")
+        best_cat, best_score = "general_ai", 0
     log(f"topic category: {best_cat} (score={best_score})")
     return best_cat
 
@@ -872,6 +913,9 @@ def _story_visual_terms(post) -> str:
     )
     source_title = str(post.get("source_title") or "")
     post_title = str(post.get("title") or "")
+    combined_headline = f"{source_title} {post_title}".lower()
+    if "red cross" in combined_headline:
+        return "American Red Cross headquarters Washington DC"
     words = re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", f"{source_title} {post_title}".lower())
     selected = []
     seen = set()
