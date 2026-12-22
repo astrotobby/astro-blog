@@ -762,8 +762,8 @@ class FailedJobStateTests(unittest.TestCase):
     def test_render_failure_marks_job_terminal_for_safe_retry(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
-            "digital_nomad", "14:20",
-            pipeline.publish_time("digital_nomad", "14:20", target_date),
+            "digital_nomad", "18:00",
+            pipeline.publish_time("digital_nomad", "18:00", target_date),
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ledger.json"
@@ -782,7 +782,7 @@ class FailedJobStateTests(unittest.TestCase):
                 patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
             ):
                 updated = pipeline.mark_job_failed(
-                    "digital_nomad", "14:20", target_date, False,
+                    "digital_nomad", "18:00", target_date, False,
                     RuntimeError("No usable visual asset for scene 14"),
                 )
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -796,8 +796,8 @@ class FailedJobStateTests(unittest.TestCase):
     def test_ambiguous_upload_state_is_not_marked_failed(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
-            "digital_nomad", "14:20",
-            pipeline.publish_time("digital_nomad", "14:20", target_date),
+            "digital_nomad", "18:00",
+            pipeline.publish_time("digital_nomad", "18:00", target_date),
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ledger.json"
@@ -815,7 +815,7 @@ class FailedJobStateTests(unittest.TestCase):
                 patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
             ):
                 updated = pipeline.mark_job_failed(
-                    "digital_nomad", "14:20", target_date, False,
+                    "digital_nomad", "18:00", target_date, False,
                     RuntimeError("network error during upload"),
                 )
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -1120,12 +1120,12 @@ class PrivateQualityCheckUploadTests(unittest.TestCase):
     def test_quality_check_mode_cannot_be_combined_with_dry_run_or_immediate_publication(self):
         with self.assertRaisesRegex(ValueError, "requires upload mode"):
             pipeline.run_job(
-                "digital_nomad", "14:20", "2099-12-23",
+                "digital_nomad", "18:00", "2099-12-23",
                 dry_run=True, quality_check_only=True,
             )
         with self.assertRaisesRegex(ValueError, "cannot be combined with --publish-now"):
             pipeline.run_job(
-                "digital_nomad", "14:20", "2099-12-23",
+                "digital_nomad", "18:00", "2099-12-23",
                 publish_now=True, quality_check_only=True,
             )
 
