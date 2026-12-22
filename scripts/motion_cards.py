@@ -291,13 +291,13 @@ tl.from("#tag", {{y: 34, opacity: 0, duration: 0.55, ease: "power3.out"}}, 0.1)
     return _page(card_id, w, h, body, script)
 
 
-def render_motion_scene(index, meta, target_w, target_h, variant, context_title=""):
+def render_motion_scene(index, meta, target_w, target_h, variant, context_title="", render_nonce=""):
     """Render a genuinely animated, unbranded scene to replace a still-image fallback."""
     scene_type = str((meta or {}).get("scene_type") or "EXPLAIN")
     narration_beat = str((meta or {}).get("beat") or "").strip()
     query = str((meta or {}).get("broll") or (meta or {}).get("fallback") or context_title or "")
     headline = narration_beat or query or context_title or "The story behind the change"
-    seed_text = "|".join((variant, str(index), scene_type, headline, query, context_title))
+    seed_text = "|".join((variant, str(index), scene_type, headline, query, context_title, str(render_nonce)))
     seed = int(__import__("hashlib").sha256(seed_text.encode("utf-8")).hexdigest()[:8], 16)
     card_id = f"{variant}_motion_scene_{index}_{seed:08x}"
     page = motion_scene_html(card_id, target_w, target_h, scene_type, headline, query, seed)
