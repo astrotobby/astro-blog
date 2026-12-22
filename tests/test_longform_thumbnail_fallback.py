@@ -76,5 +76,25 @@ class LongformThumbnailFallbackTests(unittest.TestCase):
         self.assertEqual(rendered, [100.0, 200.0])
 
 
+    def test_spoken_copy_is_scrubbed_of_channel_and_project_brand_names(self):
+        source = (
+            "Welcome to Astro Tobby and DIJITOL NOMAD. "
+            "Astrosignal and AI-GEMS bring you today's technology briefing."
+        )
+        cleaned = longform_pipeline.strip_video_brand_names(source)
+        lowered = cleaned.casefold()
+        for brand in ("astro tobby", "astrosignal", "dijitol nomad", "ai-gems"):
+            self.assertNotIn(brand, lowered)
+        self.assertIn("today's technology briefing", lowered)
+
+    def test_thumbnail_title_removes_channel_names_and_project_branding(self):
+        title = "Astro Tobby: AI-GEMS and Astrosignal reveal new tools"
+        display = longform_pipeline._thumbnail_display_title(title)
+        lowered = display.casefold()
+        for brand in ("astro tobby", "astrosignal", "ai-gems", "dijitol nomad"):
+            self.assertNotIn(brand, lowered)
+        self.assertIn("REVEAL", display)
+
+
 if __name__ == "__main__":
     unittest.main()
