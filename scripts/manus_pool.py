@@ -567,11 +567,11 @@ class ManusPool:
                 balances[account.account_number] = balance.total
             except ManusPoolError as exc:
                 unavailable.append(f"{account.label}: {str(exc)[:140]}")
-        if len(eligible) < 2:
+        if len(eligible) < 1:
             detail = "; ".join(unavailable) or "no eligible accounts"
             raise ManusPoolError(
-                "At least two idle Manus Lite accounts with spendable credits are required "
-                f"for the four-stage editorial run; found {len(eligible)}. {detail}"
+                "At least one idle Manus Lite account with spendable credits is required "
+                f"for the sequential four-stage editorial run; found {len(eligible)}. {detail}"
             )
         # Spend the lowest-credit accounts on the short audit/outline jobs;
         # reserve the best-funded account for the long script draft.
@@ -690,30 +690,46 @@ class ManusPool:
             f"{shared_rules}\n\nSOURCE BUNDLE:\n{evidence}"
         )
 
-        # Parallelize audit and outline on separate accounts. With only two or
-        # three credit-ready accounts, reuse the audit account for review after the
-        # earlier task is complete; draft/revision work stays on the strongest account.
+        # Parallelize audit and outline when two accounts are available. If only
+        # one account has credits and an idle slot, run all four roles sequentially
+        # on that account; every task is awaited before the next task is submitted.
         eligible = self._eligible_accounts()
         role_accounts = {
             "source-audit": eligible[0],
-            "story-outline": eligible[1],
+            "story-outline": eligible[1] if len(eligible) >= 2 else eligible[0],
             "script-draft": eligible[-1],
             "final-review": eligible[-2] if len(eligible) >= 4 else eligible[0],
         }
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            audit_future = executor.submit(
-                self._run_task, role_accounts["source-audit"].account_number,
+        if role_accounts["source-audit"].account_number == role_accounts["story-outline"].account_number:
+            source_audit = self._run_task(
+                role_accounts["source-audit"].account_number,
                 f"{base}:source-audit",
-                f"Longform source audit | {lead.get('title')}", audit_prompt, source_audit_schema,
+                f"Longform source audit | {lead.get('title')}",
+                audit_prompt,
+                source_audit_schema,
             )
-            outline_future = executor.submit(
-                self._run_task, role_accounts["story-outline"].account_number,
+            outline = self._run_task(
+                role_accounts["story-outline"].account_number,
                 f"{base}:story-outline",
-                f"Longform story outline | {lead.get('title')}", outline_prompt, outline_schema,
+                f"Longform story outline | {lead.get('title')}",
+                outline_prompt,
+                outline_schema,
             )
-            source_audit = audit_future.result()
-            outline = outline_future.result()
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                audit_future = executor.submit(
+                    self._run_task, role_accounts["source-audit"].account_number,
+                    f"{base}:source-audit",
+                    f"Longform source audit | {lead.get('title')}", audit_prompt, source_audit_schema,
+                )
+                outline_future = executor.submit(
+                    self._run_task, role_accounts["story-outline"].account_number,
+                    f"{base}:story-outline",
+                    f"Longform story outline | {lead.get('title')}", outline_prompt, outline_schema,
+                )
+                source_audit = audit_future.result()
+                outline = outline_future.result()
 
         def _clip(value: Any, limit: int) -> str:
             return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
