@@ -823,10 +823,26 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         break
                     if _download_candidate(alt, alt_destination, remaining):
                         used_clips.add(alt["id"])
+                        alt_motion_score = None
+                        if _longform_motion_required():
+                            try:
+                                alt_motion_score = _video_motion_score(alt_destination)
+                            except Exception as exc:
+                                log(f"alternate footage motion check failed: {exc}")
+                            if alt_motion_score is None or alt_motion_score < 0.75:
+                                log(
+                                    f"alternate footage {alt['id']} has no sufficient movement; "
+                                    "skipping it"
+                                )
+                                alt_destination.unlink(missing_ok=True)
+                                continue
                         alt_prov = {key: alt[key] for key in ("id", "provider", "creator", "source_url", "query")}
                         alt_prov["scene"] = index
                         alt_prov["variant"] = variant
                         alt_prov["media_type"] = "video"
+                        if alt_motion_score is not None:
+                            alt_prov["motion_score"] = alt_motion_score
+                            meta["alt_motion_score"] = alt_motion_score
                         meta["alt"], meta["alt_source"] = alt_destination, alt_prov
                         break
                 return destination, provenance
@@ -2172,6 +2188,8 @@ def fetch_scene_assets(script, cfg, variant):
         if alt_path:
             if alt_source:
                 alt_source["visual_hashes"] = alt_hashes
+                if (meta or {}).get("alt_motion_score") is not None:
+                    alt_source["motion_score"] = float(meta["alt_motion_score"])
                 provenance.append(alt_source)
                 if alt_source.get("id"):
                     recent_ids.add(alt_source["id"])
