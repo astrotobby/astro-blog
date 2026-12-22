@@ -49,6 +49,10 @@ class ManusTaskRejected(ManusPoolError):
         self.safe_to_retry = self.status_code in {400, 413}
 
 
+class ManusQualityError(ManusPoolError):
+    """The Manus-authored script did not pass its independent editorial gate."""
+
+
 @dataclass(frozen=True)
 class CreditBalance:
     total: int
@@ -563,10 +567,10 @@ class ManusPool:
                 balances[account.account_number] = balance.total
             except ManusPoolError as exc:
                 unavailable.append(f"{account.label}: {str(exc)[:140]}")
-        if len(eligible) < 3:
+        if len(eligible) < 2:
             detail = "; ".join(unavailable) or "no eligible accounts"
             raise ManusPoolError(
-                "At least three idle Manus Lite accounts with spendable credits are required "
+                "At least two idle Manus Lite accounts with spendable credits are required "
                 f"for the four-stage editorial run; found {len(eligible)}. {detail}"
             )
         # Spend the lowest-credit accounts on the short audit/outline jobs;
@@ -582,7 +586,7 @@ class ManusPool:
         min_words: int = 1700,
         max_words: int = 2000,
     ) -> dict[str, Any]:
-        """Run four lite agents: source auditor + story architect, writer, final reviewer."""
+        """Run the four editorial roles on two to four eligible Manus Lite accounts."""
         evidence_rows = []
         for index, source in enumerate(sources, 1):
             text_value = str(source.get("article_text") or source.get("summary") or "")
@@ -686,17 +690,16 @@ class ManusPool:
             f"{shared_rules}\n\nSOURCE BUNDLE:\n{evidence}"
         )
 
-        # Reserve distinct idle accounts for the parallel audit and outline tasks.
-        # If one Free account is already busy, use the remaining three and reuse the
-        # strongest-credit account for the final review after its earlier task finishes.
+        # Parallelize audit and outline on separate accounts. With only two or
+        # three credit-ready accounts, reuse the audit account for review after the
+        # earlier task is complete; draft/revision work stays on the strongest account.
         eligible = self._eligible_accounts()
         role_accounts = {
             "source-audit": eligible[0],
             "story-outline": eligible[1],
             "script-draft": eligible[-1],
+            "final-review": eligible[-2] if len(eligible) >= 4 else eligible[0],
         }
-        if len(eligible) >= 4:
-            role_accounts["final-review"] = eligible[-2]
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             audit_future = executor.submit(
@@ -817,22 +820,115 @@ class ManusPool:
             review_prompt,
             review_schema,
         )
-        for key in ("hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity", "overall"):
-            try:
-                score = float(review.get(key))
-            except (TypeError, ValueError) as exc:
-                raise ManusPoolError(f"Manus reviewer returned an invalid {key} score") from exc
-            if not 0 <= score <= 10:
-                raise ManusPoolError(f"Manus reviewer returned an out-of-range {key} score")
-        weaknesses = list(review.get("weaknesses") or [])
-        weaknesses.extend(
-            f"Unsupported or overstated claim: {item}"
-            for item in review.get("unsupported_claims") or []
-        )
-        weaknesses.extend(
-            f"Repeated idea: {item}" for item in review.get("repeated_ideas") or []
-        )
-        review["weaknesses"] = weaknesses
+        def _normalise_review(candidate: dict[str, Any]) -> dict[str, Any]:
+            for key in ("hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity", "overall"):
+                try:
+                    score = float(candidate.get(key))
+                except (TypeError, ValueError) as exc:
+                    raise ManusPoolError(f"Manus reviewer returned an invalid {key} score") from exc
+                if not 0 <= score <= 10:
+                    raise ManusPoolError(f"Manus reviewer returned an out-of-range {key} score")
+                candidate[key] = score
+            weaknesses = list(candidate.get("weaknesses") or [])
+            weaknesses.extend(
+                f"Unsupported or overstated claim: {item}"
+                for item in candidate.get("unsupported_claims") or []
+            )
+            weaknesses.extend(
+                f"Repeated idea: {item}" for item in candidate.get("repeated_ideas") or []
+            )
+            candidate["weaknesses"] = weaknesses
+            return candidate
+
+        def _review_passes(candidate: dict[str, Any]) -> bool:
+            dimensions = ("hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity")
+            return (
+                candidate["overall"] >= 7.5
+                and all(candidate[key] >= 7.0 for key in dimensions)
+                and not candidate.get("weaknesses")
+            )
+
+        review = _normalise_review(review)
+        engagement_revisions = 0
+        revision_schema = {
+            "type": "object",
+            "properties": {"narration": {"type": "string"}},
+            "required": ["narration"],
+            "additionalProperties": False,
+        }
+
+        # Manus owns the full edit/re-review loop; do not fall back to OpenCode
+        # simply because the first independent review found story-quality defects.
+        for revision_number in range(1, 3):
+            if _review_passes(review):
+                break
+            revision_prompt = (
+                "ROLE: SENIOR LONG-FORM STORY EDITOR AND SCRIPT REWRITER. Return JSON containing "
+                "the complete revised narration only. Make decisive structural changes to fix the "
+                "specific review findings, not superficial wording changes. Strengthen the first "
+                "two sentences with the sharpest supported consequence; make each movement advance "
+                "the timeline, mechanism, stakes, evidence or next development; remove repeated "
+                "caveats, redundant summaries and background that does not move the story; add "
+                "natural transitions and meaningful mini-payoffs; end with a concise, fresh, "
+                "source-supported payoff. Correct every flagged overstatement. Preserve attribution "
+                "and uncertainty. Use only the supplied audit and source excerpts; never invent names, "
+                "dates, figures, quotations, motives or events. Keep the narration between "
+                f"{min_words} and {max_words} spoken words. No headings, lists, stage directions, "
+                "URLs, channel identity, branding or sign-off.\n\n"
+                f"EDITORIAL SCORECARD: {json.dumps({k: review.get(k) for k in ('hook','story_arc','retention','pacing','specificity','payoff','clarity','overall')}, ensure_ascii=False)}\n"
+                f"REQUIRED FIXES: {json.dumps(review.get('weaknesses') or [], ensure_ascii=False)}\n\n"
+                f"SOURCE AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
+                f"VERIFIED SOURCE EXCERPTS: {writer_evidence}\n\n"
+                f"COMPLETE PREVIOUS NARRATION ({word_count} words):\n{narration}"
+            )
+            revised = self._run_task(
+                role_accounts["script-draft"].account_number,
+                f"{base}:engagement-revision:{revision_number}",
+                f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
+                revision_prompt,
+                revision_schema,
+            )
+            revised_narration = re.sub(
+                r"\s+", " ", str(revised.get("narration") or "")
+            ).strip()
+            revised_words = len(revised_narration.split())
+            if not min_words <= revised_words <= max_words:
+                raise ManusQualityError(
+                    f"Manus revision {revision_number} returned {revised_words} words; "
+                    f"required {min_words}–{max_words}"
+                )
+            narration = revised_narration
+            word_count = revised_words
+            draft["narration"] = narration
+            engagement_revisions = revision_number
+
+            next_review_prompt = (
+                "ROLE: INDEPENDENT FACT AND RETENTION EDITOR. Review the complete revised narration. "
+                "Score hook, story_arc, retention, pacing, specificity, payoff, clarity and overall 0–10. "
+                "Flag unsupported or overstated claims, repeated ideas, weak transitions, padding and "
+                "any ending that fails to pay off the opening. Refer to source numbers in the audit for "
+                "factual concerns. Return concise, actionable weaknesses; do not rewrite the draft. "
+                "Do not reward length by itself and do not invent facts.\n\n"
+                f"COMPACT SOURCE AUDIT:\n{json.dumps(review_audit, ensure_ascii=False)}\n\n"
+                f"STORY STRUCTURE:\n{json.dumps(review_outline, ensure_ascii=False)}\n\n"
+                f"DRAFT TITLE: {_clip(draft.get('title'), 130)}\n"
+                f"COMPLETE REVISED NARRATION ({word_count} words):\n{narration}"
+            )
+            review = self._run_task(
+                role_accounts["final-review"].account_number,
+                f"{base}:engagement-review:{revision_number}",
+                f"Independent engagement re-review {revision_number} | {lead.get('title')}",
+                next_review_prompt,
+                review_schema,
+            )
+            review = _normalise_review(review)
+
+        if not _review_passes(review):
+            raise ManusQualityError(
+                "Manus draft did not pass its independent retention/fact gate after two "
+                f"revisions (overall={review.get('overall')}; "
+                f"weaknesses={len(review.get('weaknesses') or [])})."
+            )
         metadata = {
             "provider": "Manus API v2",
             "profile": PROFILE,
@@ -844,9 +940,11 @@ class ManusPool:
             },
             "episode_key": episode,
             "word_count": word_count,
+            "engagement_revisions": engagement_revisions,
             "tasks": {
-                role: self._state["tasks"].get(f"{base}:{role}", {}).get("task_id")
-                for role in ("source-audit", "story-outline", "script-draft", "final-review")
+                role: value.get("task_id")
+                for role, value in self._state.get("tasks", {}).items()
+                if role.startswith(f"{base}:")
             },
         }
         self._save_state()
