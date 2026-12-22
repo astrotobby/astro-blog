@@ -1417,15 +1417,15 @@ def save_ledger(ledger, dry_run=False):
             tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
             tmp.replace(path)
             additional_state_paths = []
-            configured_agnes_state = Path(
-                os.environ.get("AGNES_VIDEO_STATE_FILE", path.parent / "agnes_video_tasks.json")
+            configured_manus_state = Path(
+                os.environ.get("MANUS_STATE_FILE", path.parent / "manus_tasks.json")
             ).resolve()
             try:
-                agnes_state_rel = configured_agnes_state.relative_to(workspace).as_posix()
+                manus_state_rel = configured_manus_state.relative_to(workspace).as_posix()
             except ValueError:
-                raise RuntimeError("Agnes task ledger must be inside the GitHub workspace")
-            if configured_agnes_state.is_file():
-                additional_state_paths.append(agnes_state_rel)
+                raise RuntimeError("Manus task ledger must be inside the GitHub workspace")
+            if configured_manus_state.is_file():
+                additional_state_paths.append(manus_state_rel)
             staged = git("add", rel, *additional_state_paths)
             if staged.returncode:
                 last_error = staged.stderr[-250:]
@@ -1878,19 +1878,11 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
         media_type = str(asset.get("media_type") or "").strip().casefold()
-        if require_motion and (
-            provider not in {"coverr", "pexels", "pixabay", "agnes-video-2.5-flash"}
-            or media_type != "video"
-        ):
+        if require_motion and (provider not in {"coverr", "pexels", "pixabay"} or media_type != "video"):
             raise RuntimeError(
-                "Motion-quality gate: every scene must be a unique moving stock or "
-                "approved AI-generated video clip; static images and motion-graphic "
-                "substitutes are forbidden. "
+                "Motion-quality gate: every scene must be unique real moving stock footage; "
+                "AI-generated scenes, static images and motion-graphic substitutes are forbidden. "
                 f"Scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
-            )
-        if provider == "agnes-video-2.5-flash" and asset.get("ai_generated") is not True:
-            raise RuntimeError(
-                f"Motion-quality gate: Agnes scene {index} is missing its AI-generation provenance."
             )
         try:
             motion_score = float(asset.get("motion_score", 0.0))
