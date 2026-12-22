@@ -1009,7 +1009,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         meta["alt"], meta["alt_source"] = alt_destination, alt_prov
                         break
                 return destination, provenance
-    log(f"scene {index}: no suitable stock clip for {queries!r}; using image fallback")
+    log(f"scene {index}: no suitable unique stock-video clip for {queries!r}; returning to the long-form motion fallback policy")
     return None, None
 
 
@@ -2026,10 +2026,91 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             return video_asset, meta, provenance
 
     if _longform_motion_required():
+        # Stock footage remains the first choice. Agnes Video 2.5 Flash is an
+        # explicitly bounded text-to-video fallback for genuine moving MP4 clips.
+        # It is disabled until the owner enables it and supplies one API key.
+        agnes_enabled = str(os.environ.get("AGNES_VIDEO_ENABLED", "false")).strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        agnes_key = str(os.environ.get("AGNES_API_KEY") or "").strip()
+        if agnes_enabled and agnes_key:
+            try:
+                from agnes_video import AgnesVideoError, generate_clip as generate_agnes_clip
+
+                broll = str(meta.get("broll") or meta.get("fallback") or "").strip()
+                beat = str(meta.get("beat") or "").strip()
+                topic = " ".join(str(context_title or "").split())[:240]
+                prompt_parts = [
+                    "Create one continuous 12-second photorealistic documentary B-roll video.",
+                    f"Story context: {topic}." if topic else "",
+                    f"Visual subject and action: {broll}." if broll else "",
+                    f"Narration beat: {beat}." if beat else "",
+                    "Show clearly visible, physically plausible movement throughout the shot.",
+                    "Use natural real-world lighting, a credible documentary camera, and a single coherent location.",
+                    "Do not recreate a specific real incident, depict an identifiable public figure, or imply that a generated event actually happened.",
+                    "No text, captions, signs, logos, brands, watermarks, title cards, diagrams, or graphic overlays.",
+                    "16:9 landscape, 720P, no montage, no cuts, no frozen frames.",
+                ]
+                prompt = " ".join(part for part in prompt_parts if part)
+                destination = OUT / f"scene_{index:02d}_{variant}_agnes.mp4"
+                episode_slug = re.sub(r"-visual-attempt-\d+$", "", str(slug))
+                task_key = f"{slug}:{index}:{variant}"
+                episode_key = f"{episode_slug}:{variant}"
+                result = generate_agnes_clip(
+                    prompt=prompt,
+                    destination=destination,
+                    task_key=task_key,
+                    episode_key=episode_key,
+                    seconds=12,
+                )
+                generated_path = Path(result["path"])
+                generated_duration = ffprobe_duration(generated_path)
+                if generated_duration < 4.0:
+                    raise RuntimeError(
+                        f"Agnes returned only {generated_duration:.2f}s of footage; "
+                        "the clip is too short for long-form scene use."
+                    )
+                motion_score = _video_motion_score(generated_path)
+                if motion_score < MIN_VISIBLE_MOTION_SCORE:
+                    raise RuntimeError(
+                        f"Agnes generated footage has insufficient visible movement "
+                        f"(score={motion_score:.2f}); refusing still or near-static output."
+                    )
+                meta["_motion_score"] = motion_score
+                meta["_motion_hashes"] = _visual_hashes(generated_path)
+                source = {
+                    "id": f"agnes:{result['video_id']}",
+                    "provider": "agnes-video-2.5-flash",
+                    "creator": "Agnes AI",
+                    "source_url": "https://agnes-ai.com/",
+                    "query": broll or beat or topic,
+                    "scene": index,
+                    "variant": variant,
+                    "media_type": "video",
+                    "ai_generated": True,
+                    "model_id": "agnes-video-2.5-flash",
+                    "duration": generated_duration,
+                    "motion_score": motion_score,
+                }
+                log(
+                    f"scene {index + 1}: Agnes generated a unique 720P moving clip "
+                    f"({generated_duration:.1f}s; motion={motion_score:.2f})"
+                )
+                return generated_path, meta, source
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Scene {index + 1} has no unique moving stock clip and the "
+                    f"bounded Agnes video fallback failed: {type(exc).__name__}: {str(exc)[:240]}"
+                ) from exc
+        if agnes_enabled and not agnes_key:
+            fallback_note = "AGNES_VIDEO_ENABLED=true but AGNES_API_KEY is missing."
+        else:
+            fallback_note = "Agnes Video 2.5 Flash fallback is disabled."
         raise RuntimeError(
-            f"Scene {index + 1} has no sufficiently active real footage from an approved "
-            "stock-video provider. Static images, generated stills, slideshows, and "
-            "motion-graphic substitutes are not valid for this production."
+            f"Scene {index + 1} has no sufficiently active unique real stock footage "
+            "from Coverr, Pexels, or Pixabay. Still images, generated stills, "
+            "slideshows, pan/zoom, and motion-graphic substitutes are forbidden. "
+            f"{fallback_note}"
         )
 
     destination = OUT / f"scene_{index:02d}_{variant}.jpg"
