@@ -986,6 +986,12 @@ class ManusPool:
             "required": ["narration"],
             "additionalProperties": False,
         }
+        continuation_schema = {
+            "type": "object",
+            "properties": {"continuation": {"type": "string"}},
+            "required": ["continuation"],
+            "additionalProperties": False,
+        }
 
         # Manus owns the full edit/re-review loop; do not fall back to OpenCode
         # simply because the first independent review found story-quality defects.
@@ -1025,16 +1031,77 @@ class ManusPool:
                 r"\s+", " ", str(revised.get("narration") or "")
             ).strip()
             revised_words = len(revised_narration.split())
+            if revised_words > max_words:
+                clipped_words = revised_narration.split()[:max_words]
+                clipped_text = " ".join(clipped_words)
+                sentence_end = max(
+                    clipped_text.rfind(". "),
+                    clipped_text.rfind("! "),
+                    clipped_text.rfind("? "),
+                )
+                if sentence_end >= int(len(clipped_text) * 0.70):
+                    clipped_text = clipped_text[:sentence_end + 1]
+                revised_narration = clipped_text.strip()
+                revised_words = len(revised_narration.split())
+
+            engagement_expansions = 0
+            for continuation_number in range(1, 3):
+                if revised_words >= min_words:
+                    break
+                missing_words = min_words - revised_words
+                target_additions = min(500, max(220, missing_words + 160))
+                continuation_prompt = (
+                    "ROLE: LONG-FORM SCRIPT CONTINUATION WRITER. Return JSON with one field, "
+                    "continuation. Write additional spoken narration to append to the revised script. "
+                    "Continue directly from its final sentence. Do not repeat its hook, facts, chronology, "
+                    "or points already covered. Add fresh, concrete context and consequences grounded "
+                    "only in the source excerpts and compact audit below. Never invent names, dates, "
+                    "figures, quotations, motives or events. Use natural spoken language. No headings, "
+                    "lists, stage directions, URLs, channel identity, branding or sign-off.\n\n"
+                    f"WRITE AT LEAST {target_additions} ADDITIONAL WORDS. The current narration has "
+                    f"{revised_words} words; the final minimum is {min_words}.\n\n"
+                    f"SOURCE AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
+                    f"VERIFIED SOURCE EXCERPTS: {writer_evidence}\n\n"
+                    f"COMPLETE REVISED NARRATION ({revised_words} words):\n{revised_narration}"
+                )
+                expansion = self._run_task(
+                    role_accounts["script-draft"].account_number,
+                    f"{base}:engagement-expansion:{revision_number}:{continuation_number}",
+                    f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
+                    continuation_prompt,
+                    continuation_schema,
+                )
+                continuation = re.sub(
+                    r"\s+", " ", str(expansion.get("continuation") or "")
+                ).strip()
+                if continuation:
+                    revised_narration = f"{revised_narration} {continuation}".strip()
+                    if len(revised_narration.split()) > max_words:
+                        clipped_words = revised_narration.split()[:max_words]
+                        clipped_text = " ".join(clipped_words)
+                        sentence_end = max(
+                            clipped_text.rfind(". "),
+                            clipped_text.rfind("! "),
+                            clipped_text.rfind("? "),
+                        )
+                        if sentence_end >= int(len(clipped_text) * 0.70):
+                            clipped_text = clipped_text[:sentence_end + 1]
+                        revised_narration = clipped_text.strip()
+                    revised_words = len(revised_narration.split())
+                if revised_words >= min_words:
+                    break
+                engagement_expansions += 1
+
             if not min_words <= revised_words <= max_words:
                 raise ManusQualityError(
-                    f"Manus revision {revision_number} returned {revised_words} words; "
-                    f"required {min_words}–{max_words}"
+                    f"Manus revision {revision_number} and its sourced continuations returned "
+                    f"{revised_words} words; required {min_words}–{max_words}"
                 )
+
             narration = revised_narration
             word_count = revised_words
             draft["narration"] = narration
             engagement_revisions = revision_number
-
             next_review_prompt = (
                 "ROLE: INDEPENDENT FACT AND RETENTION EDITOR. Review the complete revised narration. "
                 "Score hook, story_arc, retention, pacing, specificity, payoff, clarity and overall 0–10. "
@@ -1074,6 +1141,7 @@ class ManusPool:
             "episode_key": episode,
             "word_count": word_count,
             "engagement_revisions": engagement_revisions,
+            "engagement_expansions": engagement_expansions,
             "tasks": {
                 role: value.get("task_id")
                 for role, value in self._state.get("tasks", {}).items()
