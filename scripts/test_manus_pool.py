@@ -209,10 +209,10 @@ class ManusAccountTests(unittest.TestCase):
             self.assertEqual(package["review"]["overall"], 8.0)
             self.assertEqual(len(package["tags"]), 8)
             writer_request = next(
-                call[3] for call in sessions[4].calls if call[1].endswith("/task.create")
+                call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
             review_request = next(
-                call[3] for call in sessions[3].calls if call[1].endswith("/task.create")
+                call[3] for call in accounts[2].session.calls if call[1].endswith("/task.create")
             )
             self.assertLess(len(writer_request["message"]["content"]), 13500)
             self.assertLess(len(review_request["message"]["content"]), 13500)
