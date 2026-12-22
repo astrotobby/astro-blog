@@ -1017,7 +1017,7 @@ def create_package(channel,lead,sources):
     if not (
         env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
         or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")
-        or manus_pool.is_configured()
+        or manus_pool.ManusPool.is_configured()
     ):
         raise RuntimeError(
             "Configure the existing free text provider or all four Manus API keys "
@@ -1075,9 +1075,9 @@ Use multiple sources. Clearly distinguish facts from analysis. Do not invent inf
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 """
     manus_result = None
-    if manus_pool.is_configured():
+    if manus_pool.ManusPool.is_configured():
         try:
-            pool = manus_pool.from_env()
+            pool = manus_pool.ManusPool.from_env()
             if pool is None:
                 raise manus_pool.ManusPoolError("Four Manus API keys were not all loaded")
             manus_result = pool.generate_longform_package(
