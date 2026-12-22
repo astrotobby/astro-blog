@@ -246,37 +246,49 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         raise RuntimeError(f"Unexpected original YouTube status: {old_status.get('privacyStatus')!r}")
 
     package = dict(job["package"])
-    package["description"] = brief_description(package.get("description", ""))
+    package["title"] = lp.strip_video_brand_names(package.get("title", ""))
+    package["narration"] = lp.strip_video_brand_names(package.get("narration", ""))
+    package["description"] = brief_description(lp.strip_video_brand_names(package.get("description", "")))
     package["tags"] = list(package.get("tags") or [])[:15]
     lead = dict(job["lead"])
     sources = list(job.get("sources") or [])
     repair_slug = f"repair-{job_id}"
-    cfg = lp.load_config()
-    cfg["visuals"]["scenes"] = 28
-    cfg["video"]["fps"] = 24
-    cfg["video"]["shot_seconds"] = 6.5
+    cfg = lp.configure_reliable_longform_render(lp.load_config())
+    cfg["visuals"]["scenes"] = 40
+    cfg["video"]["fps"] = 25
+    cfg["video"]["shot_seconds"] = 2.8
     cfg["video"]["tail_seconds"] = 0.8
     cfg["video"]["music"] = False
     cfg["video"]["captions"] = True
-    cfg["influencer"]["enabled"] = False
-    cfg["motion_cards"]["enabled"] = False
-    cfg.get("voice", {}).get("kokoro", {})["enabled"] = False
-    if cfg.get("voice", {}).get("elevenlabs"):
-        cfg["voice"]["elevenlabs"]["speed"] = 0.98
+    cfg["video"]["require_male_voice"] = True
+    cfg["voice"]["provider"] = "edge"
+    cfg["voice"]["name"] = "en-US-AndrewNeural"
+    cfg["voice"]["clone"] = False
+    cfg.setdefault("motion_cards", {})["enabled"] = False
+    cfg["motion_cards"]["brand"] = ""
+    cfg["motion_cards"]["max_stat_cards"] = 0
+    cfg["motion_cards"]["key_points"] = False
+    os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"] = "true"
+    os.environ["AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS"] = "true"
 
     script = lp.build_render_script(repair_slug, lead, sources, package, cfg)
     lp.write_json(f"out/longform_{repair_slug}.json", script)
-    log(f"Rendering visual replacement for {job_id}: {package['title']}")
+    log(f"Rendering real-footage replacement for {job_id}: {package['title']}")
     assets, stock_sources = lp.renderer.fetch_scene_assets(script, cfg, "horizontal")
+    if len(assets) != len(script.get("scene_prompts") or []):
+        raise RuntimeError("Repaired render is missing one or more scene assets.")
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
+    if voice != "edge-tts":
+        raise RuntimeError(f"Expected the male Edge narrator, received {voice!r}.")
     video_path = Path(video)
     media = lp.check_media(video_path)
+    visual_audit = lp.validate_visual_manifest(
+        channel, repair_slug, len(script.get("scene_prompts") or []), stock_sources
+    )
 
-    # Final gate: every source must be unique by provider ID and must include a
-    # perceptual fingerprint. The renderer has already checked scene-to-scene and
-    # cross-channel history before accepting each asset.
+    # Independent provenance assertions remain in addition to the frame-motion gate.
     ids = [str(item.get("id")) for item in stock_sources if item.get("id")]
     if len(ids) != len(set(ids)):
         raise RuntimeError(f"Duplicate source IDs remain in repaired render for {job_id}")
@@ -348,8 +360,9 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     job["stock_sources"] = stock_sources
     job["media"] = media
     job["voice_provider"] = voice
+    job["visual_audit"] = visual_audit
     job["replacement_at"] = now
-    job["replacement_reason"] = "duplicate_visual_assets"
+    job["replacement_reason"] = "quality_standard_repair"
     job["replacement_original_privacy"] = old_status.get("privacyStatus")
     job["replacement_thumbnail"] = bool(thumb_result)
     lp.save_ledger(ledger)
