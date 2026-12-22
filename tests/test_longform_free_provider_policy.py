@@ -16,10 +16,23 @@ from longform_pipeline import (  # noqa: E402
     _generate_text,
     configure_reliable_longform_render,
     _has_sufficient_longform_evidence,
+    _structured_article_body,
 )
 
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
+    def test_publisher_jsonld_article_body_is_extracted(self):
+        payload = {
+            "@context": "https://schema.org",
+            "@type": "NewsArticle",
+            "headline": "A supported current affairs report",
+            "articleBody": "A detailed publisher article body with reported facts. " * 30,
+        }
+        html = '<html><script type="application/ld+json">' + __import__("json").dumps(payload) + '</script></html>'
+        extracted = _structured_article_body(html)
+        self.assertIn("detailed publisher article body", extracted)
+        self.assertGreater(len(extracted), 200)
+
     def test_thin_sources_are_rejected_before_longform_generation(self):
         sources = [
             {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 400},
