@@ -1768,10 +1768,11 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
         media_type = str(asset.get("media_type") or "").strip().casefold()
-        if require_motion and (provider not in {"coverr", "pexels", "pixabay", "motion-graphics"} or media_type != "video"):
+        if require_motion and (provider not in {"coverr", "pexels", "pixabay"} or media_type != "video"):
             raise RuntimeError(
-                "Motion-quality gate: every scene must be real moving footage or a rendered "
-                f"motion graphic; scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
+                "Motion-quality gate: every scene must be real moving stock footage; "
+                "static images and motion-graphic substitutes are forbidden. "
+                f"Scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
             )
         try:
             motion_score = float(asset.get("motion_score", 0.0))
@@ -2098,15 +2099,22 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
-    # Keep the finished frame free of extra title cards, topic labels, stats,
-    # and other text overlays. The narration's word-level captions are the only
-    # visible text; any fallback motion scene is rendered as a text-free visual.
+    # A fixed, recognizably male narration voice. Do not silently switch to a
+    # different provider/voice if the selected narrator is unavailable.
+    cfg["video"]["require_male_voice"]=True
+    cfg["voice"]["provider"]="edge"
+    cfg["voice"]["name"]="en-US-AndrewNeural"
+    cfg["voice"]["clone"]=False
+    cfg["voice"].setdefault("kokoro", {})["enabled"]=False
+    cfg["voice"].setdefault("voicestudio", {})["enabled"]=False
+    # Only real, actively moving footage is acceptable. Never substitute stills,
+    # generated images, animated cards, or motion-graphic placeholders.
     cfg["motion_cards"]["enabled"]=False
     cfg["motion_cards"]["brand"]=""
     cfg["motion_cards"]["max_stat_cards"]=0
     cfg["motion_cards"]["key_points"]=False
-    # Long-form scenes must be real stock video or rendered motion graphics; stills fail closed.
     os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"]="true"
+    os.environ["AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS"]="true"
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
     cfg.get("voice",{}).get("kokoro",{})["enabled"] = False
     if cfg.get("voice",{}).get("elevenlabs"): cfg["voice"]["elevenlabs"]["speed"]=0.98
