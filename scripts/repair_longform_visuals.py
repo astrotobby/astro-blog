@@ -320,12 +320,14 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
 
     replacement = upload_replacement(yt, video_path, package, channel, old_status)
     thumb_result = None
+    thumbnail_path, thumbnail_record = lp.build_cinematic_thumbnail(
+        video_path, package["title"], repair_slug, channel, stock_sources
+    )
     try:
-        thumb_path = build_custom_thumbnail(video_path, package["title"], repair_slug)
         from googleapiclient.http import MediaFileUpload
         thumb_result = yt.thumbnails().set(
             videoId=replacement["video_id"],
-            media_body=MediaFileUpload(str(thumb_path), mimetype="image/jpeg", resumable=False),
+            media_body=MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg", resumable=False),
         ).execute()
         thumb_check = yt.videos().list(part="snippet", id=replacement["video_id"]).execute().get("items") or []
         if not thumb_check or not any(
@@ -358,7 +360,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         job["status"] = str(job.get("status") or "published")
     job["title"] = package["title"]
     job["package"] = package
-    job["stock_sources"] = stock_sources
+    job["stock_sources"] = list(stock_sources) + [thumbnail_record]
     job["media"] = media
     job["voice_provider"] = voice
     job["visual_audit"] = visual_audit
@@ -366,6 +368,8 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     job["replacement_reason"] = "quality_standard_repair"
     job["replacement_original_privacy"] = old_status.get("privacyStatus")
     job["replacement_thumbnail"] = bool(thumb_result)
+    job["thumbnail_verified"] = bool(thumb_result)
+    job["thumbnail_verified_at"] = now if thumb_result else None
     lp.save_ledger(ledger)
 
     try:
