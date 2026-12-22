@@ -140,14 +140,14 @@ class LongformEngagementTests(unittest.TestCase):
             "summary": "A corroborating source summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
-        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline, "_generate_text", return_value=initial_response):
+        with patch.object(longform_pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(longform_pipeline, "_generate_text", return_value=initial_response):
                 with patch.object(
-                    pipeline, "review_narrative_engagement",
+                    longform_pipeline, "review_narrative_engagement",
                     side_effect=[weak_review, weak_review, passing_review],
                 ) as review:
                     with patch.object(
-                        pipeline, "improve_narrative_engagement",
+                        longform_pipeline, "improve_narrative_engagement",
                         side_effect=[
                             (revision_one, len(revision_one.split())),
                             (revision_two, len(revision_two.split())),
