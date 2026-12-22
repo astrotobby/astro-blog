@@ -159,6 +159,13 @@ def configure_reliable_longform_render(cfg):
     influencer["require_lipsync"] = False
     influencer["lipsync_backend"] = "disabled"
     influencer["ltx"] = False
+    # A fixed, recognizably male narration voice; no silent provider substitution.
+    cfg.setdefault("voice", {})["provider"] = "edge"
+    cfg["voice"]["name"] = "en-US-AndrewNeural"
+    cfg["voice"]["clone"] = False
+    cfg["voice"].setdefault("kokoro", {})["enabled"] = False
+    cfg["voice"].setdefault("voicestudio", {})["enabled"] = False
+    cfg.setdefault("video", {})["require_male_voice"] = True
     return cfg
 
 
