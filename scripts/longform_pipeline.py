@@ -1120,6 +1120,23 @@ def build_render_script(job_id,lead,sources,package,cfg):
       "est_words":package["word_count"]}
 
 
+
+
+def add_coverr_attribution(package, stock_sources):
+    """Add the free Coverr API credit once when a rendered episode uses Coverr footage."""
+    uses_coverr = any(
+        str(source.get("provider") or "").strip().casefold() == "coverr"
+        for source in (stock_sources or [])
+    )
+    if not uses_coverr:
+        return package
+    updated = dict(package or {})
+    description = str(updated.get("description") or "").strip()
+    if "coverr.co" not in description.casefold():
+        credit = "Videos by Coverr: https://coverr.co/"
+        updated["description"] = f"{description}\n\n{credit}".strip()
+    return updated
+
 def check_media(path):
     if not path.exists() or path.stat().st_size<100_000: raise RuntimeError("Rendered master missing or too small")
     duration=renderer.ffprobe_duration(path)
@@ -1663,7 +1680,7 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
         media_type = str(asset.get("media_type") or "").strip().casefold()
-        if require_motion and (provider not in {"pexels", "pixabay", "motion-graphics"} or media_type != "video"):
+        if require_motion and (provider not in {"coverr", "pexels", "pixabay", "motion-graphics"} or media_type != "video"):
             raise RuntimeError(
                 "Motion-quality gate: every scene must be real moving footage or a rendered "
                 f"motion graphic; scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
@@ -2007,6 +2024,11 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     assets,stock_sources=apply_longform_motion_graphics(
         script,cfg,assets,stock_sources,channel,key
     )
+    package = add_coverr_attribution(package, stock_sources)
+    job["package"] = package
+    if any(str(item.get("provider") or "").strip().casefold() == "coverr" for item in stock_sources):
+        log("Coverr footage used; required source credit added to the YouTube description")
+        save_ledger(ledger, dry_run)
     video,_duration,_words,voice=renderer.render_variant("horizontal",package["narration"],script,cfg,assets,None)
     media=check_media(Path(video))
     visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)

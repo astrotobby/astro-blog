@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_script  # noqa: E402
 import generate_video  # noqa: E402
 import influencer  # noqa: E402
+import longform_pipeline as longform_pipeline  # noqa: E402
 import seed_footage_history  # noqa: E402
 from common import load_config  # noqa: E402
 
@@ -449,6 +450,100 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(meta["broll"], "financial data charts screen")
         self.assertEqual(meta["fallback"], "business analytics dashboard")
         self.assertEqual(meta["stat"], "Revenue increased by 42 percent")
+
+    def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "hits": [
+                        {
+                            "id": "wide-free",
+                            "title": "Engineer working with server equipment",
+                            "description": "A real engineer works in a data centre.",
+                            "is_premium": False,
+                            "is_ai_generated": False,
+                            "max_width": 1920,
+                            "max_height": 1080,
+                            "duration": 12.5,
+                            "urls": {"mp4_download": "https://cdn.coverr.test/wide-free.mp4"},
+                        },
+                        {
+                            "id": "premium",
+                            "is_premium": True,
+                            "is_ai_generated": False,
+                            "max_width": 1920,
+                            "max_height": 1080,
+                            "duration": 12.5,
+                            "urls": {"mp4_download": "https://cdn.coverr.test/premium.mp4"},
+                        },
+                        {
+                            "id": "ai",
+                            "is_premium": False,
+                            "is_ai_generated": True,
+                            "max_width": 1920,
+                            "max_height": 1080,
+                            "duration": 12.5,
+                            "urls": {"mp4_download": "https://cdn.coverr.test/ai.mp4"},
+                        },
+                        {
+                            "id": "sponsored",
+                            "is_premium": False,
+                            "is_ai_generated": False,
+                            "is_sponsored": True,
+                            "max_width": 1920,
+                            "max_height": 1080,
+                            "duration": 12.5,
+                            "urls": {"mp4_download": "https://cdn.coverr.test/sponsored.mp4"},
+                        },
+                    ]
+                }
+
+        with TemporaryDirectory() as temporary_dir:
+            cache_file = Path(temporary_dir) / "footage_cache.json"
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", cache_file),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "env", return_value="redacted-coverr-key"),
+                patch.object(generate_video.requests, "get", return_value=FakeResponse()) as request_get,
+            ):
+                candidates = generate_video._coverr_video_search("data center engineer", 1920, 1080)
+                cached_candidates = generate_video._coverr_video_search("data center engineer", 1920, 1080)
+
+        self.assertEqual([item["id"] for item in candidates], ["coverr:wide-free"])
+        self.assertEqual(candidates[0]["provider"], "Coverr")
+        self.assertEqual(candidates[0]["url"], "https://cdn.coverr.test/wide-free.mp4")
+        self.assertEqual(cached_candidates, candidates)
+        self.assertEqual(request_get.call_count, 1)
+        self.assertEqual(request_get.call_args.kwargs["headers"], {"x-api-key": "redacted-coverr-key"})
+        params = request_get.call_args.kwargs["params"]
+        self.assertEqual(params["filter"], "is_premium:false,is_ai_generated:false")
+        self.assertEqual(params["urls"], "true")
+
+    def test_coverr_is_accepted_by_motion_gate_and_adds_description_credit(self):
+        source = {
+            "id": "coverr:motion-test",
+            "provider": "Coverr",
+            "media_type": "video",
+            "motion_score": 1.25,
+            "visual_hashes": ["coverr-frame-hash"],
+        }
+        with (
+            patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}),
+            patch.object(longform_pipeline.renderer, "_find_visual_duplicate", return_value=None),
+        ):
+            audit = longform_pipeline.validate_visual_manifest("astrotobby", "coverr-test", 1, [source])
+        self.assertEqual(audit["asset_count"], 1)
+
+        package = {"title": "Test", "description": "A concise video description."}
+        credited = longform_pipeline.add_coverr_attribution(package, [source])
+        self.assertIn("Videos by Coverr: https://coverr.co/", credited["description"])
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(credited, [source])["description"],
+            credited["description"],
+        )
 
     def test_pexels_results_prefer_target_aspect_ratio(self):
         class FakeResponse:

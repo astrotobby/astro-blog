@@ -2,7 +2,7 @@
 
 Pipeline:
   ElevenLabs           -> voiceover + exact word timings (edge-tts / clone fallback)
-  Pexels + Pixabay     -> semantically matched scene clips (two angles per scene)
+  Coverr + Pexels + Pixabay -> semantically matched real-action scene clips (two angles per scene)
   faster-whisper       -> word timings only when the voice provider gives none
   FFmpeg               -> finished vertical and horizontal masters
 
@@ -93,7 +93,8 @@ def _cache_get(provider, query, target_w, target_h):
     entry = _load_search_cache().get(_cache_key(provider, query, target_w, target_h))
     if not entry or not isinstance(entry.get("candidates"), list):
         return None
-    if time.time() - float(entry.get("cached_at", 0)) > FOOTAGE_CACHE_TTL_SECONDS:
+    ttl_seconds = 6 * 60 * 60 if provider.lower() == "coverr" else FOOTAGE_CACHE_TTL_SECONDS
+    if time.time() - float(entry.get("cached_at", 0)) > ttl_seconds:
         return None
     return entry["candidates"]
 
@@ -656,6 +657,100 @@ def _pexels_video_search(query, target_w, target_h):
         return []
 
 
+def _coverr_video_search(query, target_w, target_h):
+    """Search Coverr for free, non-AI stock footage and return direct MP4 URLs.
+
+    The Demo API is limited to 50 calls/hour, so the caller makes at most one
+    Coverr search per scene and shares cached results across retries/runs.
+    """
+    api_key = env("COVERR_API_KEY")
+    if not api_key:
+        log("COVERR_API_KEY not set; skipping Coverr footage search")
+        return []
+    cached = _cache_get("coverr", query, target_w, target_h)
+    if cached is not None:
+        log(f"Coverr cache hit for {query!r}")
+        return cached
+    try:
+        response = requests.get(
+            "https://api.coverr.co/videos",
+            headers={"x-api-key": api_key},
+            params={
+                "query": query,
+                "page": 0,
+                "page_size": 20,
+                "filter": "is_premium:false,is_ai_generated:false",
+                "sort": "popular",
+                "urls": "true",
+            },
+            timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            log(f"Coverr search returned HTTP {response.status_code} for {query!r}")
+            return []
+
+        candidates = []
+        for video in response.json().get("hits", []):
+            # Re-check the API's requested filters before trusting returned assets.
+            if video.get("is_premium") is True or video.get("is_ai_generated") is True:
+                continue
+            if any(video.get(flag) for flag in ("is_sponsored", "sponsored", "sponsor")):
+                continue
+            urls = video.get("urls") or {}
+            file_url = urls.get("mp4_download") or urls.get("mp4")
+            video_id = str(video.get("id") or "").strip()
+            if not video_id or not file_url:
+                continue
+            try:
+                duration = float(video.get("duration") or 0)
+            except (TypeError, ValueError):
+                duration = 0.0
+            if duration and duration < 3.0:
+                continue
+
+            try:
+                width = int(video.get("max_width") or video.get("width") or 0)
+                height = int(video.get("max_height") or video.get("height") or 0)
+            except (TypeError, ValueError):
+                width, height = 0, 0
+            if not width or not height:
+                ratio = str(video.get("aspect_ratio") or "16:9")
+                try:
+                    ratio_w, ratio_h = (float(part) for part in ratio.split(":", 1))
+                    if ratio_w <= 0 or ratio_h <= 0:
+                        raise ValueError("invalid aspect ratio")
+                    width, height = int(1920 * ratio_w / max(ratio_w, ratio_h)), int(
+                        1920 * ratio_h / max(ratio_w, ratio_h)
+                    )
+                except (TypeError, ValueError):
+                    width, height = 1920, 1080
+
+            creator = video.get("creator") or video.get("author") or video.get("user") or "Coverr contributor"
+            if isinstance(creator, dict):
+                creator = creator.get("name") or "Coverr contributor"
+            candidates.append({
+                "id": f"coverr:{video_id}",
+                "provider": "Coverr",
+                "url": file_url,
+                "score": _aspect_score(width, height, target_w, target_h) + 0.08,
+                "creator": str(creator),
+                "source_url": video.get("url") or "https://coverr.co/",
+                "query": query,
+                "title": str(video.get("title") or ""),
+                "description": str(video.get("description") or ""),
+                "duration": duration,
+                "license": "Coverr free stock library",
+            })
+
+        ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+        _cache_put("coverr", query, target_w, target_h, ranked)
+        log(f"Coverr returned {len(ranked)} eligible free, non-AI video(s) for {query!r}")
+        return ranked
+    except Exception as exc:
+        log(f"Coverr footage search failed: {type(exc).__name__}: {str(exc)[:180]}")
+        return []
+
+
 def _best_pixabay_file(hit, target_w, target_h):
     files = [f for f in (hit.get("videos") or {}).values()
              if isinstance(f, dict) and f.get("url") and f.get("width") and f.get("height")]
@@ -772,10 +867,17 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
     queries = [query for query in (meta.get("broll"), meta.get("fallback")) if query]
-    for query in dict.fromkeys(queries):  # preserve order, remove duplicate fallback
+    for query_index, query in enumerate(dict.fromkeys(queries)):  # preserve order, remove duplicate fallback
         if time.monotonic() >= deadline:
             break
-        candidates = _pexels_video_search(query, target_w, target_h)
+        candidates = []
+        # One Coverr API request at most per scene keeps the free Demo tier
+        # inside its 50-requests/hour allowance; Pexels/Pixabay can try both briefs.
+        if query_index == 0:
+            candidates.extend(_coverr_video_search(query, target_w, target_h))
+        if time.monotonic() >= deadline:
+            break
+        candidates.extend(_pexels_video_search(query, target_w, target_h))
         if time.monotonic() >= deadline:
             break
         candidates.extend(_pixabay_video_search(query, target_w, target_h))
