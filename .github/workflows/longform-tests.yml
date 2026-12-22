@@ -12,6 +12,7 @@ on:
       - "scripts/tts_elevenlabs.py"
       - "scripts/test_elevenlabs_tts.py"
       - "scripts/test_longform_pipeline.py"
+      - "tests/test_longform_free_provider_policy.py"
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
       - "scripts/test_blog_quality.py"
@@ -89,6 +90,9 @@ jobs:
 
       - name: Long-form source, scheduler and media tests
         run: python scripts/test_longform_pipeline.py
+
+      - name: Zero-cost narration and provider policy tests
+        run: python tests/test_longform_free_provider_policy.py
 
       - name: YouTube channel routing tests
         run: python scripts/test_youtube_channel_routing.py
