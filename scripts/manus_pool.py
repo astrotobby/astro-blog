@@ -13,6 +13,7 @@ import os
 import re
 import time
 import threading
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -333,12 +334,25 @@ class ManusPool:
     def _save_state(self) -> None:
         with self._state_lock:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_file.with_suffix(self.state_file.suffix + ".tmp")
-            tmp.write_text(
-                json.dumps(self._state, ensure_ascii=False, sort_keys=True, indent=2),
-                encoding="utf-8",
-            )
-            tmp.replace(self.state_file)
+            payload = json.dumps(self._state, ensure_ascii=False, sort_keys=True, indent=2)
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self.state_file.parent,
+                    prefix=f".{self.state_file.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as stream:
+                    temporary_path = Path(stream.name)
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary_path, self.state_file)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
 
     def _run_task(
         self,
