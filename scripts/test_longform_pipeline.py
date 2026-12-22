@@ -1171,9 +1171,9 @@ class VisualManifestGateTests(unittest.TestCase):
     def test_motion_quality_gate_accepts_action_footage_and_motion_graphics(self):
         assets = [
             {"id": "pexels:action", "provider": "Pexels", "media_type": "video",
-             "visual_hashes": ["1234567890abcdef", "1234567890abcdee"]},
+             "visual_hashes": ["1111111111111111", "2222222222222222"]},
             {"id": "motion-graphics:scene", "provider": "motion-graphics", "media_type": "video",
-             "visual_hashes": ["fedcba0987654321", "fedcba0987654320"]},
+             "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
         ]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
             result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 2, assets)
