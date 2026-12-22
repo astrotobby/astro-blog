@@ -11,10 +11,30 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_video  # noqa: E402
-from longform_pipeline import _free_opencode_model_ids, _generate_text  # noqa: E402
+from longform_pipeline import (  # noqa: E402
+    _free_opencode_model_ids,
+    _generate_text,
+    configure_reliable_longform_render,
+)
 
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
+    def test_longform_render_disables_all_external_avatar_and_lipsync_dependencies(self):
+        cfg = {
+            "avatar": {"enabled": True},
+            "influencer": {
+                "enabled": True,
+                "require_lipsync": True,
+                "lipsync_backend": "musetalk",
+                "ltx": True,
+            },
+        }
+        configured = configure_reliable_longform_render(cfg)
+        self.assertFalse(configured["avatar"]["enabled"])
+        self.assertFalse(configured["influencer"]["enabled"])
+        self.assertFalse(configured["influencer"]["require_lipsync"])
+        self.assertEqual(configured["influencer"]["lipsync_backend"], "disabled")
+        self.assertFalse(configured["influencer"]["ltx"])
     def test_opencode_allowlist_keeps_only_explicit_free_models(self):
         raw = (
             "opencode/nemotron-3.5-lightning-free,"
