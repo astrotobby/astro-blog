@@ -110,5 +110,60 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(result["policy"], "global-zero-reuse")
 
 
+    def test_create_package_retries_engagement_revision_until_quality_gate_passes(self):
+        initial_narration = " ".join(["initial"] * 1300)
+        revision_one = " ".join(["improved"] * 1260)
+        revision_two = " ".join(["stronger"] * 1240)
+        initial_response = json.dumps({
+            "title": "A verified technology story",
+            "description": "A concise viewer-focused report.",
+            "tags": ["technology", "AI", "analysis"],
+            "narration": initial_narration,
+        })
+        weak_review = {
+            "hook": 8.0, "story_arc": 6.0, "retention": 6.5,
+            "pacing": 6.0, "specificity": 8.0, "payoff": 6.0,
+            "clarity": 8.0, "overall": 6.0,
+            "weaknesses": ["The middle sections drift away from the central story."],
+        }
+        passing_review = {
+            "hook": 8.0, "story_arc": 8.0, "retention": 8.0,
+            "pacing": 8.0, "specificity": 8.0, "payoff": 8.0,
+            "clarity": 8.0, "overall": 8.0, "weaknesses": [],
+        }
+        source = {
+            "publisher": "Example Publisher",
+            "published_at": "2026-12-20T00:00:00Z",
+            "title": "A sourced technology report",
+            "url": "https://news.example/story",
+            "article_text": "Verified details about the event and its consequences. " * 20,
+            "summary": "A corroborating source summary.",
+        }
+        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_text", return_value=initial_response):
+                with patch.object(
+                    pipeline, "review_narrative_engagement",
+                    side_effect=[weak_review, weak_review, passing_review],
+                ) as review:
+                    with patch.object(
+                        pipeline, "improve_narrative_engagement",
+                        side_effect=[
+                            (revision_one, len(revision_one.split())),
+                            (revision_two, len(revision_two.split())),
+                        ],
+                    ) as improve:
+                        package = pipeline.create_package(
+                            "digital_nomad",
+                            {"title": "A verified lead story", "url": "https://news.example/lead"},
+                            [source],
+                        )
+
+        self.assertEqual(review.call_count, 3)
+        self.assertEqual(improve.call_count, 2)
+        self.assertEqual(package["narration"], revision_two)
+        self.assertEqual(package["word_count"], 1240)
+
+
 if __name__ == "__main__":
     unittest.main()
