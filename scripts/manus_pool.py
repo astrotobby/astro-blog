@@ -772,9 +772,65 @@ class ManusPool:
         )
         narration = re.sub(r"\s+", " ", str(draft.get("narration") or "")).strip()
         word_count = len(narration.split())
-        if not min_words <= word_count <= max_words:
+        if word_count < min_words:
+            continuation_schema = {
+                "type": "object",
+                "properties": {"continuation": {"type": "string"}},
+                "required": ["continuation"],
+                "additionalProperties": False,
+            }
+            for continuation_number in range(1, 3):
+                missing_words = min_words - word_count
+                if missing_words <= 0:
+                    break
+                target_additions = min(500, max(220, missing_words + 160))
+                continuation_prompt = (
+                    "ROLE: LONG-FORM SCRIPT CONTINUATION WRITER. Return JSON with one field, "
+                    "continuation. Write at least the requested number of additional spoken words "
+                    "to append to the existing narration. Continue directly from its final sentence. "
+                    "Do not repeat the hook, timeline, paragraphs or points already covered. Add "
+                    "new concrete context, consequences, perspectives or supported details from "
+                    "the source excerpts. Never invent facts, quotes, dates, names, numbers or motives. "
+                    "Use natural spoken language. No headings, lists, stage directions, URLs, channel "
+                    "identity, branding or sign-off.\n\n"
+                    f"WRITE AT LEAST {target_additions} ADDITIONAL WORDS. "
+                    f"The current narration has {word_count} words; final minimum is {min_words}.\n\n"
+                    f"SOURCE AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
+                    f"VERIFIED SOURCE EXCERPTS: {writer_evidence}\n\n"
+                    f"EXISTING NARRATION ({word_count} words):\n{narration}"
+                )
+                expansion = self._run_task(
+                    role_accounts["script-draft"].account_number,
+                    f"{base}:script-expansion:{continuation_number}",
+                    f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
+                    continuation_prompt,
+                    continuation_schema,
+                )
+                continuation = re.sub(
+                    r"\s+", " ", str(expansion.get("continuation") or "")
+                ).strip()
+                if continuation:
+                    narration = f"{narration} {continuation}".strip()
+                    words = narration.split()
+                    if len(words) > max_words:
+                        clipped = " ".join(words[:max_words])
+                        sentence_end = max(
+                            clipped.rfind(". "), clipped.rfind("! "), clipped.rfind("? ")
+                        )
+                        if sentence_end >= int(len(clipped) * 0.70):
+                            clipped = clipped[:sentence_end + 1]
+                        narration = clipped
+                    word_count = len(narration.split())
+                if word_count >= min_words:
+                    break
+            if word_count < min_words:
+                raise ManusQualityError(
+                    f"Manus writer and two sourced continuations produced {word_count} words; "
+                    f"required at least {min_words}"
+                )
+        if word_count > max_words:
             raise ManusPoolError(
-                f"Manus writer produced {word_count} words; required {min_words}–{max_words}"
+                f"Manus writer produced {word_count} words; maximum is {max_words}"
             )
         if not str(draft.get("title") or "").strip() or not str(draft.get("description") or "").strip():
             raise ManusPoolError("Manus writer omitted a required title or description")
