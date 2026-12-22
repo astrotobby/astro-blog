@@ -415,6 +415,24 @@ def discover(channel,used_titles):
         "Last checks: "+"; ".join(diagnostics[-5:])
     )
 
+def _free_opencode_model_ids(configured: str) -> list[str]:
+    """Allow only explicitly free OpenCode model IDs; never infer a free tier."""
+    accepted = []
+    skipped = []
+    for raw in (configured or "").split(","):
+        candidate = raw.strip()
+        if not candidate:
+            continue
+        if candidate.casefold().endswith("-free"):
+            if candidate not in accepted:
+                accepted.append(candidate)
+        else:
+            skipped.append(candidate)
+    if skipped:
+        log("Skipping non-free OpenCode fallback model(s) to enforce the zero-cost policy")
+    return accepted
+
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
@@ -494,10 +512,10 @@ def _generate_text(prompt,system,model):
                 if opencode_key:
                     executable=shutil.which("opencode")
                     if executable:
-                        models=[x.strip() for x in env(
+                        models=_free_opencode_model_ids(env(
                             "OPENCODE_FALLBACK_MODELS",
-                            "opencode/nemotron-3.5-lightning-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-super-vl-free,opencode/beam-free,opencode/big-pickle",
-                        ).split(",") if x.strip()]
+                            "opencode/nemotron-3.5-lightning-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-super-vl-free,opencode/beam-free",
+                        ))
                         child_env=os.environ.copy()
                         child_env["OPENCODE_API_KEY"]=opencode_key
                         for opencode_model in models:
