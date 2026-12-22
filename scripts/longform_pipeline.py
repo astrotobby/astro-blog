@@ -1757,9 +1757,11 @@ def set_and_verify_thumbnail(yt, video_id, thumbnail_path):
         raise
 
 
-def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publish_now=False):
+def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publish_now=False,quality_check_only=False):
     if publish_now and dry_run:
         raise ValueError("--publish-now cannot be combined with --dry-run")
+    if quality_check_only and (dry_run or publish_now):
+        raise ValueError("--quality-check-only requires upload mode and cannot be combined with --publish-now")
     target=publish_time(channel,slot,target_date); key=make_job_id(channel,slot,target)
     ledger=load_ledger(); jobs=ledger.setdefault("jobs",{}); job=jobs.get(key)
     ledger["_active_job_id"] = key
@@ -1775,6 +1777,27 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 f"{key} already has an upload in state {job.get('status')!r}; "
                 "refusing to expose or duplicate an existing video."
             )
+    if job and job.get("status") == "quality_check_private":
+        if not quality_check_only:
+            raise RuntimeError(
+                f"{key} is a private quality-check upload; it remains unscheduled until reviewed. "
+                "Use a new slot for scheduled production."
+            )
+        yt, _, _, identity = yt_service(channel)
+        rows = yt.videos().list(part="status,snippet", id=job.get("video_id")).execute().get("items") or []
+        if not rows:
+            raise RuntimeError("Quality-check upload is no longer visible to its owning channel.")
+        current = rows[0]
+        status = current.get("status") or {}
+        snippet = current.get("snippet") or {}
+        if (
+            snippet.get("channelId") != identity["id"]
+            or status.get("privacyStatus") != "private"
+            or status.get("publishAt")
+        ):
+            raise RuntimeError("Quality-check upload is not private and unscheduled; refusing to change it.")
+        log(f"{key} verified as a private, unscheduled quality-check video: {job.get('url','')}")
+        return job
     if job and job.get("status") in ("scheduled","published"):
         log(f"{key} already scheduled: {job.get('url','')}"); return job
     if job and job.get("status")=="uploading":
@@ -1793,6 +1816,17 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 save_ledger(ledger,dry_run); return job
             if existing_status.get("privacyStatus")=="private" and not existing_status.get("publishAt"):
                 if job.get("thumbnail_verified"):
+                    if quality_check_only:
+                        job.update({
+                            "url": f"https://youtu.be/{job['video_id']}",
+                            "status": "quality_check_private",
+                            "quality_check_only": True,
+                            "privacy_status": "private",
+                            "reconciled": True,
+                            "quality_check_verified_at": datetime.now(timezone.utc).isoformat(),
+                        })
+                        save_ledger(ledger, dry_run)
+                        return job
                     scheduled=schedule_uploaded_video(yt,job["video_id"],target)
                     job.update({"url":f"https://youtu.be/{job['video_id']}",**scheduled,"status":"scheduled",
                                 "reconciled":True,"scheduled_at":datetime.now(timezone.utc).isoformat()})
@@ -1886,6 +1920,32 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     job["thumbnail_verified"]=True
     job["thumbnail_verified_at"]=datetime.now(timezone.utc).isoformat()
     save_ledger(ledger)
+    if quality_check_only:
+        rows = yt.videos().list(
+            part="status,snippet", id=uploaded["video_id"]
+        ).execute().get("items") or []
+        if len(rows) != 1:
+            raise RuntimeError("YouTube did not return the newly uploaded quality-check video")
+        remote = rows[0]
+        remote_status = remote.get("status") or {}
+        remote_snippet = remote.get("snippet") or {}
+        if remote_snippet.get("channelId") != identity["id"]:
+            raise RuntimeError("Quality-check upload belongs to a different YouTube channel")
+        if remote_status.get("privacyStatus") != "private" or remote_status.get("publishAt"):
+            raise RuntimeError("Quality-check upload must remain private with no scheduled publication")
+        job.update(
+            {
+                **uploaded,
+                "status": "quality_check_private",
+                "thumbnail_verified": True,
+                "quality_check_only": True,
+                "privacy_status": "private",
+                "quality_check_verified_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        save_ledger(ledger)
+        log(f"Quality-check upload verified PRIVATE and UNSCHEDULED: {uploaded['url']}")
+        return job
     if publish_now:
         publication = publish_uploaded_video_now(yt,uploaded["video_id"],channel)
         job.update(
@@ -1909,12 +1969,14 @@ def main():
     ap.add_argument("--dry-run",action="store_true",help="render, validate and verify channel, but never upload")
     ap.add_argument("--skip-render",action="store_true",help="research and script only")
     ap.add_argument("--publish-now",action="store_true",help="make this run's newly uploaded video public after processing and thumbnail QA")
+    ap.add_argument("--quality-check-only",action="store_true",help="upload the completed QA video as private and unscheduled; never add a publication time")
     args=ap.parse_args()
     try:
-        job=run_job(args.channel,args.slot,args.target_date,args.dry_run,args.skip_render,args.publish_now)
+        job=run_job(args.channel,args.slot,args.target_date,args.dry_run,args.skip_render,args.publish_now,args.quality_check_only)
         print(json.dumps({"job_id":job.get("job_id"),"status":job.get("status"),"channel":job.get("channel_title"),
           "owner_account":job.get("owner_account"),"title":job.get("title"),"url":job.get("url"),
           "video_id":job.get("video_id"),"workflow_run_id":job.get("workflow_run_id"),
+          "quality_check_only":job.get("quality_check_only",False),"privacy_status":job.get("privacy_status"),
           "publish_at":job.get("publish_at"),"published_at":job.get("published_at"),"media":job.get("media")},indent=2,ensure_ascii=False))
         return 0
     except Exception as exc:
