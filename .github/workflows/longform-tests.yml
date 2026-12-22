@@ -72,7 +72,7 @@ jobs:
 
       - name: Compile changed Python modules
         run: |
-          python -m py_compile scripts/agnes_video.py \
+          python -m py_compile scripts/manus_pool.py \
             scripts/longform_pipeline.py \
             scripts/build_script.py \
             scripts/generate_video.py \
@@ -92,8 +92,8 @@ jobs:
       - name: NVIDIA Magpie word-timed voice tests
         run: python -m unittest discover -s scripts -p "test_nvidia_riva_tts.py" -v
 
-      - name: Bounded Agnes Video 2.5 Flash API contract tests
-        run: python scripts/test_agnes_video.py
+      - name: Four-account Manus Lite API contract tests
+        run: python scripts/test_manus_pool.py
 
       - name: Long-form source, scheduler and media tests
         run: python scripts/test_longform_pipeline.py
