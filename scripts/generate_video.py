@@ -672,6 +672,13 @@ def _pixabay_video_search(query, target_w, target_h):
         return []
 
 
+def _longform_motion_required() -> bool:
+    """True when a production must use moving footage or generated motion graphics."""
+    return os.environ.get("AI_GEMS_LONGFORM_REQUIRE_MOTION", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def _parse_scene_meta(prompt: str) -> dict:
     """Read compact metadata appended by build_script.py while retaining safe defaults."""
     meta = {
@@ -681,6 +688,7 @@ def _parse_scene_meta(prompt: str) -> dict:
         "broll": "",
         "fallback": "",
         "stat": "",
+        "beat": "",
     }
     scene_match = re.search(r"scene_type:(\w+)\|kb:(\w+)\|dur:([\d.]+)", prompt or "")
     if scene_match:
@@ -690,7 +698,7 @@ def _parse_scene_meta(prompt: str) -> dict:
             meta["dur_mult"] = float(scene_match.group(3))
         except ValueError:
             pass
-    for key in ("broll", "fallback", "stat"):
+    for key in ("broll", "fallback", "stat", "beat"):
         match = re.search(rf"(?:^|\|){key}:([^|]+)", prompt or "")
         if match:
             meta[key] = " ".join(match.group(1).split()).strip()
@@ -767,6 +775,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 provenance = {key: candidate[key] for key in ("id", "provider", "creator", "source_url", "query")}
                 provenance["scene"] = index
                 provenance["variant"] = variant
+                provenance["media_type"] = "video"
                 log(f"scene {index} [{variant}] -> {candidate['provider']} footage for {query!r}")
                 # A second angle on the same idea lets long scenes cut between shots
                 # instead of sitting on one clip for 6+ seconds.
@@ -784,6 +793,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         alt_prov = {key: alt[key] for key in ("id", "provider", "creator", "source_url", "query")}
                         alt_prov["scene"] = index
                         alt_prov["variant"] = variant
+                        alt_prov["media_type"] = "video"
                         meta["alt"], meta["alt_source"] = alt_destination, alt_prov
                         break
                 return destination, provenance
@@ -1753,7 +1763,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     run_identity = _visual_run_identity()
     if context_title:
         meta["topic_context"] = context_title
-    if force_original:
+    if force_original and not _longform_motion_required():
         # The last retry uses the renderer's own original artwork instead of
         # repeatedly asking stock providers for images that are perceptually
         # similar to the global history. The normal pHash gate still decides
@@ -1784,6 +1794,38 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
         index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
     if video_asset:
         return video_asset, meta, provenance
+
+    if _longform_motion_required():
+        try:
+            from motion_cards import render_motion_scene
+
+            motion_asset = render_motion_scene(
+                index, meta, target_w, target_h, variant, context_title
+            )
+            if not motion_asset or not _is_video_valid(Path(motion_asset)):
+                raise RuntimeError("HyperFrames did not return a valid moving MP4")
+            motion_meta = dict(meta)
+            motion_meta.update({"card": True, "motion_graphic": True})
+            motion_source = {
+                "id": f"motion-graphics:{run_identity}:{variant}:{index}",
+                "provider": "motion-graphics",
+                "creator": "locally rendered",
+                "source_url": "local:hyperframes-motion-graphics",
+                "query": meta.get("beat") or meta.get("broll") or context_title,
+                "scene": index,
+                "variant": variant,
+                "media_type": "video",
+            }
+            log(
+                f"scene {index + 1}: no usable stock clip; rendered a fully animated "
+                "motion-graphics scene instead of a still image"
+            )
+            return Path(motion_asset), motion_meta, motion_source
+        except Exception as exc:
+            raise RuntimeError(
+                f"Scene {index + 1} has no real action footage and its animated "
+                f"motion-graphics fallback failed: {type(exc).__name__}: {str(exc)[:220]}"
+            ) from exc
 
     destination = OUT / f"scene_{index:02d}_{variant}.jpg"
     destination.unlink(missing_ok=True)
@@ -2128,6 +2170,11 @@ def _motion_filter(kind, width, height, duration):
     """Camera move for one shot: smooth push/pull via per-frame scale, or a pan."""
     d = max(duration, 0.2)
     p = f"min(t/{d:.3f}\\,1)"
+    if kind == "none":
+        return (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
+            f"crop={width}:{height}"
+        )
     if kind in ("push_in", "pull_out", "punch", "push_in_slow"):
         z0, z1 = {"push_in": (1.04, 1.14), "pull_out": (1.16, 1.04),
                   "punch": (1.24, 1.08), "push_in_slow": (1.02, 1.08)}[kind]
@@ -2154,10 +2201,16 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
     for index, ((asset, meta), (start, end)) in enumerate(zip(scene_assets, windows)):
         target = 1.7 if meta.get("scene_type") == "HOOK" else shot_seconds
         pieces = max(1, int(round((end - start) / target)))
-        if meta.get("card"):
-            # A motion card is one continuous animation: never split, offset or swapped.
-            shots.append({"scene": index, "shot": 0, "asset": asset, "motion": "push_in_slow",
-                          "card": True, "start": start, "end": end})
+        if meta.get("card") or meta.get("motion_graphic"):
+            # Preserve actual animated frames; split long scenes at the edit cadence
+            # and seek into the source animation rather than freezing or Ken-Burns zooming it.
+            step = (end - start) / pieces
+            for j in range(pieces):
+                shots.append({
+                    "scene": index, "shot": j, "asset": asset, "motion": "none",
+                    "card": True, "source_offset": j * step,
+                    "start": start + j * step, "end": start + (j + 1) * step,
+                })
             continue
         step = (end - start) / pieces
         for j in range(pieces):
@@ -2203,15 +2256,21 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
             source_duration = ffprobe_duration(asset)
             cmd = ["ffmpeg", "-y", "-v", "error"]
             if shot.get("card"):
-                cmd += ["-i", str(asset)]          # play from frame 0; tpad holds the end
+                source_offset = float(shot.get("source_offset", 0.0))
+                available = max(source_duration - seconds - 0.05, 0.0)
+                if available > 0:
+                    source_offset = source_offset % available
+                    cmd += ["-ss", f"{source_offset:.3f}", "-i", str(asset)]
+                else:
+                    cmd += ["-stream_loop", "-1", "-i", str(asset)]
             elif source_duration > seconds + 0.3:
                 available = max(source_duration - seconds - 0.1, 0.01)
                 offset = (shot["scene"] * 1.618 + shot["shot"] * 2.35) % available
                 cmd += ["-ss", f"{offset:.3f}", "-i", str(asset)]
             else:
                 cmd += ["-stream_loop", "-1", "-i", str(asset)]
-            hold = "tpad=stop_mode=clone:stop_duration=30," if shot.get("card") else ""
-            video_filter = (f"{hold}fps={fps},{_motion_filter(shot['motion'], width, height, seconds)},"
+            # Never freeze the last card frame: animated clips are played/looped as video.
+            video_filter = (f"fps={fps},{_motion_filter(shot['motion'], width, height, seconds)},"
                             f"setsar=1,format=yuv420p")
             run(cmd + ["-vf", video_filter, "-frames:v", str(frames), *_encode_args(fps), str(segment)])
         else:
