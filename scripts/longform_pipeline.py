@@ -843,6 +843,9 @@ Source bundle:
 Return ONLY valid JSON: title, description, tags (array), narration (string).
 Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items.
 Narration must be 1,200-1,900 spoken words, target about 1,550, absolute minimum 1,100.
+Never say or display any channel, publisher, creator, project, or brand name. In particular,
+do not mention Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS.
+No branded greeting, sign-off, slogan, logo, watermark, or "welcome to this channel" line.
 Build a complete 8–15 minute episode as eight fully developed spoken segments: hook and stakes (about 100 words),
 verified event and timeline (about 225), context and background (about 225), key people and organisations (about 150),
 verified specifics and examples (about 300), competing perspectives and analysis (about 200), why it matters and
@@ -1501,17 +1504,14 @@ def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_
         for x in range(1280):
             alpha = int(190 * max(0, 1 - x / 1280) ** 0.72)
             draw.line((x, 0, x, 720), fill=(5, 9, 18, alpha))
-        draw.rounded_rectangle(
-            (48, 48, 420, 104), radius=18,
-            fill=(255, 255, 255, 35), outline=(255, 255, 255, 100), width=2,
-        )
         font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        small = ImageFont.truetype(font_path, 25)
-        draw.text(
-            (72, 62), "ASTRO TOBBY" if channel == "astrotobby" else "DIJITOL NOMAD",
-            font=small, fill=(255, 255, 255, 255),
+        # Thumbnails are deliberately unbranded: no channel name, logo,
+        # project label, watermark, or publisher stamp.
+        clean_title = re.sub(
+            r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai-gems)\b",
+            "", str(title),
         )
-        label = " ".join(re.findall(r"[A-Za-z0-9$%']+", title.upper())[:7])
+        label = " ".join(re.findall(r"[A-Za-z0-9$%']+", clean_title.upper())[:7])
         font = ImageFont.truetype(font_path, 66)
         while draw.textbbox((0, 0), label, font=font, stroke_width=1)[2] > 900 and font.size > 38:
             font = ImageFont.truetype(font_path, font.size - 3)
