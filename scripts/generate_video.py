@@ -1793,7 +1793,23 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     video_asset, provenance = _fetch_video_asset(
         index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
     if video_asset:
-        return video_asset, meta, provenance
+        if _longform_motion_required():
+            sampled_hashes = _visual_hashes(Path(video_asset))
+            if len(set(sampled_hashes)) < 2:
+                log(
+                    f"scene {index + 1}: stock MP4 has no detectable frame movement; "
+                    "switching to animated motion graphics"
+                )
+                Path(video_asset).unlink(missing_ok=True)
+                if meta.get("alt") and Path(meta["alt"]).exists():
+                    Path(meta["alt"]).unlink(missing_ok=True)
+                meta.pop("alt", None)
+                meta.pop("alt_source", None)
+                video_asset, provenance = None, None
+            else:
+                return video_asset, meta, provenance
+        else:
+            return video_asset, meta, provenance
 
     if _longform_motion_required():
         try:
