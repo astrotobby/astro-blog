@@ -394,6 +394,16 @@ def _has_sufficient_longform_evidence(sources, min_chars=6000):
     evidence_chars = sum(len(text) for text in independent.values())
     return len(independent) >= 2 and evidence_chars >= max(6000, int(min_chars))
 
+
+def _is_strong_topic_match(lead_title, candidate_title):
+    """Reject weak overlaps where unrelated stories share only a broad category word."""
+    lead_tokens = _tokens(lead_title)
+    candidate_tokens = _tokens(candidate_title)
+    shared = len(lead_tokens & candidate_tokens)
+    return similarity(candidate_title, lead_title) >= 0.28 or shared >= 3
+
+
+
 def discover(channel,used_titles):
     profile=CHANNELS[channel]
     candidates={}
@@ -435,11 +445,10 @@ def discover(channel,used_titles):
             for row in ranked:
                 if row["url"]==lead["url"] or _age(row)>30*24 or row.get("source_type")=="commentary":
                     continue
-                shared=len(lead_tokens & _tokens(row["title"]))
                 # Two generic overlap words ("music", "AI", "technology") do not
                 # establish corroboration. Related reports must share a specific
                 # entity/topic or have substantially stronger title-token overlap.
-                if similarity(row["title"],lead["title"])>=.28 or shared>=3:
+                if _is_strong_topic_match(lead["title"], row["title"]):
                     related.append(row)
             return related
 
