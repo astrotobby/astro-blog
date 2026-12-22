@@ -90,7 +90,7 @@ class FakeSession:
                         "structured_output_result": {
                             "success": False,
                             "value": None,
-                            "error": "I can't audit the reports without reading the attachment, and the instructions prohibit using tools to access it.",
+                            "error": "The source reports needed for the audit are absent from the visible message.",
                         },
                     },
                     {
