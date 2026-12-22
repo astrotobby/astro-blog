@@ -1,0 +1,289 @@
+"""Tests for the four-account Manus Lite orchestration."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import requests
+
+from manus_pool import (
+    ManusAccount,
+    ManusPool,
+    ManusPoolError,
+    ManusSubmissionUnknown,
+    ManusTaskWaiting,
+    PROFILE,
+)
+
+
+class FakeResponse:
+    def __init__(self, payload=None, status_code=200, text=""):
+        self.payload = payload or {}
+        self.status_code = status_code
+        self.text = text
+
+    def json(self):
+        return self.payload
+
+
+class FakeSession:
+    def __init__(self, account_number, result=None, active=None, post_timeout=False, waiting=False):
+        self.account_number = account_number
+        self.result = result or {}
+        self.active = active or []
+        self.post_timeout = post_timeout
+        self.waiting = waiting
+        self.headers = {}
+        self.calls = []
+        self.created = 0
+        self.balance = 300
+
+    def request(self, method, url, params=None, json=None, timeout=None):
+        self.calls.append((method, url, params, json, timeout))
+        if url.endswith("/usage.availableCredits"):
+            return FakeResponse({
+                "ok": True,
+                "total_credits": self.balance,
+                "refresh_credits": min(self.balance, 300),
+                "max_refresh_credits": 300,
+                "next_refresh_time": "1767225600",
+            })
+        if url.endswith("/task.list"):
+            return FakeResponse({"ok": True, "data": self.active})
+        if url.endswith("/task.create"):
+            self.created += 1
+            if self.post_timeout:
+                raise requests.Timeout("lost response")
+            return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}"})
+        if url.endswith("/task.listMessages"):
+            if self.waiting:
+                messages = [{
+                    "type": "status_update",
+                    "status_update": {
+                        "agent_status": "waiting",
+                        "status_detail": {"waiting_for_event_type": "messageAskUser"},
+                    },
+                }]
+            else:
+                messages = [
+                    {
+                        "type": "structured_output_result",
+                        "structured_output_result": {
+                            "success": True, "value": self.result, "error": None,
+                        },
+                    },
+                    {
+                        "type": "status_update",
+                        "status_update": {"agent_status": "stopped"},
+                    },
+                ]
+            return FakeResponse({"ok": True, "messages": messages})
+        if url.endswith("/task.detail"):
+            return FakeResponse({
+                "ok": True,
+                "task": {
+                    "id": f"task-{self.account_number}",
+                    "status": "stopped",
+                    "has_running_background_jobs": False,
+                    "credit_usage": 18,
+                },
+            })
+        raise AssertionError(f"Unexpected API call: {method} {url}")
+
+
+def sample_results():
+    return {
+        1: {
+            "supported_facts": ["The board approved the change, according to Source 1."],
+            "chronology": ["The event occurred before the report was published."],
+            "conflicts_or_unknowns": [],
+            "critical_context": ["The source does not establish the long-term outcome."],
+        },
+        2: {
+            "hook": "A concrete consequence has already reached the audience.",
+            "central_question": "What changed and who is affected?",
+            "movements": ["Hook", "Timeline", "Mechanism", "Consequences", "Unknowns", "Payoff"],
+            "payoff": "Explain the next verifiable milestone.",
+            "avoid_repeating": ["Do not repeat the opening contrast."],
+        },
+        3: {
+            "title": "A Verified Technology Decision",
+            "description": "What changed, why it matters, and what happens next.",
+            "tags": ["technology", "analysis", "news", "software", "AI", "business", "research", "explainer"],
+            "narration": " ".join(["verified"] * 1800),
+        },
+        4: {
+            "hook": 8.0,
+            "story_arc": 8.0,
+            "retention": 8.0,
+            "pacing": 8.0,
+            "specificity": 8.0,
+            "payoff": 8.0,
+            "clarity": 8.0,
+            "overall": 8.0,
+            "weaknesses": [],
+            "unsupported_claims": [],
+            "repeated_ideas": [],
+        },
+    }
+
+
+class ManusAccountTests(unittest.TestCase):
+    def test_create_task_always_uses_lite_private_no_connector_mode(self):
+        result = sample_results()[1]
+        session = FakeSession(1, result=result)
+        account = ManusAccount(
+            1, "private-test-key", session=session, sleep=lambda _: None,
+            monotonic=lambda: 0,
+        )
+        task_id = account.create_task(
+            "Source audit",
+            "Review these supplied sources only.",
+            {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        )
+        self.assertEqual(task_id, "task-1")
+        create_call = next(call for call in session.calls if call[1].endswith("/task.create"))
+        body = create_call[3]
+        self.assertEqual(body["agent_profile"], PROFILE)
+        self.assertFalse(body["interactive_mode"])
+        self.assertTrue(body["clear_connectors"])
+        self.assertEqual(body["share_visibility"], "private")
+        self.assertEqual(create_call[1], "https://api.manus.ai/v2/task.create")
+
+    def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
+        results = sample_results()
+        with tempfile.TemporaryDirectory() as directory:
+            state_file = Path(directory) / "manus_tasks.json"
+            accounts = [
+                ManusAccount(
+                    number,
+                    f"secret-{number}",
+                    session=FakeSession(number, result=results[number]),
+                    sleep=lambda _: None,
+                    monotonic=lambda: 0,
+                )
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=state_file)
+            package = pool.generate_longform_package(
+                "digital_nomad",
+                {"title": "A verified technology decision", "url": "https://example.com/lead"},
+                [{
+                    "publisher": "Example Publisher",
+                    "published_at": "2026-12-20T00:00:00Z",
+                    "title": "A sourced report",
+                    "url": "https://example.com/source",
+                    "article_text": "The board approved the change. It will take effect next month.",
+                }],
+            )
+            self.assertEqual(package["model"], "Manus API v2 / Manus 2.0 Lite")
+            self.assertEqual(package["word_count"], 1800)
+            self.assertEqual(package["manus"]["accounts"], [
+                "account-1", "account-2", "account-3", "account-4"
+            ])
+            self.assertEqual(package["review"]["overall"], 8.0)
+            self.assertEqual(len(package["tags"]), 8)
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(len(state["tasks"]), 4)
+            for number, account in enumerate(accounts, 1):
+                self.assertEqual(account.session.created, 1)
+                self.assertEqual(
+                    state["accounts"][f"account-{number}"]["total_credits"], 300
+                )
+                self.assertTrue(
+                    all(f"secret-{number}" not in json.dumps(state).split())
+                )
+            self.assertNotIn("secret-1", state_file.read_text(encoding="utf-8"))
+
+    def test_existing_running_task_prevents_new_submission(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "manual-task", "status": "running"}],
+        )
+        account = ManusAccount(1, "secret", session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(
+                [
+                    account,
+                    ManusAccount(2, "s2", session=FakeSession(2)),
+                    ManusAccount(3, "s3", session=FakeSession(3)),
+                    ManusAccount(4, "s4", session=FakeSession(4)),
+                ],
+                state_file=Path(directory) / "state.json",
+            )
+            with self.assertRaisesRegex(ManusPoolError, "already has an active"):
+                pool._run_task(
+                    1, "episode:source-audit", "Source audit", "Prompt",
+                    {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+                )
+        self.assertEqual(session.created, 0)
+
+    def test_unknown_create_timeout_is_quarantined_and_never_retried(self):
+        session = FakeSession(1, post_timeout=True)
+        account = ManusAccount(1, "secret", session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(
+                [
+                    account,
+                    ManusAccount(2, "s2", session=FakeSession(2)),
+                    ManusAccount(3, "s3", session=FakeSession(3)),
+                    ManusAccount(4, "s4", session=FakeSession(4)),
+                ],
+                state_file=Path(directory) / "state.json",
+            )
+            args = (
+                1, "episode:source-audit", "Source audit", "Prompt",
+                {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            )
+            with self.assertRaises(ManusSubmissionUnknown):
+                pool._run_task(*args)
+            with self.assertRaises(ManusSubmissionUnknown):
+                pool._run_task(*args)
+        self.assertEqual(session.created, 1)
+
+    def test_waiting_task_is_not_auto_confirmed(self):
+        session = FakeSession(1, waiting=True)
+        account = ManusAccount(
+            1, "secret", session=session, sleep=lambda _: None, monotonic=lambda: 0,
+        )
+        with self.assertRaises(ManusTaskWaiting):
+            account.wait_for_result("task-1")
+        self.assertFalse(any(call[1].endswith("/task.confirmAction") for call in session.calls))
+
+    def test_low_credit_balance_respects_reserve(self):
+        session = FakeSession(1, result=sample_results()[1])
+        session.balance = 20
+        account = ManusAccount(1, "secret", session=session, reserve_credits=25)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(
+                [
+                    account,
+                    ManusAccount(2, "s2", session=FakeSession(2)),
+                    ManusAccount(3, "s3", session=FakeSession(3)),
+                    ManusAccount(4, "s4", session=FakeSession(4)),
+                ],
+                state_file=Path(directory) / "state.json",
+            )
+            with self.assertRaisesRegex(ManusPoolError, "keeping a 25-credit reserve"):
+                pool._run_task(
+                    1, "episode:source-audit", "Source audit", "Prompt",
+                    {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+                )
+        self.assertEqual(session.created, 0)
+
+    def test_partial_environment_configuration_does_not_enable_pool(self):
+        import os
+        from unittest.mock import patch
+
+        values = {f"MANUS_API_KEY_{i}": f"key-{i}" for i in range(1, 4)}
+        values["MANUS_API_KEY_4"] = ""
+        with patch.dict(os.environ, values, clear=False):
+            self.assertFalse(ManusPool.is_configured())
+            self.assertIsNone(ManusPool.from_env())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
