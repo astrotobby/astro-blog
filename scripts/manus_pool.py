@@ -1074,6 +1074,7 @@ class ManusPool:
                 continuation = re.sub(
                     r"\s+", " ", str(expansion.get("continuation") or "")
                 ).strip()
+                engagement_expansions += 1
                 if continuation:
                     revised_narration = f"{revised_narration} {continuation}".strip()
                     if len(revised_narration.split()) > max_words:
@@ -1090,7 +1091,6 @@ class ManusPool:
                     revised_words = len(revised_narration.split())
                 if revised_words >= min_words:
                     break
-                engagement_expansions += 1
 
             if not min_words <= revised_words <= max_words:
                 raise ManusQualityError(
