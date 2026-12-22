@@ -43,9 +43,9 @@ ANTHROPIC_REQUEST_TIMEOUT = 120
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
- "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("06:00","09:20","12:40","16:00","19:20"),"fresh":72,
+ "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00"),"fresh":72,
    "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d']},
- "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("07:40","11:00","14:20","17:40","21:00"),"fresh":168,
+ "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("12:00","18:00"),"fresh":168,
    "queries":['("artificial intelligence" OR AI OR automation OR software OR technology OR developer) when:7d','("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) when:7d']}
 }
 
@@ -846,7 +846,7 @@ ENGAGEMENT_DIMENSIONS = (
     "hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity",
 )
 ENGAGEMENT_PASS_SCORE = 7.5
-ENGAGEMENT_MAX_REVISIONS = 3
+ENGAGEMENT_MAX_REVISIONS = 5
 
 
 def review_narrative_engagement(narration, story_title, model, system):
@@ -924,7 +924,12 @@ retention. Open immediately with the most compelling supported detail or consequ
 no channel introduction and no slow preamble. Make the stakes clear early. Build a strong story arc,
 use specific examples, vary sentence rhythm, create natural forward momentum with meaningful
 questions and mini-payoffs, then resolve the central question with a satisfying ending.
-Remove repeated points, filler, empty hype, clichés and robotic transitions. Do not invent facts,
+For pacing, remove repeated explanations and repeated legal/attribution disclaimers after one clear
+upfront framing note. Do not stack rhetorical-question openings or turn every paragraph into a
+teaser; replace them with concise transitions that add new information. Alternate short impact
+sentences with fuller explanation, and ensure each paragraph advances the story. Prefer a tighter
+1,200-1,500-word result over padding. Remove filler, empty hype, clichés and robotic transitions.
+Do not invent facts,
 dates, numbers, quotations, motives, or events. Preserve uncertainty when sources disagree.
 Do not turn it into bullet points, headings, chapters, stage directions or a list.
 Do not mention or display the creator's own channel/project identity: Astro Tobby,
@@ -1074,8 +1079,13 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             f"{ENGAGEMENT_MAX_REVISIONS}: overall={review['overall']:.1f}/10; "
             f"weak dimensions={weak_dimensions or 'none'}"
         )
+        editorial_feedback = list(review["weaknesses"])
+        editorial_feedback.extend(
+            f"{key} scored {review[key]:.1f}/10; raise this dimension to at least 7/10."
+            for key in weak_dimensions
+        )
         narration, words = improve_narrative_engagement(
-            narration, lead["title"], sources, review["weaknesses"], model, system
+            narration, lead["title"], sources, editorial_feedback, model, system
         )
     else:
         raise RuntimeError("Narration engagement review ended without a pass result")
