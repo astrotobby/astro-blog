@@ -1571,6 +1571,9 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             f"Visual integrity gate: expected at least {scene_count} scene records, "
             f"received {len(stock_sources) if isinstance(stock_sources, list) else 'invalid manifest'}"
         )
+    require_real_visuals = str(
+        os.environ.get("AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS", "")
+    ).strip().lower() in {"1", "true", "yes", "on"}
     seen_ids = set()
     fingerprint_owner = {}
     accepted_visuals = []
@@ -1579,6 +1582,11 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
         hashes = asset.get("visual_hashes") or []
         if not asset_id or not hashes:
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
+        provider = str(asset.get("provider") or "").strip().casefold()
+        if require_real_visuals and provider == "original editorial artwork":
+            raise RuntimeError(
+                f"Visual integrity gate: generic editorial template art is forbidden in production (asset {asset_id})"
+            )
         if asset_id in seen_ids:
             raise RuntimeError(f"Visual integrity gate: asset {asset_id} appears more than once in this render")
         seen_ids.add(asset_id)
@@ -1839,7 +1847,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=configure_reliable_longform_render(load_config())
-    cfg["visuals"]["scenes"]=28; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=6.5
+    cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=5.0
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False; cfg["motion_cards"]["enabled"]=False
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
