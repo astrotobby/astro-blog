@@ -1110,6 +1110,34 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertEqual(hashes, ["1234567890abcdef"])
 
 
+class ProductionVisualQualityGateTests(unittest.TestCase):
+    def test_production_refuses_generic_editorial_filler_when_real_visuals_are_required(self):
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_fetch_video_asset", return_value=(None, None)),
+                patch.object(generate_video, "_fetch_openverse_scene", return_value=(None, None)),
+                patch.object(generate_video, "_fetch_commons_scene", return_value=(None, None)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video.requests, "get",
+                             return_value=SimpleNamespace(status_code=402, content=b"")),
+                patch.object(generate_video.time, "sleep"),
+                patch.object(generate_video, "POLLINATIONS_ATTEMPTS", 1),
+                patch.object(generate_video, "_render_original_editorial_visual") as editorial,
+                patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing generic template art"):
+                    generate_video._fetch_scene(
+                        0,
+                        "scene_type:EXPLAIN|broll:documentary research lab|fallback:science laboratory",
+                        1280, 720, "strict-visual-test", None,
+                        set(), set(), set(), "horizontal", "A research story",
+                    )
+            editorial.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
 
