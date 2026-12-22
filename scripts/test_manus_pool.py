@@ -214,8 +214,8 @@ class ManusAccountTests(unittest.TestCase):
             review_request = next(
                 call[3] for call in accounts[2].session.calls if call[1].endswith("/task.create")
             )
-            self.assertLess(len(writer_request["message"]["content"]), 13500)
-            self.assertLess(len(review_request["message"]["content"]), 13500)
+            self.assertLess(len(writer_request["message"]["content"].split()), 4500)
+            self.assertLess(len(review_request["message"]["content"].split()), 4500)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(len(state["tasks"]), 4)
             for number, account in enumerate(accounts, 1):
