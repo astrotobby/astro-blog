@@ -127,7 +127,7 @@ def _page(card_id, w, h, body, script):
 <body>
 <div id="stage" data-composition-id="{card_id}" data-start="0" data-width="{w}" data-height="{h}">
 {body}
-<script src="../../../.hyperframes/node_modules/gsap/dist/gsap.min.js"></script>
+<script src="gsap.min.js"></script>
 <script>
 const tl = gsap.timeline({{paused: true}});
 {script}
@@ -320,6 +320,11 @@ def render_card(card_id, page_html, out_path):
     project = OUT / f"_card_{card_id}"
     shutil.rmtree(project, ignore_errors=True)
     project.mkdir(parents=True)
+    gsap_bundle = HF_DIR / "node_modules" / "gsap" / "dist" / "gsap.min.js"
+    if not gsap_bundle.is_file():
+        log("motion cards: local GSAP bundle is missing; refusing a non-animated card render")
+        return None
+    shutil.copy2(gsap_bundle, project / "gsap.min.js")
     (project / "index.html").write_text(page_html, encoding="utf-8")
     cmd = [str(cli), "render", "-c", "index.html", "-o", str(out_path)]
     r = subprocess.run(cmd, cwd=project, capture_output=True, text=True, timeout=600)
