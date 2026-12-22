@@ -17,10 +17,10 @@ The renderer follows this order for each narration scene:
 
 1. **Classify the scene** as `HOOK`, `ESTABLISH`, `EXPLAIN`, `TENSION`, `DATA`, `PAYOFF`, or `CTA`.
 2. **Generate a concrete B-roll brief** from the spoken segment and the detected topic category. For example, an LLM-infrastructure statement becomes `data center servers`; a finance statement becomes `financial data charts screen`; and a medical diagnosis statement becomes `doctor reviewing tablet`.
-3. **Search Pexels first**, ranking candidates by fit to the target aspect ratio and practical HD resolution. Pexels documents video search through its authorized REST API. [1]
-4. **Use Pixabay only as a ranked fallback** if Pexels has no suitable unique clip. Pixabay exposes video search and metadata through its REST API. [2]
+3. **Search Pexels and Coverr for real stock video**, ranking candidates by semantic relevance, visible action, aspect ratio, and practical HD resolution. Use authorized provider APIs and respect rate limits.
+4. **Use Pixabay conservatively**, only where the intended use complies with its API terms. Do not run systematic bulk-download searches or bypass provider limits. Cache permitted search results and reuse cached metadata rather than repeatedly downloading assets.
 5. **Prevent duplicate footage within a master.** A selected provider clip ID is not reused for another scene in the same vertical or horizontal cut.
-6. **Use a still-image fallback only when both footage providers fail.** The fallback keeps a render resilient, but a successful production run should be primarily moving footage.
+6. **Never use a still-image fallback in long-form production.** If the approved stock-video providers cannot supply a unique, relevant clip with visible movement, fail that episode. AI-generated stills, licensed photographs, slideshows, Ken Burns motion, motion cards, and abstract graphics are not substitutes for footage.
 7. **Retain provenance.** The source, contributor, query, scene, and master variant are saved in `render.json`; used clips are summarized in the YouTube description as a compact credit block.
 8. **Cache provider search results for 24 hours** in the pipeline state directory. This bounds repeated requests and aligns particularly well with Pixabay’s API caching expectations. [2]
 
@@ -30,7 +30,7 @@ The renderer follows this order for each narration scene:
 | Composition | Portrait and horizontal masters source independently. | Avoids taking a single landscape clip and aggressively cropping it into an unusable vertical or vice versa. |
 | Motion variety | Scene-specific candidates and duplicate blocking. | Reduces visual repetition that makes automated videos feel templated. |
 | Pacing | Scene duration is weighted by semantic role. | Hooks and tension beats move faster; data and payoff beats have time to land. |
-| Information design | Captions, hook card, data lower thirds, and end card are burned into the master. | Supports silent viewing and makes key claims more memorable. |
+| On-screen text | Only accurate, narration-aligned captions and indispensable topic-specific labels are permitted. No channel names, logos, branding, unrelated labels, hook cards, or decorative end cards. | Keeps the video focused and unbranded. |
 | Audio polish | A locally committed royalty-free music bed loops beneath the voice and is sidechain-ducked. | Adds energy without compromising voice clarity. |
 
 ## Editorial Rules for Scene Matching
@@ -71,7 +71,7 @@ Before enabling or approving a new content category, inspect one full vertical a
 | Text readability | Captions and data lower thirds remain legible on a phone at normal viewing size. |
 | Audio | Voice is always clear above music; music does not begin or end abruptly. |
 | Repetition | No stock clip repeats within one master, and adjacent scenes are not visually identical. |
-| CTA | End card gives the blog destination and a clear platform-appropriate action. |
+| CTA | Any call to action is spoken naturally; do not add a branded or unrelated visual end card. |
 | Source hygiene | `render.json` contains source records and the YouTube description contains footage credits when stock clips were used. |
 
 Run these local checks before pushing pipeline changes:
