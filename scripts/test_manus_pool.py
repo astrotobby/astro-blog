@@ -29,9 +29,14 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, account_number, result=None, active=None, post_timeout=False, waiting=False):
+    def __init__(
+        self, account_number, result=None, result_sequence=None, active=None,
+        post_timeout=False, waiting=False,
+    ):
         self.account_number = account_number
         self.result = result or {}
+        self.result_sequence = list(result_sequence or [])
+        self.current_result = self.result
         self.active = active or []
         self.post_timeout = post_timeout
         self.waiting = waiting
@@ -54,9 +59,11 @@ class FakeSession:
             return FakeResponse({"ok": True, "data": self.active})
         if url.endswith("/task.create"):
             self.created += 1
+            if self.result_sequence:
+                self.current_result = self.result_sequence.pop(0)
             if self.post_timeout:
                 raise requests.Timeout("lost response")
-            return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}"})
+            return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}-{self.created}"})
         if url.endswith("/task.listMessages"):
             if self.waiting:
                 messages = [{
@@ -71,7 +78,7 @@ class FakeSession:
                     {
                         "type": "structured_output_result",
                         "structured_output_result": {
-                            "success": True, "value": self.result, "error": None,
+                            "success": True, "value": self.current_result, "error": None,
                         },
                     },
                     {
@@ -84,7 +91,7 @@ class FakeSession:
             return FakeResponse({
                 "ok": True,
                 "task": {
-                    "id": f"task-{self.account_number}",
+                    "id": f"task-{self.account_number}-{self.created}",
                     "status": "stopped",
                     "has_running_background_jobs": False,
                     "credit_usage": 18,
@@ -196,6 +203,49 @@ class ManusAccountTests(unittest.TestCase):
                     f"secret-{number}", state_file.read_text(encoding="utf-8")
                 )
             self.assertNotIn("secret-1", state_file.read_text(encoding="utf-8"))
+
+    def test_four_stage_ensemble_routes_around_one_busy_free_account(self):
+        results = sample_results()
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = {
+                1: FakeSession(1, result=results[1], active=[
+                    {"id": "pre-existing-manus-task", "status": "running"},
+                ]),
+                2: FakeSession(2, result_sequence=[results[1], results[4]]),
+                3: FakeSession(3, result_sequence=[results[2]]),
+                4: FakeSession(4, result_sequence=[results[3]]),
+            }
+            accounts = [
+                ManusAccount(
+                    number, f"secret-{number}", session=sessions[number],
+                    sleep=lambda _: None, monotonic=lambda: 0,
+                )
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            package = pool.generate_longform_package(
+                "digital_nomad",
+                {"title": "A verified technology decision", "url": "https://example.com/lead"},
+                [{
+                    "publisher": "Example Publisher",
+                    "published_at": "2026-12-20T00:00:00Z",
+                    "title": "A sourced report",
+                    "url": "https://example.com/source",
+                    "article_text": "The board approved the change. It will take effect next month.",
+                }],
+            )
+            self.assertEqual(package["word_count"], 1800)
+            self.assertEqual(package["manus"]["accounts"], ["account-2", "account-3", "account-4"])
+            self.assertEqual(package["manus"]["role_accounts"], {
+                "source-audit": "account-2",
+                "story-outline": "account-3",
+                "script-draft": "account-4",
+                "final-review": "account-2",
+            })
+            self.assertEqual(sessions[1].created, 0)
+            self.assertEqual(sessions[2].created, 2)
+            self.assertEqual(sessions[3].created, 1)
+            self.assertEqual(sessions[4].created, 1)
 
     def test_existing_running_task_prevents_new_submission(self):
         session = FakeSession(
