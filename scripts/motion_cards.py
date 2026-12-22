@@ -1,6 +1,6 @@
 """Animated stat and key-point scenes rendered with HyperFrames (HTML -> MP4).
 
-The blog post's own facts become branded motion graphics in place of a few generic
+The blog post's own facts become unbranded motion graphics in place of a few generic
 stock clips:
   * stat card   - a DATA scene's headline number counts up, with its claim beneath
   * key points  - the payoff scene lists three takeaways from the post's headings
