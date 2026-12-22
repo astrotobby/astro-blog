@@ -230,6 +230,39 @@ def _visual_frame_hashes(image) -> list[str]:
         hashes.add(_phash_image(ImageOps.mirror(crop)))
     return sorted(hashes)
 
+def _video_motion_score(path: Path) -> float:
+    """Measure frame-to-frame pixel change using three evenly spaced samples."""
+    from PIL import Image, ImageChops, ImageStat
+
+    path = Path(path)
+    duration = ffprobe_duration(path)
+    if duration <= 0:
+        raise RuntimeError(f"Could not determine duration for motion check: {path}")
+    frame_size = (96, 54)
+    raw_size = frame_size[0] * frame_size[1]
+    frames = []
+    for fraction in (0.15, 0.50, 0.85):
+        timestamp = max(0.0, min(duration - 0.04, duration * fraction))
+        result = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{timestamp:.3f}", "-i", str(path),
+                "-frames:v", "1", "-vf", "scale=96:54:flags=area,format=gray",
+                "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
+            ],
+            capture_output=True, timeout=25, check=False,
+        )
+        if result.returncode != 0 or len(result.stdout) < raw_size:
+            raise RuntimeError(f"Could not extract frames for motion check: {path}")
+        frames.append(Image.frombytes("L", frame_size, result.stdout[:raw_size]))
+
+    changes = [
+        ImageStat.Stat(ImageChops.difference(left, right)).mean[0]
+        for left, right in zip(frames, frames[1:])
+    ]
+    return max(changes, default=0.0)
+
+
 def _visual_hashes(path: Path) -> list[str]:
     """Fingerprint an image or five evenly-spaced frames from a video clip."""
     from PIL import Image
@@ -1794,11 +1827,11 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
         index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
     if video_asset:
         if _longform_motion_required():
-            sampled_hashes = _visual_hashes(Path(video_asset))
-            if len(set(sampled_hashes)) < 2:
+            motion_score = _video_motion_score(Path(video_asset))
+            if motion_score < 0.75:
                 log(
-                    f"scene {index + 1}: stock MP4 has no detectable frame movement; "
-                    "switching to animated motion graphics"
+                    f"scene {index + 1}: stock MP4 motion score {motion_score:.2f} "
+                    "is below threshold; switching to animated motion graphics"
                 )
                 Path(video_asset).unlink(missing_ok=True)
                 if meta.get("alt") and Path(meta["alt"]).exists():
@@ -1807,7 +1840,8 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
                 meta.pop("alt_source", None)
                 video_asset, provenance = None, None
             else:
-                meta["_motion_hashes"] = sampled_hashes
+                meta["_motion_score"] = motion_score
+                meta["_motion_hashes"] = _visual_hashes(Path(video_asset))
                 return video_asset, meta, provenance
         else:
             return video_asset, meta, provenance
@@ -1823,12 +1857,16 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             if not motion_asset or not _is_video_valid(Path(motion_asset)):
                 raise RuntimeError("HyperFrames did not return a valid moving MP4")
             motion_meta = dict(meta)
+            motion_score = _video_motion_score(Path(motion_asset))
+            if motion_score < 0.75:
+                raise RuntimeError(
+                    f"Animated motion graphic motion score {motion_score:.2f} is below threshold"
+                )
             motion_hashes = _visual_hashes(Path(motion_asset))
-            if len(set(motion_hashes)) < 2:
-                raise RuntimeError("Animated motion graphic has no detectable frame-to-frame movement")
             motion_meta.update({
                 "card": True,
                 "motion_graphic": True,
+                "_motion_score": motion_score,
                 "_motion_hashes": motion_hashes,
             })
             motion_source = {
@@ -2104,6 +2142,8 @@ def fetch_scene_assets(script, cfg, variant):
 
         if source:
             source["visual_hashes"] = hashes
+            if (meta or {}).get("_motion_score") is not None:
+                source["motion_score"] = float(meta["_motion_score"])
             provenance.append(source)
             source_id = source.get("id")
             if source_id:
