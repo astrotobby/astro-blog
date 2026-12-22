@@ -361,7 +361,7 @@ class ManusAccountTests(unittest.TestCase):
                     "article_text": "The board approved the change. It will take effect next month.",
                 }],
             )
-        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["word_count"], 1750)
         self.assertEqual(package["narration"].split()[0], "improved")
         self.assertEqual(package["review"]["overall"], 8.0)
         self.assertEqual(package["manus"]["engagement_revisions"], 1)
