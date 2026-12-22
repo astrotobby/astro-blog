@@ -512,7 +512,7 @@ def discover(channel,used_titles):
 
     raise RuntimeError(
         "Could not find a fresh story with at least two independent reports and "
-        "2,500 source-evidence characters. Thinly sourced stories are skipped so the "
+        "6,000 source-evidence characters. Thinly sourced stories are skipped so the "
         "script generator never has to invent detail or purchase web-search access. "
         "Last checks: "+"; ".join(diagnostics[-8:])
     )
