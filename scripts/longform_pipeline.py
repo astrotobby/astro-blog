@@ -1358,7 +1358,17 @@ def save_ledger(ledger, dry_run=False):
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
             tmp.replace(path)
-            staged = git("add", rel)
+            additional_state_paths = []
+            configured_agnes_state = Path(
+                os.environ.get("AGNES_VIDEO_STATE_FILE", path.parent / "agnes_video_tasks.json")
+            ).resolve()
+            try:
+                agnes_state_rel = configured_agnes_state.relative_to(workspace).as_posix()
+            except ValueError:
+                raise RuntimeError("Agnes task ledger must be inside the GitHub workspace")
+            if configured_agnes_state.is_file():
+                additional_state_paths.append(agnes_state_rel)
+            staged = git("add", rel, *additional_state_paths)
             if staged.returncode:
                 last_error = staged.stderr[-250:]
                 continue
@@ -1498,9 +1508,14 @@ def find_existing(yt,title,target):
 def upload_scheduled(yt,path,package,channel,target,on_uploaded=None):
     """Upload the rendered master as private and unscheduled until all QA passes."""
     from googleapiclient.http import MediaFileUpload
+    contains_synthetic_media = bool(package.get("contains_synthetic_media"))
     body={"snippet":{"title":package["title"][:95],"description":package["description"][:4800],
                      "tags":package["tags"][:15],"categoryId":CHANNELS[channel]["category"]},
-          "status":{"privacyStatus":"private","selfDeclaredMadeForKids":False}}
+          "status":{
+              "privacyStatus":"private",
+              "selfDeclaredMadeForKids":False,
+              "containsSyntheticMedia":contains_synthetic_media,
+          }}
     media=MediaFileUpload(str(path),mimetype="video/mp4",chunksize=8*1024*1024,resumable=True)
     req=yt.videos().insert(part="snippet,status",body=body,media_body=media); response=None
     while response is None:
@@ -1508,6 +1523,12 @@ def upload_scheduled(yt,path,package,channel,target,on_uploaded=None):
         if progress: log(f"YouTube private upload {progress.progress()*100:.1f}%")
     vid=response.get("id")
     if not vid: raise RuntimeError("YouTube upload returned no video ID")
+    echoed_status = response.get("status") or {}
+    if echoed_status.get("containsSyntheticMedia") is not contains_synthetic_media:
+        raise RuntimeError(
+            "YouTube did not echo the requested synthetic-media disclosure status; "
+            "upload remains private and will not be scheduled."
+        )
     uploaded={"video_id":vid,"url":f"https://youtu.be/{vid}"}
     log(f"YouTube private upload created; video_id={vid}. Persisting the ID before verification.")
     if on_uploaded is not None:
@@ -1581,9 +1602,13 @@ def _wait_for_video_status(yt, video_id, predicate, attempts=12, interval_second
 def schedule_uploaded_video(yt,video_id,target):
     """Assign the release time only after thumbnail QA and poll until YouTube reflects it."""
     publish_at=target.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z")
+    current_status = _read_video_status(yt, video_id)
+    scheduled_status = {"privacyStatus":"private","publishAt":publish_at}
+    if current_status.get("containsSyntheticMedia") is not None:
+        scheduled_status["containsSyntheticMedia"] = current_status["containsSyntheticMedia"]
     yt.videos().update(part="status",body={
         "id":video_id,
-        "status":{"privacyStatus":"private","publishAt":publish_at},
+        "status":scheduled_status,
     }).execute()
 
     # YouTube can briefly return the pre-update status from videos.list. Poll for
@@ -1792,11 +1817,19 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
         media_type = str(asset.get("media_type") or "").strip().casefold()
-        if require_motion and (provider not in {"coverr", "pexels", "pixabay"} or media_type != "video"):
+        if require_motion and (
+            provider not in {"coverr", "pexels", "pixabay", "agnes-video-2.5-flash"}
+            or media_type != "video"
+        ):
             raise RuntimeError(
-                "Motion-quality gate: every scene must be real moving stock footage; "
-                "static images and motion-graphic substitutes are forbidden. "
+                "Motion-quality gate: every scene must be a unique moving stock or "
+                "approved AI-generated video clip; static images and motion-graphic "
+                "substitutes are forbidden. "
                 f"Scene {index} is {provider or 'unknown'} ({media_type or 'unclassified'})."
+            )
+        if provider == "agnes-video-2.5-flash" and asset.get("ai_generated") is not True:
+            raise RuntimeError(
+                f"Motion-quality gate: Agnes scene {index} is missing its AI-generation provenance."
             )
         try:
             motion_score = float(asset.get("motion_score", 0.0))
@@ -2121,7 +2154,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=configure_reliable_longform_render(load_config())
-    cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
+    # Agnes Flash outputs max 12 seconds. More narration-matched scene windows keep
+    # generated clips within one scene without looping, freezing, or replaying frames.
+    cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
     # A fixed, recognizably male narration voice. Do not silently switch to a
@@ -2151,6 +2186,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         script,cfg,assets,stock_sources,channel,key
     )
     package = add_coverr_attribution(package, stock_sources)
+    package["contains_synthetic_media"] = any(
+        item.get("ai_generated") is True for item in stock_sources
+    )
     job["package"] = package
     if any(str(item.get("provider") or "").strip().casefold() == "coverr" for item in stock_sources):
         log("Coverr footage used; required source credit added to the YouTube description")
