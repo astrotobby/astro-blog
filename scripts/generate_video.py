@@ -1363,6 +1363,17 @@ def _visual_run_identity() -> str:
     return f"local:{os.getpid()}:{time.time_ns()}"
 
 
+
+def _strip_video_brand_names(value: str) -> str:
+    """Remove channel/project names from all text rendered into visual assets."""
+    text = re.sub(
+        r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai\s*-\s*gems)\b",
+        "", str(value or ""),
+    )
+    return re.sub(r"\s+", " ", text).strip(" -—|,:;")
+
+
+
 def _render_original_editorial_visual(destination: Path, target_w: int, target_h: int,
                                       slug: str, index: int, variant: str,
                                       meta: dict, context_title: str = "",
@@ -1672,12 +1683,7 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
     # product, project, logo, or watermark on generated video frames.
     draw.text((left, int(height * 0.31)), headline, font=font(height * 0.052, True),
               fill=(245, 249, 252, 255))
-    detail = " ".join(str(meta.get("broll") or "technology").split())
-    detail = re.sub(
-        r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai-gems)\b",
-        "", detail,
-    )
-    detail = re.sub(r"\s+", " ", detail).strip(" -—|,:;")
+    detail = _strip_video_brand_names(meta.get("broll") or "technology")
     detail = detail[:64].upper()
     if detail:
         draw.text((left, int(height * 0.41)), detail, font=font(height * 0.021, True),
