@@ -108,6 +108,21 @@ def publish_time(channel,slot,target_date=None,now=None):
 def make_job_id(channel,slot,target):
     return f"{target.astimezone(EAT):%Y%m%d}_{channel}_{slot.replace(':','')}"
 
+def configure_reliable_longform_render(cfg):
+    """Select the deterministic zero-GPU long-form renderer.
+
+    Long-form production is voiceover-led: licensed/editorial scene montage,
+    Edge TTS narration, and word-level captions. It must not require Kaggle,
+    MuseTalk, Agnes, Sync Labs, or an external avatar/lip-sync service.
+    """
+    cfg.setdefault("avatar", {})["enabled"] = False
+    influencer = cfg.setdefault("influencer", {})
+    influencer["enabled"] = False
+    influencer["require_lipsync"] = False
+    influencer["lipsync_backend"] = "disabled"
+    influencer["ltx"] = False
+    return cfg
+
 
 def parse_rss(xml_text, query="", publisher_hint=""):
     root=ET.fromstring(xml_text)
@@ -1581,32 +1596,10 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         save_ledger(ledger,dry_run)
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
-    cfg=load_config()
-    # Production long-form lip-sync uses the owner-authorized Kaggle MuseTalk GPU path.
-    # The batch runner rotates through the configured token/account pairs, but never
-    # falls back to paid Sync Labs or to unsynchronized presenter footage.
-    cfg["influencer"]["lipsync_backend"]="musetalk"
-    if cfg["influencer"].get("require_lipsync", True):
-        kaggle_slots = []
-        for kaggle_idx in range(1, 13):
-            token_name = "KAGGLE_API_TOKEN" if kaggle_idx == 1 else f"KAGGLE_API_TOKEN_{kaggle_idx}"
-            username_name = "KAGGLE_USERNAME" if kaggle_idx == 1 else f"KAGGLE_USERNAME_{kaggle_idx}"
-            has_token = bool(os.environ.get(token_name, "").strip())
-            has_username = bool(os.environ.get(username_name, "").strip())
-            if has_token and (kaggle_idx == 1 or has_username):
-                kaggle_slots.append(kaggle_idx)
-        if not kaggle_slots:
-            raise RuntimeError(
-                "MuseTalk production requires at least one authorized Kaggle token/account pair. "
-                "Configure KAGGLE_API_TOKEN with KAGGLE_USERNAME and optionally matched "
-                "KAGGLE_API_TOKEN_2.._12 / KAGGLE_USERNAME_2.._12 Actions secrets."
-            )
-        log(f"MuseTalk free-GPU credential pool ready: {len(kaggle_slots)} profile(s); secrets remain hidden.")
-        from influencer import warm_face_cache
-        warm_face_cache(cfg)
+    cfg=configure_reliable_longform_render(load_config())
     cfg["visuals"]["scenes"]=28; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=6.5
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
-    cfg["influencer"]["enabled"]=True; cfg["influencer"]["ltx"]=False; cfg["motion_cards"]["enabled"]=False
+    cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False; cfg["motion_cards"]["enabled"]=False
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
     cfg.get("voice",{}).get("kokoro",{})["enabled"] = False
     if cfg.get("voice",{}).get("elevenlabs"): cfg["voice"]["elevenlabs"]["speed"]=0.98
