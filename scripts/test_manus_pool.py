@@ -228,6 +228,53 @@ class ManusAccountTests(unittest.TestCase):
                 )
             self.assertNotIn("secret-1", state_file.read_text(encoding="utf-8"))
 
+    def test_one_credit_ready_account_runs_all_editorial_roles_sequentially(self):
+        results = sample_results()
+        sessions = {
+            1: FakeSession(1, result=results[1]),
+            2: FakeSession(2, result_sequence=[
+                results[1], results[2], results[3], results[4],
+            ]),
+            3: FakeSession(3, result=results[1]),
+            4: FakeSession(4, result=results[4]),
+        }
+        sessions[1].balance = 24
+        sessions[2].balance = 261
+        sessions[3].balance = 24
+        sessions[4].balance = -3
+        accounts = [
+            ManusAccount(
+                number, f"secret-{number}", session=sessions[number],
+                reserve_credits=25, sleep=lambda _: None, monotonic=lambda: 0,
+            )
+            for number in range(1, 5)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            package = pool.generate_longform_package(
+                "astrotobby",
+                {"title": "A verified story", "url": "https://example.com/one-account-lead"},
+                [{
+                    "publisher": "Example Publisher",
+                    "published_at": "2026-12-20T00:00:00Z",
+                    "title": "A sourced report",
+                    "url": "https://example.com/source",
+                    "article_text": "The board approved the change. It will take effect next month.",
+                }],
+            )
+        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["review"]["overall"], 8.0)
+        self.assertEqual(package["manus"]["role_accounts"], {
+            "source-audit": "account-2",
+            "story-outline": "account-2",
+            "script-draft": "account-2",
+            "final-review": "account-2",
+        })
+        self.assertEqual(sessions[1].created, 0)
+        self.assertEqual(sessions[2].created, 4)
+        self.assertEqual(sessions[3].created, 0)
+        self.assertEqual(sessions[4].created, 0)
+
     def test_two_credit_ready_accounts_revise_and_re_review_entirely_in_manus(self):
         results = sample_results()
         weak_review = dict(results[4])
