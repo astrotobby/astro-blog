@@ -130,6 +130,12 @@ def generate_scene_image(
         str(binary),
         "-m", str(model.resolve()),
         "-p", " ".join(str(prompt).split()),
+        "-n", os.environ.get(
+            f"{prefix}_SDCPP_NEGATIVE_PROMPT",
+            "text, letters, captions, watermark, logo, brand mark, signature, collage, "
+            "infographic, vector art, flat illustration, repeated template, abstract shapes, "
+            "distorted faces, extra fingers, low resolution, blurry, malformed",
+        ),
         "-o", str(output.resolve()),
         "--steps", str(steps),
         "-H", str(height),
