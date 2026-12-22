@@ -1180,6 +1180,18 @@ class VisualManifestGateTests(unittest.TestCase):
         self.assertEqual(result["asset_count"], 2)
         self.assertEqual(result["policy"], "global-zero-reuse")
 
+    def test_motion_quality_gate_rejects_video_wrapped_static_frames(self):
+        assets = [{
+            "id": "pexels:static-mp4",
+            "provider": "Pexels",
+            "media_type": "video",
+            "visual_hashes": ["1111111111111111"] * 5,
+        }]
+        with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            with self.assertRaisesRegex(RuntimeError, "no detectable frame-to-frame movement"):
+                pipeline.validate_visual_manifest("astrotobby", "motion-job", 1, assets)
+
+
 
 
 if __name__ == "__main__":
