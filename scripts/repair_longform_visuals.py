@@ -104,9 +104,11 @@ def upload_replacement(yt, video: Path, package: dict, channel: str,
         else "public"
     )
 
+    contains_synthetic_media = bool(package.get("contains_synthetic_media"))
     new_status = {
         "privacyStatus": expected_privacy,
         "selfDeclaredMadeForKids": False,
+        "containsSyntheticMedia": contains_synthetic_media,
     }
     if expected_privacy == "private" and original_publish_at:
         new_status["publishAt"] = original_publish_at
@@ -130,6 +132,12 @@ def upload_replacement(yt, video: Path, package: dict, channel: str,
     video_id = response.get("id")
     if not video_id:
         raise RuntimeError("YouTube returned no video ID for replacement upload")
+    echoed_status = response.get("status") or {}
+    if echoed_status.get("containsSyntheticMedia") is not contains_synthetic_media:
+        raise RuntimeError(
+            "YouTube did not echo the replacement's synthetic-media disclosure; "
+            "the replacement remains unverified."
+        )
     items = yt.videos().list(part="snippet,status", id=video_id).execute().get("items") or []
     if not items:
         raise RuntimeError("Replacement upload could not be read back")
@@ -254,7 +262,8 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     sources = list(job.get("sources") or [])
     repair_slug = f"repair-{job_id}"
     cfg = lp.configure_reliable_longform_render(lp.load_config())
-    cfg["visuals"]["scenes"] = 80
+    # Keep 12-second generated-video clips long enough for one spoken scene window.
+    cfg["visuals"]["scenes"] = 84
     cfg["video"]["fps"] = 25
     cfg["video"]["shot_seconds"] = 2.8
     cfg["video"]["tail_seconds"] = 0.8
@@ -286,6 +295,9 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     media = lp.check_media(video_path)
     visual_audit = lp.validate_visual_manifest(
         channel, repair_slug, len(script.get("scene_prompts") or []), stock_sources
+    )
+    package["contains_synthetic_media"] = any(
+        item.get("ai_generated") is True for item in stock_sources
     )
 
     # Independent provenance assertions remain in addition to the frame-motion gate.
