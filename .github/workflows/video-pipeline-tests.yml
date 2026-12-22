@@ -124,10 +124,10 @@ jobs:
           print(f"Rendered {rendered} ({Path(rendered).stat().st_size} bytes)")
           PY
       - name: Compile modified Python modules
-        run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/agnes_video.py scripts/motion_cards.py
+        run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/manus_pool.py scripts/motion_cards.py
 
-      - name: Test bounded Agnes Video 2.5 Flash API integration
-        run: python scripts/test_agnes_video.py
+      - name: Test four-account Manus Lite pool orchestration
+        run: python scripts/test_manus_pool.py
       - name: Render and verify a genuinely animated long-form scene
         run: |
           PYTHONPATH=scripts python - <<'PY'
