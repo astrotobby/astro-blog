@@ -453,7 +453,7 @@ def _generate_with_free_opencode(prompt, system=""):
     child_env=os.environ.copy()
     child_env["OPENCODE_API_KEY"]=opencode_key
     full_prompt = (
-        f"System instructions:\\n{system.strip()}\\n\\nUser request:\\n{prompt}"
+        f"System instructions:\n{system.strip()}\n\nUser request:\n{prompt}"
         if system and system.strip() else prompt
     )
     for opencode_model in models:
