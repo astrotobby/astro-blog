@@ -351,6 +351,42 @@ def _age(item):
     except Exception: return 99999
 
 
+def _jina_reader_extract(url: str) -> str:
+    """Recover public article text when a publisher blocks direct HTML extraction.
+
+    Jina Reader has an unauthenticated, rate-limited basic endpoint. It is used only
+    for public source URLs already selected by our RSS/news discovery, and the result
+    still has to pass the same per-publisher full-text evidence thresholds.
+    """
+    source_url = str(url or "").strip()
+    parsed = urllib.parse.urlparse(source_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    try:
+        response = requests.get(
+            "https://r.jina.ai/" + source_url,
+            headers={
+                "User-Agent": UA,
+                "X-Respond-With": "markdown",
+                "Accept": "text/plain",
+            },
+            timeout=(10, 45),
+        )
+        response.raise_for_status()
+        text = re.sub(r"\\s+", " ", str(response.text or "")).strip()
+        # Remove the reader's small transport preamble without discarding article text.
+        text = re.sub(
+            r"^(?:Title:.*?\\s+URL Source:.*?\\s+Markdown Content:?)\\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+        return text[:12000] if len(text) >= 1500 else ""
+    except Exception as exc:
+        log(f"Secondary source extraction unavailable for {parsed.netloc}: {type(exc).__name__}")
+        return ""
+
+
 def enrich(item):
     row=dict(item)
     summary=(row.get("summary") or "").strip()
@@ -372,6 +408,20 @@ def enrich(item):
     except Exception as exc:
         log(f"Source extraction fallback: {str(exc)[:120]}")
         row["article_text"]=summary
+
+    # Some publishers return access-denied pages or client-rendered shells to
+    # ordinary requests. Use a free secondary text extractor only when the direct
+    # article plus RSS summary is still too short to count as full-text reporting.
+    direct_text = str(row.get("article_text") or "").strip()
+    if len(direct_text) < 1500:
+        reader_text = _jina_reader_extract(row.get("url") or item.get("url") or "")
+        if len(reader_text) > len(direct_text):
+            row["article_text"] = reader_text
+            row["extraction_method"] = "jina-reader"
+            log(
+                f"Secondary full-text extraction recovered {len(reader_text)} characters "
+                f"from {urllib.parse.urlparse(row.get('url') or '').netloc}."
+            )
     return row
 
 
