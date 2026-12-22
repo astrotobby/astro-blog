@@ -1026,6 +1026,7 @@ def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
             f"photorealistic, ultra detailed, film grain, {aspect}, "
             f"scene_type:{scene_type}|kb:{kb_preset}|dur:{dur_mult:.2f}"
             f"|broll:{broll_query}|fallback:{fallback_query}"
+            f"|beat:{_metadata_value(segment, 180)}"
             + (f"|stat:{stat}" if stat else "")
         )
         prompts.append(prompt)
