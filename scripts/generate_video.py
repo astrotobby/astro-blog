@@ -1668,24 +1668,20 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
         return ImageFont.load_default()
 
     left = int(width * 0.075)
-    draw.rounded_rectangle((left, int(height * 0.13), left + int(width * 0.18), int(height * 0.18)),
-                           radius=12, fill=(*accent, 230))
-    draw.text((left + int(width * 0.012), int(height * 0.137)),
-              "ORIGINAL EDITORIAL VISUAL", font=font(height * 0.020, True),
-              fill=(5, 17, 31, 255))
+    # Neutral editorial typography only: never stamp a channel, publisher,
+    # product, project, logo, or watermark on generated video frames.
     draw.text((left, int(height * 0.31)), headline, font=font(height * 0.052, True),
               fill=(245, 249, 252, 255))
     detail = " ".join(str(meta.get("broll") or "technology").split())
+    detail = re.sub(
+        r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai-gems)\b",
+        "", detail,
+    )
+    detail = re.sub(r"\s+", " ", detail).strip(" -—|,:;")
     detail = detail[:64].upper()
-    draw.text((left, int(height * 0.41)), detail, font=font(height * 0.021, True),
-              fill=(*accent, 255))
-    # A short rule and scene marker make each shot's custom art distinguishable.
-    rule_y = int(height * 0.50)
-    draw.rounded_rectangle((left, rule_y, left + int(width * 0.20), rule_y + 5),
-                           radius=3, fill=(*accent, 210))
-    draw.text((left, int(height * 0.88)),
-              f"AI-GEMS  /  {theme.upper()}  /  SCENE {index + 1:02d}",
-              font=font(height * 0.018, True), fill=(191, 211, 224, 220))
+    if detail:
+        draw.text((left, int(height * 0.41)), detail, font=font(height * 0.021, True),
+                  fill=(*accent, 255))
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     image.convert("RGB").save(destination, format="JPEG", quality=93, optimize=True)
@@ -1694,12 +1690,12 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
         "id": f"original-editorial:{digest[:24]}",
         "provider": "Original editorial artwork",
         "title": headline.title(),
-        "creator": "AI-GEMS renderer",
+        "creator": "Local video renderer",
         "source_url": "",
         "license": "original",
-        "license_version": "AI-GEMS original editorial graphic",
+        "license_version": "Original editorial graphic",
         "license_url": "",
-        "attribution": "Original editorial graphic created by the AI-GEMS renderer",
+        "attribution": "Original editorial graphic created by the local video renderer",
         "query": str(meta.get("broll") or context_title)[:160],
         "width": width,
         "height": height,
