@@ -1482,6 +1482,14 @@ def _select_unique_thumbnail_candidate(candidate_timestamps, render_candidate, p
     )
 
 
+
+def _thumbnail_display_title(title):
+    """Return a story-title overlay without any channel or project branding."""
+    clean_title = strip_video_brand_names(title)
+    return " ".join(re.findall(r"[A-Za-z0-9$%']+", clean_title.upper())[:7])
+
+
+
 def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_sources):
     """Create a unique cinematic thumbnail, trying alternate frames without weakening no-repeat."""
     from PIL import Image, ImageDraw, ImageFont
@@ -1523,11 +1531,7 @@ def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_
         font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
         # Thumbnails are deliberately unbranded: no channel name, logo,
         # project label, watermark, or publisher stamp.
-        clean_title = re.sub(
-            r"(?i)\b(?:astro\s*tobby|astrotobby|astrosignal|dijitol\s+nomad|ai-gems)\b",
-            "", str(title),
-        )
-        label = " ".join(re.findall(r"[A-Za-z0-9$%']+", clean_title.upper())[:7])
+        label = _thumbnail_display_title(title)
         font = ImageFont.truetype(font_path, 66)
         while draw.textbbox((0, 0), label, font=font, stroke_width=1)[2] > 900 and font.size > 38:
             font = ImageFont.truetype(font_path, font.size - 3)
