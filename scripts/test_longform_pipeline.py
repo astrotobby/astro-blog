@@ -102,30 +102,27 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(post.call_args_list[2].kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
         self.assertEqual(sleep.call_count, 1)
 
-    def test_claude_code_oauth_uses_subscription_cli_without_api_key(self):
+    def test_claude_subscription_oauth_is_not_used_under_zero_cost_policy(self):
         values = {
             "CLAUDE_CODE_OAUTH_TOKEN": "test-oauth-token",
-            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "true",
             "ANTHROPIC_API_KEY": "test-api-key-with-no-credit",
         }
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/claude"):
-                with patch.object(pipeline.subprocess, "run", return_value=SimpleNamespace(
-                    returncode=0, stdout='{"title":"test"}', stderr=""
-                )) as run:
-                    output = pipeline._generate_text("prompt", "system prompt", "claude-sonnet-5")
-        self.assertEqual(output, '{"title":"test"}')
-        command = run.call_args.args[0]
-        self.assertIn("--append-system-prompt", command)
-        child_env = run.call_args.kwargs["env"]
-        self.assertNotIn("ANTHROPIC_API_KEY", child_env)
-        self.assertEqual(child_env["CLAUDE_CODE_OAUTH_TOKEN"], "test-oauth-token")
+            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/claude") as which:
+                with patch.object(pipeline.subprocess, "run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "zero-cost policy"):
+                        pipeline._generate_text("prompt", "system prompt", "claude-sonnet-5")
+        which.assert_not_called()
+        run.assert_not_called()
 
-    def test_configured_oauth_without_cli_fails_clearly(self):
-        with patch.object(pipeline, "env", side_effect=lambda name, default=None: ("test-token" if name == "CLAUDE_CODE_OAUTH_TOKEN" else "true" if name == "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK" else default)):
-            with patch.object(pipeline.shutil, "which", return_value=None):
-                with self.assertRaisesRegex(RuntimeError, "CLI is not installed"):
-                    pipeline._generate_text("prompt", "system", "claude-sonnet-5")
+    def test_configured_claude_oauth_without_explicit_paid_opt_in_is_ignored(self):
+        with patch.object(
+            pipeline, "env",
+            side_effect=lambda name, default=None: "test-token" if name == "CLAUDE_CODE_OAUTH_TOKEN" else default,
+        ), patch.object(pipeline.shutil, "which") as which:
+            with self.assertRaisesRegex(RuntimeError, "zero-cost policy"):
+                pipeline._generate_text("prompt", "system", "claude-sonnet-5")
+        which.assert_not_called()
 
 
     def test_gemini_outage_uses_opencode_before_anthropic(self):
@@ -272,7 +269,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("Write at least 500 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
-        first_narration = " ".join(["verified"] * 1700)
+        first_narration = " ".join(["verified"] * 900)
         extra_narration = "additional facts are supported. " * 400
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -765,7 +762,7 @@ class FailedJobStateTests(unittest.TestCase):
     def test_render_failure_marks_job_terminal_for_safe_retry(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
-            "digital_nomad", "12:00",
+            "digital_nomad", "14:20",
             pipeline.publish_time("digital_nomad", "14:20", target_date),
         )
         with tempfile.TemporaryDirectory() as folder:
@@ -799,8 +796,8 @@ class FailedJobStateTests(unittest.TestCase):
     def test_ambiguous_upload_state_is_not_marked_failed(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
-            "digital_nomad", "12:00",
-            pipeline.publish_time("digital_nomad", "12:00", target_date),
+            "digital_nomad", "14:20",
+            pipeline.publish_time("digital_nomad", "14:20", target_date),
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ledger.json"
