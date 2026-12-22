@@ -59,6 +59,9 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         args = run.call_args.args[0]
         self.assertIn("opencode/subq-savant-1.4-free", args)
         self.assertNotIn("opencode/big-pickle", args)
+        self.assertIn("System instructions:", args[-1])
+        self.assertIn("system", args[-1])
+        self.assertIn("prompt", args[-1])
         http_post.assert_not_called()
 
     def test_gemini_enabled_flag_is_required_even_when_key_is_present(self):
