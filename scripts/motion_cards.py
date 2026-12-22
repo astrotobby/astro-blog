@@ -242,7 +242,7 @@ def motion_scene_html(card_id, w, h, scene_type, headline, query, seed=0):
 
     bars = "".join(
         f'<i class="wave-bar" style="--bar:{18 + ((i * 17 + seed * 11) % 82)}%;--i:{i};"></i>'
-        for i in range( forty := 40 )
+        for i in range(40)
     )
     nodes = "".join(
         f'<i class="node" style="--x:{8 + ((i * 23 + seed * 7) % 84)}%;'
@@ -335,8 +335,8 @@ tl.to(".orbit-a", {rotation: 360, duration: 12, repeat: -1, ease: "none"}, 0)
             f'<div class="network" id="network">{nodes}</div>'
             '<div class="pulse-core"></div><div class="scan-line"></div>'
         )
-        motion_script = """
-tl.to(".orbit-a", {rotation: 360, duration: 14, repeat: -1, ease: "none"}, 0)
+        motion_script = f"""
+tl.to(".orbit-a", {{rotation: 360, duration: 14, repeat: -1, ease: "none"}}, 0)
   .to(".orbit-b", {rotation: -360, duration: 19, repeat: -1, ease: "none"}, 0)
   .to(".node", {scale: 1.7, opacity: 0.2, duration: 1.4, stagger: 0.2, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
   .to(".pulse-core", {scale: 1.4, opacity: 0.3, duration: 2.8, repeat: -1, yoyo: true, ease: "sine.inOut"}, 0)
