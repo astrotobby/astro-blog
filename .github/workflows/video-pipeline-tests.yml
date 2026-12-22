@@ -126,7 +126,7 @@ jobs:
       - name: Compile modified Python modules
         run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/manus_pool.py scripts/motion_cards.py
 
-      - name: Test four-account Manus Lite pool orchestration
+      - name: Test race-safe four-account Manus Lite pool orchestration
         run: python scripts/test_manus_pool.py
       - name: Render and verify a genuinely animated long-form scene
         run: |
