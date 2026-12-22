@@ -42,6 +42,7 @@ class FakeSession:
         self.post_timeout = post_timeout
         self.waiting = waiting
         self.reject_create_once = False
+        self.structured_error_once = False
         self.headers = {}
         self.calls = []
         self.created = 0
@@ -81,6 +82,22 @@ class FakeSession:
                         "status_detail": {"waiting_for_event_type": "messageAskUser"},
                     },
                 }]
+            elif self.structured_error_once:
+                self.structured_error_once = False
+                messages = [
+                    {
+                        "type": "structured_output_result",
+                        "structured_output_result": {
+                            "success": False,
+                            "value": None,
+                            "error": "I can't audit the reports without reading the attachment, and the instructions prohibit using tools to access it.",
+                        },
+                    },
+                    {
+                        "type": "status_update",
+                        "status_update": {"agent_status": "stopped"},
+                    },
+                ]
             else:
                 messages = [
                     {
@@ -240,6 +257,7 @@ class ManusAccountTests(unittest.TestCase):
         }
         sessions[1].balance = 24
         sessions[2].balance = 261
+        sessions[2].structured_error_once = True
         sessions[3].balance = 24
         sessions[4].balance = -3
         accounts = [
@@ -271,7 +289,19 @@ class ManusAccountTests(unittest.TestCase):
             "final-review": "account-2",
         })
         self.assertEqual(sessions[1].created, 0)
-        self.assertEqual(sessions[2].created, 4)
+        self.assertEqual(sessions[2].created, 5)
+        state = json.loads((Path(directory) / "manus_tasks.json").read_text(encoding="utf-8")) if False else None
+        self.assertTrue(any(
+            call[3]["title"].endswith("(inline-text retry)")
+            for call in sessions[2].calls if call[1].endswith("/task.create")
+        ))
+        audit_retry_calls = [
+            call for call in sessions[2].calls
+            if call[1].endswith("/task.create")
+            and call[3]["title"].endswith("(inline-text retry)")
+        ]
+        self.assertEqual(len(audit_retry_calls), 1)
+        self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
         self.assertEqual(sessions[3].created, 0)
         self.assertEqual(sessions[4].created, 0)
 
