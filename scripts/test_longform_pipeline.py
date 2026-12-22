@@ -341,7 +341,7 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_later_revision_rebuilds_story_and_normalizes_whitespace(self):
-        generated = ("spoken word " * 1200).replace(" ", "\n  ", 35)
+        generated = ("spoken " * 1200).replace(" ", "\n  ", 35)
         review = {
             "hook": 8.0, "story_arc": 7.0, "retention": 6.5,
             "pacing": 5.5, "specificity": 8.0, "payoff": 7.5,
