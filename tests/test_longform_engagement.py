@@ -23,7 +23,7 @@ class LongformEngagementTests(unittest.TestCase):
         with patch.object(
             longform_pipeline, "_generate_text", return_value=json.dumps(response)
         ) as generate:
-            result = longform_longform_pipeline.review_narrative_engagement(
+            result = longform_pipeline.review_narrative_engagement(
                 "A concrete opening. The story then develops.", "A sample story",
                 "free-model", "system",
             )
@@ -44,7 +44,7 @@ class LongformEngagementTests(unittest.TestCase):
             longform_pipeline, "_generate_text", return_value=json.dumps(response)
         ):
             with self.assertRaisesRegex(RuntimeError, "invalid hook score"):
-                longform_longform_pipeline.review_narrative_engagement(
+                longform_pipeline.review_narrative_engagement(
                     "A story.", "A sample story", "free-model", "system"
                 )
 
@@ -57,7 +57,7 @@ class LongformEngagementTests(unittest.TestCase):
         with patch.object(
             longform_pipeline, "_generate_text", return_value=draft
         ):
-            revised, words = longform_longform_pipeline.improve_narrative_engagement(
+            revised, words = longform_pipeline.improve_narrative_engagement(
                 "A short draft.", "A sample story", [{"title": "A source", "summary": "Evidence"}],
                 ["The opening needs more tension."], "free-model", "system"
             )
@@ -74,10 +74,10 @@ class LongformEngagementTests(unittest.TestCase):
         with patch.dict(
             "os.environ", {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}
         ), patch.object(
-            longform_longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
+            longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
         ):
             with self.assertRaisesRegex(RuntimeError, "generic editorial template art is forbidden"):
-                longform_longform_pipeline.validate_visual_manifest(
+                longform_pipeline.validate_visual_manifest(
                     "digital_nomad",
                     "unbranded-visual-test",
                     1,
@@ -94,9 +94,9 @@ class LongformEngagementTests(unittest.TestCase):
         with patch.dict(
             "os.environ", {"AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true"}
         ), patch.object(
-            longform_longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
+            longform_pipeline.renderer, "_find_visual_duplicate", return_value=None
         ):
-            result = longform_longform_pipeline.validate_visual_manifest(
+            result = longform_pipeline.validate_visual_manifest(
                 "digital_nomad",
                 "local-image-test",
                 1,
