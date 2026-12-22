@@ -1861,9 +1861,10 @@ def _select_unique_thumbnail_candidate(candidate_timestamps, render_candidate, p
 
 
 def _thumbnail_display_title(title):
-    """Return a story-title overlay without any channel or project branding."""
+    """Return only the primary story idea, with no channel or project branding."""
     clean_title = strip_video_brand_names(title)
-    return " ".join(re.findall(r"[A-Za-z0-9$%']+", clean_title.upper())[:7])
+    primary_idea = re.split(r"\s+[—–|:]\s+", clean_title, maxsplit=1)[0].strip()
+    return " ".join(re.findall(r"[A-Za-z0-9$%']+", primary_idea.upper())[:7])
 
 
 
