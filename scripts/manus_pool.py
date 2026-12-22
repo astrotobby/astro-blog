@@ -486,6 +486,37 @@ class ManusPool:
             self._save_state()
         return result
 
+    def _eligible_accounts(self) -> list[ManusAccount]:
+        """Return accounts with spendable credits and no live task already running.
+
+        Free Manus accounts allow one active task each. A busy account is skipped,
+        not treated as a failure of the entire four-key pool.
+        """
+        eligible: list[ManusAccount] = []
+        unavailable: list[str] = []
+        for account in self.accounts:
+            try:
+                balance = account.available_credits()
+                if balance.total <= account.reserve_credits:
+                    unavailable.append(
+                        f"{account.label}: {balance.total} credits at/below reserve"
+                    )
+                    continue
+                active = account.active_tasks()
+                if active:
+                    unavailable.append(f"{account.label}: already has an active task")
+                    continue
+                eligible.append(account)
+            except ManusPoolError as exc:
+                unavailable.append(f"{account.label}: {str(exc)[:140]}")
+        if len(eligible) < 3:
+            detail = "; ".join(unavailable) or "no eligible accounts"
+            raise ManusPoolError(
+                "At least three idle Manus Lite accounts with spendable credits are required "
+                f"for the four-stage editorial run; found {len(eligible)}. {detail}"
+            )
+        return eligible
+
     def generate_longform_package(
         self,
         channel: str,
@@ -598,14 +629,27 @@ class ManusPool:
             f"{shared_rules}\n\nSOURCE BUNDLE:\n{evidence}"
         )
 
-        # Account 1 audits evidence while Account 2 independently constructs the story arc.
+        # Reserve distinct idle accounts for the parallel audit and outline tasks.
+        # If one Free account is already busy, use the remaining three and reuse the
+        # strongest-credit account for the final review after its earlier task finishes.
+        eligible = self._eligible_accounts()
+        role_accounts = {
+            "source-audit": eligible[0],
+            "story-outline": eligible[1],
+            "script-draft": eligible[2],
+        }
+        if len(eligible) >= 4:
+            role_accounts["final-review"] = eligible[3]
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             audit_future = executor.submit(
-                self._run_task, 1, f"{base}:source-audit",
+                self._run_task, role_accounts["source-audit"].account_number,
+                f"{base}:source-audit",
                 f"Longform source audit | {lead.get('title')}", audit_prompt, source_audit_schema,
             )
             outline_future = executor.submit(
-                self._run_task, 2, f"{base}:story-outline",
+                self._run_task, role_accounts["story-outline"].account_number,
+                f"{base}:story-outline",
                 f"Longform story outline | {lead.get('title')}", outline_prompt, outline_schema,
             )
             source_audit = audit_future.result()
@@ -632,7 +676,7 @@ class ManusPool:
             f"STORY OUTLINE:\n{json.dumps(outline, ensure_ascii=False)}"
         )
         draft = self._run_task(
-            3,
+            role_accounts["script-draft"].account_number,
             f"{base}:script-draft",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
@@ -664,8 +708,17 @@ class ManusPool:
             f"STORY OUTLINE:\n{json.dumps(outline, ensure_ascii=False)}\n\n"
             f"DRAFT TITLE: {draft.get('title')}\nDRAFT NARRATION ({word_count} words):\n{narration}"
         )
+        if "final-review" not in role_accounts:
+            review_candidates = sorted(
+                eligible,
+                key=lambda account: (
+                    -account.available_credits().total,
+                    account.account_number,
+                ),
+            )
+            role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
-            4,
+            role_accounts["final-review"].account_number,
             f"{base}:final-review",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
@@ -690,7 +743,12 @@ class ManusPool:
         metadata = {
             "provider": "Manus API v2",
             "profile": PROFILE,
-            "accounts": [account.label for account in self.accounts],
+            "accounts": sorted({
+                account.label for account in role_accounts.values()
+            }),
+            "role_accounts": {
+                role: account.label for role, account in role_accounts.items()
+            },
             "episode_key": episode,
             "word_count": word_count,
             "tasks": {
