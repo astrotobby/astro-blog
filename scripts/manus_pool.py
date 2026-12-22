@@ -363,21 +363,22 @@ class ManusPool:
         schema: dict[str, Any],
     ) -> dict[str, Any]:
         account = self.accounts[account_number - 1]
-        tasks = self._state.setdefault("tasks", {})
-        record = tasks.get(task_key)
 
-        if record and record.get("status") == "completed":
-            result = record.get("result")
-            if isinstance(result, dict):
-                return result
-        if record and record.get("status") in {"submission_unknown", "submitting"}:
-            raise ManusSubmissionUnknown(
-                f"{account.label}: previous task submission is unresolved; duplicate creation is blocked"
-            )
-        if record and record.get("status") == "failed":
-            raise ManusPoolError(
-                f"{account.label}: saved Manus task failed previously: {str(record.get('error') or '')[:160]}"
-            )
+        with self._state_lock:
+            tasks = self._state.setdefault("tasks", {})
+            record = tasks.get(task_key)
+            if record and record.get("status") == "completed":
+                result = record.get("result")
+                if isinstance(result, dict):
+                    return result
+            if record and record.get("status") in {"submission_unknown", "submitting"}:
+                raise ManusSubmissionUnknown(
+                    f"{account.label}: previous task submission is unresolved; duplicate creation is blocked"
+                )
+            if record and record.get("status") == "failed":
+                raise ManusPoolError(
+                    f"{account.label}: saved Manus task failed previously: {str(record.get('error') or '')[:160]}"
+                )
 
         if record is None:
             balance = account.available_credits()
@@ -392,7 +393,8 @@ class ManusPool:
                     f"{account.label}: free account already has an active Manus task; "
                     "the one-task concurrency limit is being respected"
                 )
-            record = {
+
+            new_record = {
                 "account": account_number,
                 "profile": PROFILE,
                 "title": title[:120],
@@ -401,24 +403,50 @@ class ManusPool:
                 "balance_before": balance.total,
                 "refresh_before": balance.refresh,
             }
-            tasks[task_key] = record
-            self._save_state()
-            try:
-                task_id = account.create_task(title, prompt, schema)
-            except ManusSubmissionUnknown as exc:
-                record["status"] = "submission_unknown"
-                record["error"] = str(exc)[:220]
-                self._save_state()
-                raise
-            except ManusPoolError as exc:
-                record["status"] = "failed"
-                record["error"] = str(exc)[:220]
-                self._save_state()
-                raise
-            record.update(status="submitted", task_id=task_id, submitted_at=int(time.time()))
-            self._save_state()
+            with self._state_lock:
+                tasks = self._state.setdefault("tasks", {})
+                # A duplicate dispatcher may have inserted this key during the
+                # credit/task-list checks. Reuse that record rather than creating
+                # a second Manus task.
+                record = tasks.get(task_key)
+                if record is None:
+                    tasks[task_key] = new_record
+                    record = new_record
+                    self._save_state()
 
-        task_id = str(record.get("task_id") or "")
+            if record is new_record:
+                try:
+                    task_id = account.create_task(title, prompt, schema)
+                except ManusSubmissionUnknown as exc:
+                    with self._state_lock:
+                        record.update(status="submission_unknown", error=str(exc)[:220])
+                        self._save_state()
+                    raise
+                except ManusPoolError as exc:
+                    with self._state_lock:
+                        record.update(status="failed", error=str(exc)[:220])
+                        self._save_state()
+                    raise
+                with self._state_lock:
+                    record.update(
+                        status="submitted",
+                        task_id=task_id,
+                        submitted_at=int(time.time()),
+                    )
+                    self._save_state()
+
+        with self._state_lock:
+            record = self._state.setdefault("tasks", {}).get(task_key) or {}
+            task_id = str(record.get("task_id") or "")
+            status = str(record.get("status") or "").casefold()
+        if status in {"submission_unknown", "submitting"}:
+            raise ManusSubmissionUnknown(
+                f"{account.label}: previous task submission is unresolved; duplicate creation is blocked"
+            )
+        if status == "failed":
+            raise ManusPoolError(
+                f"{account.label}: saved Manus task failed previously: {str(record.get('error') or '')[:160]}"
+            )
         if not task_id:
             raise ManusSubmissionUnknown(
                 f"{account.label}: a saved Manus task has no task_id; refusing to resubmit"
@@ -428,28 +456,34 @@ class ManusPool:
             result, detail = account.wait_for_result(task_id)
             balance_after = account.available_credits()
         except ManusPoolError as exc:
-            record["last_error"] = str(exc)[:220]
-            record["last_checked_at"] = int(time.time())
-            self._save_state()
+            with self._state_lock:
+                record = self._state.setdefault("tasks", {}).setdefault(task_key, record)
+                record.update(
+                    last_error=str(exc)[:220],
+                    last_checked_at=int(time.time()),
+                )
+                self._save_state()
             raise
 
         credit_usage = detail.get("credit_usage")
-        record.update({
-            "status": "completed",
-            "result": result,
-            "credit_usage": int(credit_usage) if isinstance(credit_usage, (int, float)) else None,
-            "balance_after": balance_after.total,
-            "refresh_after": balance_after.refresh,
-            "completed_at": int(time.time()),
-        })
-        self._state.setdefault("accounts", {})[account.label] = {
-            "total_credits": balance_after.total,
-            "refresh_credits": balance_after.refresh,
-            "max_refresh_credits": balance_after.max_refresh,
-            "next_refresh_time": balance_after.next_refresh_time,
-            "checked_at": int(time.time()),
-        }
-        self._save_state()
+        with self._state_lock:
+            record = self._state.setdefault("tasks", {}).setdefault(task_key, record)
+            record.update({
+                "status": "completed",
+                "result": result,
+                "credit_usage": int(credit_usage) if isinstance(credit_usage, (int, float)) else None,
+                "balance_after": balance_after.total,
+                "refresh_after": balance_after.refresh,
+                "completed_at": int(time.time()),
+            })
+            self._state.setdefault("accounts", {})[account.label] = {
+                "total_credits": balance_after.total,
+                "refresh_credits": balance_after.refresh,
+                "max_refresh_credits": balance_after.max_refresh,
+                "next_refresh_time": balance_after.next_refresh_time,
+                "checked_at": int(time.time()),
+            }
+            self._save_state()
         return result
 
     def generate_longform_package(
