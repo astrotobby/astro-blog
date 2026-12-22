@@ -104,7 +104,7 @@ class LongformEngagementTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 RuntimeError,
-                "Motion-quality gate: every scene must be a unique moving stock or approved AI-generated video clip",
+                "Motion-quality gate: every scene must be unique real moving stock footage; AI-generated scenes, static images and motion-graphic substitutes are forbidden",
             ):
                 longform_pipeline.validate_visual_manifest(
                     "digital_nomad",
