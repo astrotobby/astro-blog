@@ -965,9 +965,7 @@ Non-negotiable craft rules:
   If it only restates the thesis, delete it.
 - Explain one idea at a time. Vary short impact sentences with fuller explanation; avoid long abstract
   stretches, formulaic transitions, repeated disclaimers, repeated legal summaries, and filler.
-- Use no more than two rhetorical questions in the entire narration. Do not stack rhetorical-question
-  openings or end every paragraph with a teaser. Pay off each important question with evidence before
-  opening another.
+- Use no more than two rhetorical questions in the entire narration. Do not stack rhetorical-question openings or end every paragraph with a teaser. Pay off each important question with evidence before opening another.
 - Use concrete names, dates, figures and examples only when supported by the source bundle. Keep
   quotations short and accurately attributed; do not stack reaction quotes.
 - Give the viewer a clear progression: what happened, how it happened, why it matters, what remains
