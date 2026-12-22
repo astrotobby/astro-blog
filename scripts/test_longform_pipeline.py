@@ -35,7 +35,6 @@ class LLMAuthenticationTests(unittest.TestCase):
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
-            "ALLOW_GEMINI_API": "true",
             "CLAUDE_CODE_OAUTH_TOKEN": "must-not-be-used",
         }
         response = SimpleNamespace(
@@ -54,6 +53,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_retries_503_then_falls_back_to_supported_model(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "gemini-3.7-flash",
@@ -79,6 +79,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_fallback_models_try_flash_lite_candidates_in_order(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
             "GEMINI_FALLBACK_MODELS": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
@@ -130,6 +131,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_outage_uses_opencode_before_anthropic(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
@@ -156,6 +158,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_outage_falls_back_to_freellmapi_before_anthropic(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
@@ -187,6 +190,7 @@ class LLMAuthenticationTests(unittest.TestCase):
     def test_gemini_outage_falls_back_to_anthropic_api(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
             "GEMINI_MODEL": "gemini-3.8-flash",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
@@ -216,8 +220,22 @@ class LLMAuthenticationTests(unittest.TestCase):
 
 
 class CreatePackageLengthTests(unittest.TestCase):
+
+    def setUp(self):
+        self.review_patcher = patch.object(
+            pipeline,
+            "review_narrative_engagement",
+            return_value={
+                "hook": 8.5, "story_arc": 8.5, "retention": 8.5,
+                "pacing": 8.5, "specificity": 8.5, "payoff": 8.5,
+                "clarity": 8.5, "overall": 8.5, "weaknesses": [],
+            },
+        )
+        self.review_patcher.start()
+        self.addCleanup(self.review_patcher.stop)
+
     def test_short_first_draft_appends_sourced_continuation_and_keeps_minimum(self):
-        first_narration = " ".join(["verified"] * 1700)
+        first_narration = " ".join(["verified"] * 900)
         extra_narration = " ".join(["additional"] * 500)
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -234,6 +252,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]) as generate:
                 package = pipeline.create_package(
@@ -242,7 +261,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 2200)
+        self.assertEqual(package["word_count"], 1400)
         self.assertTrue(package["narration"].startswith("verified verified"))
         self.assertTrue(package["narration"].endswith("additional"))
         self.assertEqual(generate.call_count, 2)
@@ -271,6 +290,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]):
                 package = pipeline.create_package(
@@ -279,15 +299,15 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertLessEqual(package["word_count"], 2500)
+        self.assertLessEqual(package["word_count"], 2000)
         self.assertGreaterEqual(package["word_count"], 1900)
-        self.assertLessEqual(pipeline.narration_word_count(package["narration"]), 2500)
+        self.assertLessEqual(pipeline.narration_word_count(package["narration"]), 2000)
         self.assertTrue(package["narration"].endswith("supported."))
 
 
     def test_short_continuation_gets_one_bounded_sourced_top_up(self):
-        first_narration = " ".join(["verified"] * 1555)
-        first_continuation = " ".join(["additional"] * 244)
+        first_narration = " ".join(["verified"] * 900)
+        first_continuation = " ".join(["additional"] * 150)
         second_continuation = " ".join(["contextual"] * 100)
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -304,6 +324,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "summary": "A corroborating summary.",
         }
         values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        "ALLOW_GEMINI_API": "true",
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(
                 pipeline, "_generate_text",
@@ -315,7 +336,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1899)
+        self.assertEqual(package["word_count"], 1150)
         self.assertEqual(generate.call_count, 3)
         top_up_prompt = generate.call_args_list[2].args[0]
         self.assertIn("Write at least 350 additional spoken words", top_up_prompt)
@@ -638,12 +659,12 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline.publish_time("astrotobby", "12:00", "2026-11-19")
         with self.assertRaises(ValueError):
-            pipeline.publish_time("digital_nomad", "07:40", "2026-11-19")
+            pipeline.publish_time("digital_nomad", "06:00", "2026-11-19")
 
     def test_past_slot_is_rejected_for_manual_target_date(self):
         now = datetime(2026, 11, 18, 11, 0, tzinfo=pipeline.EAT)
         with self.assertRaisesRegex(ValueError, "future"):
-            pipeline.publish_time("astrotobby", "10:00", "2026-11-18", now)
+            pipeline.publish_time("astrotobby", "06:00", "2026-11-18", now)
 
     def test_job_ids_are_stable_and_slot_specific(self):
         target = datetime(2026, 11, 19, 7, 0, tzinfo=timezone.utc)
@@ -652,7 +673,7 @@ class ScheduleTests(unittest.TestCase):
             "20261119_astrotobby_0600",
         )
         self.assertNotEqual(
-            pipeline.make_job_id("astrotobby", "10:00", target),
+            pipeline.make_job_id("astrotobby", "06:00", target),
             pipeline.make_job_id("digital_nomad", "07:40", target),
         )
 
@@ -800,7 +821,7 @@ class FailedJobStateTests(unittest.TestCase):
                 patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
             ):
                 updated = pipeline.mark_job_failed(
-                    "digital_nomad", "12:00", target_date, False,
+                    "digital_nomad", "14:20", target_date, False,
                     RuntimeError("network error during upload"),
                 )
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -944,7 +965,7 @@ class SourceDiscoveryTests(unittest.TestCase):
 
         def fake_enrich(row):
             result = dict(row)
-            result["article_text"] = (row.get("summary") or "") + (" evidence" * 20)
+            result["article_text"] = (row.get("summary") or "") + (" independently verified full-text reporting detail." * 90)
             return result
 
         with patch.object(pipeline, "publisher_feeds", return_value=[]):
@@ -1006,11 +1027,11 @@ class MediaGateTests(unittest.TestCase):
             self.assertEqual(result["width"], 1920)
             self.assertEqual(result["height"], 1080)
 
-    def test_rejects_a_video_shorter_than_ten_minutes(self):
+    def test_rejects_a_video_shorter_than_eight_minutes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "short.mp4"
             path.write_bytes(b"x" * 150_000)
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=599.9):
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=479.9):
                 with self.assertRaisesRegex(RuntimeError, "minimum required"):
                     pipeline.check_media(path)
 
