@@ -40,6 +40,15 @@ class ManusSubmissionUnknown(ManusPoolError):
     """The task-create request outcome is unknown; duplicate submission is blocked."""
 
 
+class ManusTaskRejected(ManusPoolError):
+    """Manus definitively rejected task.create before creating a task."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.safe_to_retry = self.status_code in {400, 413}
+
+
 @dataclass(frozen=True)
 class CreditBalance:
     total: int
@@ -106,10 +115,13 @@ class ManusAccount:
         if not 200 <= int(response.status_code) < 300:
             error = payload.get("error") if isinstance(payload, dict) else {}
             detail = str((error or {}).get("message") or (error or {}).get("code") or "")
-            raise ManusPoolError(
+            message = (
                 f"{self.label}: Manus {endpoint} returned HTTP {response.status_code}"
                 + (f" ({detail[:180]})" if detail else "")
             )
+            if endpoint == "task.create" and int(response.status_code) in {400, 413}:
+                raise ManusTaskRejected(message, int(response.status_code))
+            raise ManusPoolError(message)
         if isinstance(payload, dict) and payload.get("ok") is False:
             error = payload.get("error") or {}
             detail = str(error.get("message") or error.get("code") or "request rejected")
@@ -378,10 +390,36 @@ class ManusPool:
                 raise ManusSubmissionUnknown(
                     f"{account.label}: previous task submission is unresolved; duplicate creation is blocked"
                 )
-            if record and record.get("status") == "failed":
-                raise ManusPoolError(
-                    f"{account.label}: saved Manus task failed previously: {str(record.get('error') or '')[:160]}"
+            rejection_history = []
+            if record and record.get("status") in {"failed", "rejected"}:
+                previous_error = str(record.get("error") or "")
+                explicit_rejection = (
+                    not record.get("task_id")
+                    and (
+                        record.get("safe_to_retry") is True
+                        or (
+                            "task.create returned HTTP 400" in previous_error
+                            and (
+                                "estimated tokens" in previous_error.casefold()
+                                or "message content must be at most" in previous_error.casefold()
+                            )
+                        )
+                        or "task.create returned HTTP 413" in previous_error
+                    )
                 )
+                rejection_history = list(record.get("rejection_history") or [])
+                if explicit_rejection and len(rejection_history) < 2:
+                    rejection_history.append({
+                        "error": previous_error[:220],
+                        "rejected_at": int(time.time()),
+                    })
+                    tasks.pop(task_key, None)
+                    self._save_state()
+                    record = None
+                else:
+                    raise ManusPoolError(
+                        f"{account.label}: saved Manus task failed previously: {previous_error[:160]}"
+                    )
 
         if record is None:
             balance = account.available_credits()
@@ -405,6 +443,7 @@ class ManusPool:
                 "created_at": int(time.time()),
                 "balance_before": balance.total,
                 "refresh_before": balance.refresh,
+                "rejection_history": rejection_history,
             }
             with self._state_lock:
                 tasks = self._state.setdefault("tasks", {})
@@ -423,6 +462,15 @@ class ManusPool:
                 except ManusSubmissionUnknown as exc:
                     with self._state_lock:
                         record.update(status="submission_unknown", error=str(exc)[:220])
+                        self._save_state()
+                    raise
+                except ManusTaskRejected as exc:
+                    with self._state_lock:
+                        record.update(
+                            status="rejected",
+                            error=str(exc)[:220],
+                            safe_to_retry=exc.safe_to_retry,
+                        )
                         self._save_state()
                     raise
                 except ManusPoolError as exc:
@@ -664,25 +712,53 @@ class ManusPool:
             source_audit = audit_future.result()
             outline = outline_future.result()
 
+        def _clip(value: Any, limit: int) -> str:
+            return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+        # The auditor and outline writer have already consumed the full evidence bundle.
+        # Give the long-form writer six compact source excerpts plus bounded summaries,
+        # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
+        writer_sources = []
+        for index, source in enumerate(sources[:6], 1):
+            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 350)
+            writer_sources.append(
+                f"S{index} | {_clip(source.get('publisher'), 60)} | "
+                f"{_clip(source.get('published_at'), 28)} | "
+                f"{_clip(source.get('title'), 125)} | {source.get('url', '')}\n"
+                f"Evidence excerpt: {excerpt}"
+            )
+        writer_evidence = "\n\n".join(writer_sources)[:4800]
+        compact_audit = {
+            "supported_facts": [_clip(x, 135) for x in source_audit.get("supported_facts", [])[:5]],
+            "chronology": [_clip(x, 95) for x in source_audit.get("chronology", [])[:3]],
+            "conflicts_or_unknowns": [_clip(x, 115) for x in source_audit.get("conflicts_or_unknowns", [])[:3]],
+            "critical_context": [_clip(x, 110) for x in source_audit.get("critical_context", [])[:3]],
+        }
+        compact_outline = {
+            "hook": _clip(outline.get("hook"), 145),
+            "central_question": _clip(outline.get("central_question"), 145),
+            "movements": [_clip(x, 125) for x in outline.get("movements", [])[:6]],
+            "payoff": _clip(outline.get("payoff"), 170),
+            "avoid_repeating": [_clip(x, 85) for x in outline.get("avoid_repeating", [])[:3]],
+        }
+        audit_text = json.dumps(compact_audit, ensure_ascii=False)
+        outline_text = json.dumps(compact_outline, ensure_ascii=False)
+
         writer_prompt = (
-            "ROLE: LONG-FORM SCRIPTWRITER\n"
-            "Write the complete 10–15 minute YouTube narration package. Use the source bundle, "
-            "source audit, and story outline. Return a compelling title, a viewer-focused description "
-            "of 1–2 short sentences (280 characters maximum), 10–15 concise tags, and narration. "
-            f"The narration must be {min_words}–{max_words} spoken words. Target about 1,800 words. "
-            "Start with a specific supported hook in the first two sentences. Build 5–7 distinct story "
-            "movements; every movement must add a new fact, consequence, example or perspective. "
-            "Add natural curiosity gaps and mini-payoffs about every 45–60 seconds and resolve them. "
-            "Finish with a memorable, source-supported takeaway and what happens next. "
-            "Use natural spoken language, varied sentence rhythm and short paragraphs. "
-            "No headings, lists, markdown, stage directions, URLs, channel identity, creator intro, "
-            "sign-off, branding or unrelated on-screen-text suggestions in the narration. "
-            "Do not pad. If sources cannot support the minimum length, state that in your review rather "
-            "than inventing detail.\n\n"
-            f"{shared_rules}\n\nCHANNEL FOCUS: {focus}\nLEAD: {lead.get('title')}\n\n"
-            f"SOURCE BUNDLE:\n{evidence}\n\n"
-            f"SOURCE AUDIT:\n{json.dumps(source_audit, ensure_ascii=False)}\n\n"
-            f"STORY OUTLINE:\n{json.dumps(outline, ensure_ascii=False)}"
+            "ROLE: LONG-FORM SCRIPTWRITER. Use only the supplied source excerpts and audit. "
+            "Return JSON with title, a 1–2 sentence description (280 characters max), 10–15 tags, "
+            "and narration. "
+            f"Write {min_words}–{max_words} spoken words, targeting 1,800. "
+            "Build 5–7 distinct story movements. Open with a specific supported hook; add a new "
+            "fact, consequence or perspective in each movement; use natural transitions and "
+            "mini-payoffs; finish with a memorable, supported takeaway and what happens next. "
+            "Use natural speech and varied sentence rhythm. No headings, lists, markdown, URLs, "
+            "stage directions, channel/creator identity, branding or sign-off in narration. "
+            "Never invent dates, numbers, quotes, motives or facts, and do not pad.\n\n"
+            f"CHANNEL FOCUS: {focus}\nLEAD: {lead.get('title')}\n\n"
+            f"COMPACT VERIFIED SOURCE EVIDENCE:\n{writer_evidence}\n\n"
+            f"SOURCE AUDIT:\n{audit_text}\n\n"
+            f"STORY OUTLINE:\n{outline_text}"
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
@@ -703,19 +779,27 @@ class ManusPool:
         if not isinstance(tags, list) or len(tags) < 8:
             raise ManusPoolError("Manus writer returned fewer than eight usable tags")
 
+        review_audit = {
+            "supported_facts": [_clip(x, 105) for x in source_audit.get("supported_facts", [])[:4]],
+            "conflicts_or_unknowns": [_clip(x, 105) for x in source_audit.get("conflicts_or_unknowns", [])[:3]],
+            "critical_context": [_clip(x, 95) for x in source_audit.get("critical_context", [])[:3]],
+        }
+        review_outline = {
+            "central_question": _clip(outline.get("central_question"), 120),
+            "movements": [_clip(x, 95) for x in outline.get("movements", [])[:5]],
+            "payoff": _clip(outline.get("payoff"), 135),
+        }
         review_prompt = (
-            "ROLE: INDEPENDENT FACT AND RETENTION EDITOR\n"
-            "Review the draft against the source bundle, audit and outline. Score hook, story_arc, "
-            "retention, pacing, specificity, payoff, clarity, and overall from 0 to 10. "
-            "Flag every unsupported or materially overstated claim. Identify repeated ideas, weak "
-            "transitions, long stretches without new information, and any ending that fails to pay off "
-            "the opening. Keep weaknesses actionable and specific. Do not rewrite the narration and "
-            "do not reward length by itself. Do not request manual approvals.\n\n"
-            f"{shared_rules}\n\n"
-            f"SOURCE BUNDLE:\n{evidence}\n\n"
-            f"SOURCE AUDIT:\n{json.dumps(source_audit, ensure_ascii=False)}\n\n"
-            f"STORY OUTLINE:\n{json.dumps(outline, ensure_ascii=False)}\n\n"
-            f"DRAFT TITLE: {draft.get('title')}\nDRAFT NARRATION ({word_count} words):\n{narration}"
+            "ROLE: INDEPENDENT FACT AND RETENTION EDITOR. Review the complete narration below. "
+            "Score hook, story_arc, retention, pacing, specificity, payoff, clarity and overall 0–10. "
+            "Flag unsupported or overstated claims, repeated ideas, weak transitions, padding and "
+            "any ending that fails to pay off the opening. Refer to source numbers in the audit for "
+            "factual concerns. Return concise, actionable weaknesses; do not rewrite the draft. "
+            "Do not reward length by itself and do not invent facts.\n\n"
+            f"COMPACT SOURCE AUDIT:\n{json.dumps(review_audit, ensure_ascii=False)}\n\n"
+            f"STORY STRUCTURE:\n{json.dumps(review_outline, ensure_ascii=False)}\n\n"
+            f"DRAFT TITLE: {_clip(draft.get('title'), 130)}\n"
+            f"COMPLETE DRAFT NARRATION ({word_count} words):\n{narration}"
         )
         if "final-review" not in role_accounts:
             review_candidates = sorted(
