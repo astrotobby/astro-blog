@@ -49,6 +49,7 @@ FOOTAGE_HISTORY_LIMIT = None
 VISUAL_PHASH_THRESHOLD = 5
 VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0.92)
 VISUAL_SELECTION_ATTEMPTS = 5
+ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
 FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS = 18
@@ -1706,6 +1707,43 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
     }
 
 
+
+def _render_unique_original_editorial_visual(destination: Path, target_w: int, target_h: int,
+    slug: str, index: int, variant: str, meta: dict, context_title: str,
+    history: list[dict], run_identity: str | None = None):
+    """Retry original editorial layouts until each passes the full global pHash registry."""
+    run_identity = run_identity or _visual_run_identity()
+    last_match = None
+    for attempt in range(ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS):
+        destination.unlink(missing_ok=True)
+        retry_slug = f"{slug}-unique-editorial-{attempt:02d}"
+        retry_variant = f"{variant}-layout-{attempt:02d}"
+        source = _render_original_editorial_visual(
+            destination, target_w, target_h, retry_slug, index,
+            retry_variant, meta, context_title, run_identity,
+        )
+        hashes = _visual_hashes(destination)
+        duplicate = _find_visual_duplicate(hashes, history)
+        if duplicate is None:
+            source["visual_hashes"] = hashes
+            log(
+                f"scene {index + 1}: original editorial layout passed global "
+                f"no-reuse check on recovery attempt {attempt + 1}"
+            )
+            return destination, source, hashes
+        last_match = duplicate.get("id") or "unknown"
+        log(
+            f"scene {index + 1}: editorial recovery layout "
+            f"{attempt + 1}/{ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS} "
+            f"matched prior visual {last_match}"
+        )
+    raise RuntimeError(
+        "Could not generate a unique original editorial visual after "
+        f"{ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS} strict pHash checks "
+        f"(last match: {last_match or 'unknown'})."
+    )
+
+
 def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
                  used_creators, recent_ids, variant, context_title="",
                  force_original=False):
@@ -1916,6 +1954,22 @@ def fetch_scene_assets(script, cfg, variant):
                 if meta:
                     meta["alt"] = None
                     meta["alt_source"] = None
+
+                # Keep the strict global duplicate guard; try more distinct local
+                # editorial layouts rather than weakening the no-reuse threshold.
+                if attempt == VISUAL_SELECTION_ATTEMPTS - 1:
+                    try:
+                        recovery_path = OUT / f"scene_{index:02d}_{variant}_unique_editorial_recovery.jpg"
+                        recovery_asset, recovery_source, recovery_hashes = _render_unique_original_editorial_visual(
+                            recovery_path, target_w, target_h,
+                            f"{post_slug}-scene-{index}-recovery",
+                            index, variant, meta, context_title,
+                            applicable_history, _visual_run_identity(),
+                        )
+                        selected = (str(recovery_asset), meta, recovery_source, recovery_hashes, None, [])
+                        break
+                    except Exception as exc:
+                        log(f"scene {index + 1}: unique editorial recovery exhausted ({type(exc).__name__}: {str(exc)[:200]})")
                 continue
 
             # Fingerprint the optional second angle too. It must be unique against
