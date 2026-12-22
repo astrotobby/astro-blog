@@ -271,6 +271,34 @@ class ManusAccountTests(unittest.TestCase):
                 )
         self.assertEqual(session.created, 0)
 
+    def test_waiting_task_without_background_work_does_not_consume_active_slot(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "paused-user-task", "status": "waiting",
+                     "has_running_background_jobs": False}],
+        )
+        account = ManusAccount(1, "secret", session=session, sleep=lambda _: None,
+                               monotonic=lambda: 0)
+        self.assertEqual(account.active_tasks(), [])
+        self.assertEqual(account.create_task(
+            "Editorial task", "Use the supplied sources only.",
+            {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        ), "task-1-1")
+        self.assertEqual(session.created, 1)
+
+    def test_accounts_are_credit_ordered_so_the_writer_gets_the_largest_balance(self):
+        sessions = [FakeSession(i, result=sample_results()[i]) for i in range(1, 5)]
+        sessions[0].balance = 78
+        sessions[1].balance = 290
+        sessions[2].balance = 59
+        sessions[3].balance = -3
+        accounts = [ManusAccount(i + 1, f"secret-{i+1}", session=sessions[i]) for i in range(4)]
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(accounts, state_file=Path(directory) / "state.json")
+            eligible = pool._eligible_accounts()
+        self.assertEqual([a.account_number for a in eligible], [3, 1, 2])
+
     def test_unknown_create_timeout_is_quarantined_and_never_retried(self):
         session = FakeSession(1, post_timeout=True)
         account = ManusAccount(1, "secret", session=session)
