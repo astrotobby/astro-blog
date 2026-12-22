@@ -979,6 +979,37 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertTrue(Path(assets[0][0]).is_file())
 
 
+    def test_original_editorial_art_mosaic_is_unique_across_same_topic_scenes(self):
+        with TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            history = []
+            meta = {
+                "topic_context": "AI data center infrastructure and GPU server facilities",
+                "broll": "data center server racks and liquid cooling infrastructure",
+                "fallback": "AI computing infrastructure",
+            }
+            for index in range(12):
+                destination = output_dir / f"infrastructure-{index:02d}.jpg"
+                source = generate_video._render_original_editorial_visual(
+                    destination,
+                    1280,
+                    720,
+                    f"infrastructure-scene-{index}",
+                    index,
+                    "horizontal",
+                    meta,
+                    "AI infrastructure is expanding as demand for computing capacity grows",
+                    "github:original-art-mosaic-regression:1",
+                )
+                hashes = generate_video._visual_hashes(destination)
+                duplicate = generate_video._find_visual_duplicate(hashes, history)
+                self.assertIsNone(
+                    duplicate,
+                    f"procedural infrastructure visual {index} collided with {duplicate}",
+                )
+                history.append({"id": source["id"], "visual_hashes": hashes})
+
+
 if __name__ == "__main__":
     unittest.main()
 
