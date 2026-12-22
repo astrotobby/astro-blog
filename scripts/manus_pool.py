@@ -725,10 +725,17 @@ class ManusPool:
                 # Retry only a definitive stopped-task refusal about reading an
                 # attachment. Use a distinct idempotency key; other errors and
                 # submission-unknown outcomes are never automatically duplicated.
+                inline_evidence_failures = (
+                    "attachment",
+                    "visible message",
+                    "source reports needed",
+                    "cannot see the source",
+                    "cannot read the source",
+                    "file access",
+                )
                 if (
                     "structured output failed" not in message
-                    or "attachment" not in message
-                    or "tool" not in message
+                    or not any(marker in message for marker in inline_evidence_failures)
                 ):
                     raise
                 retry_key = f"{task_key}:inline-evidence-retry"
