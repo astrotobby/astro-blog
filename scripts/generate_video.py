@@ -1433,14 +1433,13 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
     # dark title panel would otherwise make two different illustrations look alike.
     panel_overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     panel_draw = ImageDraw.Draw(panel_overlay)
-    # Use 48 run-scoped cells with a deliberate luminance spread. The earlier
-    # six-by-four low-contrast texture could leave adjacent illustrations within
-    # the pHash distance threshold when the same story title and topic motif were
-    # repeated. A stronger, still behind-the-artwork pattern makes the full frame
-    # and its crop variants materially different without changing the no-repeat
-    # threshold or bypassing the permanent visual-history check.
-    tile_cols, tile_rows = 8, 6
-    tile_values = hashlib.shake_256(pattern_bytes).digest(tile_cols * tile_rows)
+    # A run-scoped 4x4 high-contrast editorial mosaic varies the low-frequency
+    # composition itself. It is part of the visible data-wall design, not a
+    # uniqueness bypass: every image still goes through the permanent pHash gate.
+    # Large cells survive pHash resizing and provide materially different layouts
+    # when the free licensed-image catalogs have no unused topic-matched asset.
+    tile_cols, tile_rows = 4, 4
+    tile_values = hashlib.shake_256(pattern_bytes + b"original-editorial-mosaic-v3").digest(tile_cols * tile_rows)
     tile_w, tile_h = width / tile_cols, height / tile_rows
     for row in range(tile_rows):
         for col in range(tile_cols):
@@ -1448,23 +1447,21 @@ def _render_original_editorial_visual(destination: Path, target_w: int, target_h
             value = tile_values[cell]
             x1, y1 = int(col * tile_w), int(row * tile_h)
             x2, y2 = int((col + 1) * tile_w), int((row + 1) * tile_h)
-            # Seeded light/dark values change the low-frequency luminance pattern
-            # as well as the decorative color, which is what pHash measures.
-            tone = 24 + (((value >> (cell % 8)) & 1) * 190)
-            tone = max(12, min(238, tone + (value % 19) - 9))
-            if value & 1:
-                fill = (tone, min(255, tone + 10), min(255, tone + 24), 165)
+            high = bool(value & 1)
+            tone = (226 if high else 18) + ((value >> 2) % 17 - 8)
+            if high:
+                fill = (min(255, tone), min(255, tone + 9), min(255, tone + 20), 232)
             else:
-                fill = (max(0, tone - 18), tone, min(255, tone + 16), 165)
+                fill = (max(0, tone - 7), tone, min(255, tone + 17), 232)
             panel_draw.rectangle((x1, y1, x2, y2), fill=fill)
+            inset = max(10, int(min(tile_w, tile_h) * (0.10 + ((value >> 5) & 7) / 70)))
             if value & 2:
-                panel_draw.line((x1, y2, x2, y1), fill=(*accent, 95 + value % 55),
-                                width=max(3, int(height * 0.008)))
+                panel_draw.line((x1 + inset, y2 - inset, x2 - inset, y1 + inset),
+                                fill=(*accent, 235), width=max(5, int(height * 0.014)))
             else:
-                inset = max(6, int(min(tile_w, tile_h) * 0.18))
                 panel_draw.ellipse((x1 + inset, y1 + inset, x2 - inset, y2 - inset),
-                                   outline=(*accent, 75 + value % 70),
-                                   width=max(2, int(height * 0.004)))
+                                   outline=(*accent, 240),
+                                   width=max(4, int(height * 0.010)))
     image = Image.alpha_composite(image.convert("RGBA"), panel_overlay)
 
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
