@@ -890,6 +890,9 @@ A strong result starts with the most compelling supported fact or consequence, g
 a reason to stay, alternates explanation with concrete developments, uses natural transitions
 and delivers a clear final payoff. It feels like a polished documentary/explainer, not an AI
 essay or a bullet list being read aloud. Do not reward fake cliffhangers or manufactured drama.
+A passing script must score at least 7.5 overall and at least 7.0 in every individual dimension.
+Do not hide a weak dimension behind a high average. Return up to six specific, non-redundant,
+priority-ordered weaknesses that a writer can directly fix.
 
 Story: {story_title}
 Narration:
