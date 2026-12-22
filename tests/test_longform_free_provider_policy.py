@@ -20,7 +20,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
             "opencode/nemotron-3.5-lightning-free,"
             "opencode/deepseek-v4.1-flash-free,"
             "opencode/big-pickle,"
-            "opencode/beam-free"
+            "opencode/subq-savant-1.4-free"
         )
         with patch("longform_pipeline.log"):
             self.assertEqual(
@@ -28,13 +28,13 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
                 [
                     "opencode/nemotron-3.5-lightning-free",
                     "opencode/deepseek-v4.1-flash-free",
-                    "opencode/beam-free",
+                    "opencode/subq-savant-1.4-free",
                 ],
             )
 
     def test_opencode_allowlist_deduplicates_and_ignores_blanks(self):
-        raw = "opencode/beam-free, ,opencode/beam-free"
-        self.assertEqual(_free_opencode_model_ids(raw), ["opencode/beam-free"])
+        raw = "opencode/subq-savant-1.4-free, ,opencode/subq-savant-1.4-free"
+        self.assertEqual(_free_opencode_model_ids(raw), ["opencode/subq-savant-1.4-free"])
 
     def test_gemini_disabled_routes_directly_to_mocked_free_opencode(self):
         from types import SimpleNamespace
@@ -42,7 +42,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
             "ALLOW_GEMINI_API": "false",
             "GEMINI_API_KEY": "must-not-be-used",
             "OPENCODE_API_KEY": "test-opencode-key",
-            "OPENCODE_FALLBACK_MODELS": "opencode/beam-free,opencode/big-pickle",
+            "OPENCODE_FALLBACK_MODELS": "opencode/subq-savant-1.4-free,opencode/big-pickle",
             "FREELLMAPI_API_KEY": "",
             "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
             "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
@@ -57,7 +57,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
                         output = _generate_text("prompt", "system", "unused")
         self.assertEqual(output, "free-model output")
         args = run.call_args.args[0]
-        self.assertIn("opencode/beam-free", args)
+        self.assertIn("opencode/subq-savant-1.4-free", args)
         self.assertNotIn("opencode/big-pickle", args)
         http_post.assert_not_called()
 
@@ -67,7 +67,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
             "ALLOW_GEMINI_API": "false",
             "GEMINI_API_KEY": "must-not-be-used",
             "OPENCODE_API_KEY": "test-opencode-key",
-            "OPENCODE_FALLBACK_MODELS": "opencode/beam-free",
+            "OPENCODE_FALLBACK_MODELS": "opencode/subq-savant-1.4-free",
             "FREELLMAPI_API_KEY": "",
             "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
             "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
