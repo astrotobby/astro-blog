@@ -1692,7 +1692,7 @@ def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, 
 
         try:
             motion_score = renderer._video_motion_score(Path(rendered_path))
-            if motion_score < 0.75:
+            if motion_score < renderer.MIN_VISIBLE_MOTION_SCORE:
                 log(
                     f"Motion graphic scene {index + 1} has insufficient pixel movement "
                     f"({motion_score:.2f}); retaining its live-action footage"
@@ -1777,7 +1777,7 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             motion_score = float(asset.get("motion_score", 0.0))
         except (TypeError, ValueError):
             motion_score = 0.0
-        if require_motion and motion_score < 0.75:
+        if require_motion and motion_score < renderer.MIN_VISIBLE_MOTION_SCORE:
             raise RuntimeError(
                 f"Motion-quality gate: scene {index} has insufficient visible frame-to-frame "
                 f"movement (score={motion_score:.2f})."
@@ -2098,8 +2098,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["visuals"]["scenes"]=40; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
-    cfg["motion_cards"]["enabled"]=True; cfg["motion_cards"]["brand"]=""
-    cfg["motion_cards"]["max_stat_cards"]=2; cfg["motion_cards"]["key_points"]=True
+    # Keep the finished frame free of extra title cards, topic labels, stats,
+    # and other text overlays. The narration's word-level captions are the only
+    # visible text; any fallback motion scene is rendered as a text-free visual.
+    cfg["motion_cards"]["enabled"]=False
+    cfg["motion_cards"]["brand"]=""
+    cfg["motion_cards"]["max_stat_cards"]=0
+    cfg["motion_cards"]["key_points"]=False
     # Long-form scenes must be real stock video or rendered motion graphics; stills fail closed.
     os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"]="true"
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
