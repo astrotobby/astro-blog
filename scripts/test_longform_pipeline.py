@@ -1279,7 +1279,7 @@ class VisualManifestGateTests(unittest.TestCase):
             "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"],
         }]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
-            with self.assertRaisesRegex(RuntimeError, "unique moving stock or approved AI-generated video clip"):
+            with self.assertRaisesRegex(RuntimeError, "unique real moving stock footage"):
                 pipeline.validate_visual_manifest("astrotobby", "strict-footage-job", 1, assets)
 
     def test_render_configuration_locks_male_narrator(self):
