@@ -386,6 +386,7 @@ def discover(channel,used_titles):
         raise RuntimeError(f"No fresh and unused {channel} story found")
 
     diagnostics=[]
+    enriched_cache={}
     for lead in eligible[:18]:
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
@@ -396,48 +397,61 @@ def discover(channel,used_titles):
                 shared=len(lead_tokens & _tokens(row["title"]))
                 if similarity(row["title"],lead["title"])>=.12 or shared>=2:
                     related.append(row)
-            return related
+              related=matching_reports()
+        pool=related if lead.get("source_type")=="commentary" else [lead]+related
 
-        related=matching_reports()
-        if len(related)<2:
+        def collect_independent_sources(rows):
+            selected=[]
+            seen=set()
+            for row in rows:
+                publisher=(row.get("publisher") or "").strip().casefold()
+                host=urllib.parse.urlparse(row.get("publisher_url") or row["url"]).netloc.casefold()
+                if host.endswith(("bing.com","news.google.com")):
+                    identity=row["url"]
+                else:
+                    identity=publisher or host or row["url"]
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                selected.append(row)
+                if len(selected)>=14:
+                    break
+            sources=[]
+            for row in selected:
+                cache_key=hashlib.sha256(str(row["url"]).encode()).hexdigest()
+                if cache_key not in enriched_cache:
+                    enriched_cache[cache_key]=enrich(row)
+                sources.append(enriched_cache[cache_key])
+            independent={}
+            for source in sources:
+                final_host=urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
+                publisher=(source.get("publisher") or "").strip().casefold()
+                identity=publisher or final_host or source.get("url")
+                independent.setdefault(identity,source)
+            return list(independent.values())
+
+        sources=collect_independent_sources(pool)
+        if not _has_sufficient_longform_evidence(sources):
+            # Broad feeds often carry only a one-line teaser. Add story-specific
+            # RSS searches and collect a wider independent publisher bundle before
+            # deciding that the story is too thin for an 8-15 minute episode.
             targeted=[]
             for query in _headline_search_queries(lead["title"]):
                 targeted.extend(feed(query))
-            add_candidates(targeted)
-            ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
-            related=matching_reports()
+            if targeted:
+                add_candidates(targeted)
+                ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
+                related=matching_reports()
+                pool=related if lead.get("source_type")=="commentary" else [lead]+related
+                sources=collect_independent_sources(pool)
 
-        pool=related if lead.get("source_type")=="commentary" else [lead]+related
-        selected=[]
-        seen=set()
-        for row in pool:
-            publisher=(row.get("publisher") or "").strip().lower()
-            host=urllib.parse.urlparse(row.get("publisher_url") or row["url"]).netloc.lower()
-            if host.endswith("bing.com") or host.endswith("news.google.com"):
-                identity=row["url"]
-            else:
-                identity=publisher or host or row["url"]
-            if identity in seen:
-                continue
-            seen.add(identity)
-            selected.append(row)
-            if len(selected)>=7:
-                break
-
-        sources=[enrich(row) for row in selected]
-        independent={}
-        for source in sources:
-            final_host=urllib.parse.urlparse(source.get("url") or "").netloc.lower()
-            publisher=(source.get("publisher") or "").strip().lower()
-            identity=publisher or final_host or source.get("url")
-            independent.setdefault(identity,source)
-        sources=list(independent.values())
         evidence_chars=sum(len(x.get("article_text") or x.get("summary") or "") for x in sources)
         diagnostics.append(f"{lead['title'][:70]}: {len(sources)} independent reports, {evidence_chars} evidence chars")
         log(f"Research candidate check: {diagnostics[-1]}")
         if _has_sufficient_longform_evidence(sources):
             log(f"Selected corroborated story: {lead['title']}")
             return lead,sources
+  return lead,sources
 
     raise RuntimeError(
         "Could not find a fresh story with at least two independent reports and "
