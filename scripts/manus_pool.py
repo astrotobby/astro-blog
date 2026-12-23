@@ -422,10 +422,17 @@ class ManusAccount:
                 if detail.get("has_running_background_jobs"):
                     stopped_at = None
                 else:
-                    # Manus can include a complete output value even when its
-                    # post-task extraction event reports an error. Accept only
-                    # values that pass the exact task schema; otherwise parse the
-                    # final assistant response and validate that independently.
+                    # The API's success=true event is its schema guarantee; retain
+                    # that path for compatibility. When extraction is flagged failed
+                    # or incomplete, accept only a locally schema-valid value/response.
+                    if structured is not None and structured.get("success") is True:
+                        value = structured.get("value")
+                        if not isinstance(value, dict):
+                            raise ManusPoolError(
+                                f"{self.label}: Manus structured output is not a JSON object"
+                            )
+                        return value, detail
+
                     candidates = []
                     if structured is not None:
                         candidate = structured.get("value")
@@ -439,23 +446,18 @@ class ManusAccount:
                             candidates.append(parsed)
                     for candidate in candidates:
                         if _matches_output_schema(candidate, schema):
-                            if structured is None or structured.get("success") is not True:
-                                print(
-                                    f"{self.label}: recovered schema-valid Manus output "
-                                    "despite an extraction-event warning."
-                                )
+                            print(
+                                f"{self.label}: recovered schema-valid Manus output "
+                                "despite an extraction-event warning."
+                            )
                             return candidate, detail
 
-                    if structured is not None and structured.get("success") is not True:
+                    if structured is not None:
                         error = str(
                             structured.get("error") or "unknown extraction error"
                         )[:180]
                         raise ManusPoolError(
                             f"{self.label}: Manus structured output failed: {error}"
-                        )
-                    if structured is not None:
-                        raise ManusPoolError(
-                            f"{self.label}: Manus structured output did not match its JSON schema"
                         )
 
                     # Structured-output extraction can arrive after the stopped
