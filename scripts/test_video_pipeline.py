@@ -473,14 +473,14 @@ class FootageBriefTests(unittest.TestCase):
             "ftc sues roblox allegedly misleading software developer laptop dramatic close-up, fast movement",
             "ftc sues roblox allegedly misleading technology office team dramatic close-up, fast movement",
         )
-        self.assertEqual(query, "software developer laptop")
+        self.assertEqual(query, "developer laptop")
         self.assertEqual(
             generate_video._coverr_search_query("cinematic data center servers close-up", "server room"),
-            "data center servers",
+            "data center",
         )
         self.assertEqual(
             generate_video._coverr_search_query("", "software developer laptop over-the-shoulder action"),
-            "software developer laptop",
+            "developer laptop",
         )
 
     def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
