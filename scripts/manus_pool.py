@@ -1225,14 +1225,14 @@ class ManusPool:
         # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
         writer_sources = []
         for index, source in enumerate(evidence_sources[:8], 1):
-            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 300)
+            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 420)
             writer_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 50)} | "
                 f"{_clip(source.get('published_at'), 24)} | "
                 f"{_clip(source.get('title'), 100)}\n"
                 f"Evidence excerpt: {excerpt}"
             )
-        writer_evidence = "\n\n".join(writer_sources)[:3900]
+        writer_evidence = "\n\n".join(writer_sources)[:4600]
         # Review and rewrite models need enough verbatim reporting to distinguish
         # supported production facts from speculation. The previous 110/75-character
         # excerpts hid key details and caused repeated false-positive weaknesses.
@@ -1287,7 +1287,7 @@ class ManusPool:
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft:v7",
+            f"{base}:script-draft:v8",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -1405,7 +1405,7 @@ class ManusPool:
             role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
-            f"{base}:final-review:v7",
+            f"{base}:final-review:v8",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
             review_schema,
