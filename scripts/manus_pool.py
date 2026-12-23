@@ -792,6 +792,23 @@ class ManusPool:
                 source_audit = audit_future.result()
                 outline = outline_future.result()
 
+        supported_facts = [
+            re.sub(r"\\s+", " ", str(item or "")).strip()
+            for item in (source_audit.get("supported_facts") or [])
+            if str(item or "").strip()
+        ]
+        distinct_facts = {
+            re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
+            for fact in supported_facts
+        }
+        if len(distinct_facts) < 5:
+            raise ManusQualityError(
+                "Source audit found only "
+                f"{len(distinct_facts)} distinct supportable fact(s); at least five "
+                "are required before a 10–15 minute narration can be drafted. "
+                "Rejecting this topic instead of padding the script."
+            )
+
         def _clip(value: Any, limit: int) -> str:
             return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
