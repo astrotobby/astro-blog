@@ -962,6 +962,64 @@ class TopicTests(unittest.TestCase):
         lead["source_type"] = "commentary"
         self.assertTrue(pipeline._lead_has_substantive_article_text(lead, cache))
 
+    def test_news_aggregator_pages_never_count_as_publisher_full_text(self):
+        lead_url = "https://news.google.com/rss/articles/example"
+        lead = {
+            "title": "A headline-only Google News result",
+            "url": lead_url,
+            "publisher": "Example Publisher",
+            "source_type": "news",
+        }
+        cache_key = pipeline.hashlib.sha256(lead_url.encode()).hexdigest()
+        cache = {
+            cache_key: {
+                "url": lead_url,
+                "publisher": "Example Publisher",
+                "article_text": "Headline and related-search snippets. " * 100,
+            }
+        }
+        self.assertFalse(pipeline._lead_has_substantive_article_text(lead, cache))
+        evidence = [
+            {"url": lead_url, "publisher": "Google News", "article_text": "A" * 12000},
+            {"url": "https://publisher-a.example/story", "publisher": "Publisher A", "article_text": "B" * 3500},
+        ]
+        self.assertFalse(pipeline._has_sufficient_longform_evidence(evidence))
+
+    def test_news_aggregator_url_is_not_sent_to_secondary_reader(self):
+        with patch.object(pipeline.requests, "get") as get:
+            result = pipeline._jina_reader_extract(
+                "https://news.google.com/rss/articles/example"
+            )
+        self.assertEqual(result, "")
+        get.assert_not_called()
+
+    def test_manus_quality_rejection_moves_to_next_corroborated_topic(self):
+        first = {"title": "Weak teaser story", "url": "https://example.com/teaser"}
+        second = {"title": "Well-sourced detailed story", "url": "https://example.com/report"}
+        first_sources = [{"publisher": "Publisher A"}]
+        second_sources = [{"publisher": "Publisher B"}, {"publisher": "Publisher C"}]
+        package = {"title": "A verified episode", "narration": "A sourced story."}
+        with patch.object(
+            pipeline, "discover", side_effect=[
+                (first, first_sources), (second, second_sources)
+            ]
+        ) as discover:
+            with patch.object(
+                pipeline, "create_package",
+                side_effect=[
+                    pipeline.manus_pool.ManusQualityError("review score 4/10"),
+                    package,
+                ],
+            ):
+                lead, sources, result = pipeline.create_quality_checked_package(
+                    "astrotobby", [], max_topic_attempts=3
+                )
+        self.assertEqual(lead, second)
+        self.assertEqual(sources, second_sources)
+        self.assertEqual(result, package)
+        self.assertEqual(discover.call_count, 2)
+        self.assertIn(first["title"], discover.call_args_list[1].args[1])
+
     def test_enrichment_uses_secondary_reader_when_direct_article_is_too_short(self):
         direct = SimpleNamespace(
             url="https://publisher.example/story",
