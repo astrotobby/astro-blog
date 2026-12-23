@@ -1253,19 +1253,20 @@ class ManusPool:
         def _clip(value: Any, limit: int) -> str:
             return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
-        # The auditor and outline writer have already consumed the full evidence bundle.
-        # Give the long-form writer six compact source excerpts plus bounded summaries,
-        # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
+        # The source auditor and story architect have already processed the full bundle.
+        # Keep all eight source identities visible to the writer, but bound the writer
+        # request below Manus Lite's estimated-token ceiling. The reviewer and targeted
+        # revisions retain their separate, richer evidence packs below.
         writer_sources = []
         for index, source in enumerate(evidence_sources[:8], 1):
-            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 420)
+            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 260)
             writer_sources.append(
-                f"S{index} | {_clip(source.get('publisher'), 50)} | "
-                f"{_clip(source.get('published_at'), 24)} | "
-                f"{_clip(source.get('title'), 100)}\n"
+                f"S{index} | {_clip(source.get('publisher'), 36)} | "
+                f"{_clip(source.get('published_at'), 18)} | "
+                f"{_clip(source.get('title'), 72)}\n"
                 f"Evidence excerpt: {excerpt}"
             )
-        writer_evidence = "\n\n".join(writer_sources)[:4600]
+        writer_evidence = "\n\n".join(writer_sources)[:3100]
         # Review and rewrite models need enough verbatim reporting to distinguish
         # supported production facts from speculation. The previous 110/75-character
         # excerpts hid key details and caused repeated false-positive weaknesses.
@@ -1286,18 +1287,18 @@ class ManusPool:
             )
         revision_evidence = "\n".join(revision_sources)[:2600]
         compact_audit = {
-            "supported_facts": [_clip(x, 175) for x in source_audit.get("supported_facts", [])[:8]],
-            "core_story_facts": [_clip(x, 190) for x in source_audit.get("core_story_facts", [])[:8]],
-            "chronology": [_clip(x, 150) for x in source_audit.get("chronology", [])[:6]],
-            "conflicts_or_unknowns": [_clip(x, 145) for x in source_audit.get("conflicts_or_unknowns", [])[:4]],
-            "critical_context": [_clip(x, 140) for x in source_audit.get("critical_context", [])[:4]],
+            "supported_facts": [_clip(x, 125) for x in source_audit.get("supported_facts", [])[:6]],
+            "core_story_facts": [_clip(x, 145) for x in source_audit.get("core_story_facts", [])[:6]],
+            "chronology": [_clip(x, 105) for x in source_audit.get("chronology", [])[:4]],
+            "conflicts_or_unknowns": [_clip(x, 105) for x in source_audit.get("conflicts_or_unknowns", [])[:3]],
+            "critical_context": [_clip(x, 90) for x in source_audit.get("critical_context", [])[:3]],
         }
         compact_outline = {
-            "hook": _clip(outline.get("hook"), 180),
-            "central_question": _clip(outline.get("central_question"), 180),
-            "movements": [_clip(x, 165) for x in outline.get("movements", [])[:6]],
-            "payoff": _clip(outline.get("payoff"), 205),
-            "avoid_repeating": [_clip(x, 105) for x in outline.get("avoid_repeating", [])[:4]],
+            "hook": _clip(outline.get("hook"), 145),
+            "central_question": _clip(outline.get("central_question"), 145),
+            "movements": [_clip(x, 125) for x in outline.get("movements", [])[:5]],
+            "payoff": _clip(outline.get("payoff"), 160),
+            "avoid_repeating": [_clip(x, 80) for x in outline.get("avoid_repeating", [])[:3]],
         }
         audit_text = json.dumps(compact_audit, ensure_ascii=False)
         outline_text = json.dumps(compact_outline, ensure_ascii=False)
@@ -1318,9 +1319,19 @@ class ManusPool:
             f"SOURCE AUDIT:\n{audit_text}\n\n"
             f"STORY OUTLINE:\n{outline_text}"
         )
+        if len(writer_prompt) > 8_500:
+            raise ManusPoolError(
+                f"Compact Manus script-draft prompt is {len(writer_prompt)} characters; "
+                "expected at most 8,500. The task was not submitted."
+            )
+        print(
+            f"Manus script-draft prompt: {len(writer_prompt)} chars; "
+            f"source_rows={len(writer_sources)}; audit_chars={len(audit_text)}; "
+            f"outline_chars={len(outline_text)}."
+        )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft:v8",
+            f"{base}:script-draft:v9",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -1356,7 +1367,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:script-expansion:v7:{continuation_number}",
+                    f"{base}:script-expansion:v8:{continuation_number}",
                     f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
