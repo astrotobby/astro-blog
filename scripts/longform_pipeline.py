@@ -615,12 +615,16 @@ def enrich(item):
             row["publisher_article_title"]=publisher_title
             row["article_title_match"]=(
                 _publisher_page_title_matches_source(row.get("title") or "",publisher_title)
-                if publisher_title else True
+                if publisher_title else False
             )
-            if publisher_title and not row["article_title_match"]:
+            if not publisher_title or not row["article_title_match"]:
+                if publisher_title:
+                    detail = f"{str(row.get('title') or '')[:90]} -> {publisher_title[:90]}"
+                else:
+                    detail = f"{str(row.get('title') or '')[:90]} -> publisher page title missing"
                 log(
-                    "Rejecting publisher page because its final article title does not match "
-                    f"the feed headline: {str(row.get('title') or '')[:90]} -> {publisher_title[:90]}"
+                    "Rejecting publisher page because its own title is missing or does not match "
+                    f"the feed headline: {detail}"
                 )
                 row["article_text"]=""
             else:
@@ -741,8 +745,17 @@ def _source_matches_lead_topic(lead_title: str, source: dict, all_sources=None) 
     body_specific = topic_terms & body_tokens
     body_overlap = lead_tokens & body_tokens
     title_overlap = lead_tokens & title_tokens
-    required_specific = 2 if len(topic_terms) >= 4 else 1
-    return len(body_specific) >= required_specific and len(body_overlap | title_overlap) >= 2
+    # A one-word body overlap is too weak: a long unrelated page can mention
+    # one broad topic term in navigation or related-story chrome and be counted
+    # as corroboration. Require at least two distinctive body terms, plus either
+    # a matching publisher headline or three distinctive terms in the article.
+    required_specific = 2 if len(topic_terms) >= 4 else 2
+    headline_topic_overlap = len(topic_terms & title_tokens)
+    return (
+        len(body_specific) >= required_specific
+        and len(body_overlap | title_overlap) >= 2
+        and (headline_topic_overlap >= 1 or len(body_specific) >= 3)
+    )
 
 
 def _has_sufficient_longform_evidence(
