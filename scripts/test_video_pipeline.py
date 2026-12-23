@@ -25,6 +25,70 @@ import seed_footage_history  # noqa: E402
 from common import load_config  # noqa: E402
 
 
+class ManusEngagementReviewTests(unittest.TestCase):
+    def test_post_rewrite_engagement_review_uses_manus_structured_scorecard(self):
+        class FakeAccount:
+            account_number = 1
+            label = "account-1"
+
+        class FakePool:
+            def __init__(self):
+                self.calls = []
+                self.account = FakeAccount()
+
+            def _eligible_accounts(self):
+                return [self.account]
+
+            def _run_task(self, account_number, task_key, title, prompt, schema):
+                self.calls.append((account_number, task_key, title, prompt, schema))
+                return {
+                    "hook": 8.5,
+                    "story_arc": 8.0,
+                    "retention": 8.0,
+                    "pacing": 7.5,
+                    "specificity": 8.0,
+                    "payoff": 8.0,
+                    "clarity": 8.5,
+                    "overall": 8.1,
+                    "weaknesses": ["Clarify the final transition."],
+                    "unsupported_claims": ["Verify the date in the third paragraph."],
+                    "repeated_ideas": ["The central contrast appears twice."],
+                }
+
+        pool = FakePool()
+        sources = [{
+            "publisher": "Example Publisher",
+            "published_at": "2026-12-23T00:00:00Z",
+            "title": "A substantive report",
+            "url": "https://example.com/report",
+            "article_text": "The report documents the confirmed decision and its consequences.",
+        }]
+        review = longform_pipeline.review_narrative_with_manus(
+            pool,
+            "astrotobby",
+            {"title": "A verified documentary story", "url": "https://example.com/lead"},
+            sources,
+            "The revised narration contains the documented sequence and consequence.",
+            2,
+        )
+
+        self.assertEqual(review["overall"], 8.1)
+        self.assertEqual(review["hook"], 8.5)
+        self.assertEqual(len(review["weaknesses"]), 3)
+        self.assertIn("Clarify the final transition.", review["weaknesses"])
+        self.assertTrue(any(item.startswith("Verify source support:") for item in review["weaknesses"]))
+        self.assertTrue(any(item.startswith("Remove repeated idea:") for item in review["weaknesses"]))
+        self.assertEqual(len(pool.calls), 1)
+        account_number, task_key, title, prompt, schema = pool.calls[0]
+        self.assertEqual(account_number, 1)
+        self.assertTrue(task_key.endswith(":engagement-review:v1:2"))
+        self.assertIn("revised narration", title.lower())
+        self.assertIn("REVISED NARRATION:", prompt)
+        self.assertIn("substantive report", prompt)
+        self.assertIn("unsupported_claims", schema["required"])
+        self.assertIn("repeated_ideas", schema["required"])
+
+
 class LongformDurationGateTests(unittest.TestCase):
     def test_exactly_five_minutes_passes(self):
         self.assertEqual(longform_pipeline.validate_longform_duration(300), 300)
