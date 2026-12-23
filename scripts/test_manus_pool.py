@@ -34,7 +34,7 @@ class FakeResponse:
 class FakeSession:
     def __init__(
         self, account_number, result=None, result_sequence=None, active=None,
-        post_timeout=False, waiting=False, detail_status=None,
+        post_timeout=False, waiting=False, detail_status=None, messages_override=None,
     ):
         self.account_number = account_number
         self.result = result or {}
@@ -42,6 +42,7 @@ class FakeSession:
         self.current_result = self.result
         self.active = active or []
         self.detail_status = dict(detail_status or {})
+        self.messages_override = messages_override
         self.post_timeout = post_timeout
         self.waiting = waiting
         self.reject_create_once = False
@@ -77,7 +78,9 @@ class FakeSession:
                 )
             return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}-{self.created}"})
         if url.endswith("/task.listMessages"):
-            if self.waiting:
+            if self.messages_override is not None:
+                messages = self.messages_override
+            elif self.waiting:
                 messages = [{
                     "type": "status_update",
                     "status_update": {
@@ -217,6 +220,82 @@ def sample_results():
             "repeated_ideas": [],
         },
     }
+
+
+class ManusStructuredOutputRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.schema = {
+            "type": "object",
+            "properties": {"narration": {"type": "string"}},
+            "required": ["narration"],
+            "additionalProperties": False,
+        }
+
+    def account(self, messages):
+        session = FakeSession(1, messages_override=messages)
+        return ManusAccount(
+            1,
+            "private-test-key",
+            session=session,
+            sleep=lambda _: None,
+            monotonic=lambda: 0,
+        )
+
+    def test_accepts_schema_valid_value_when_extraction_event_reports_failure(self):
+        expected = {"narration": "A complete, source-grounded narration."}
+        account = self.account([
+            {
+                "type": "structured_output_result",
+                "structured_output_result": {
+                    "success": None,
+                    "value": expected,
+                    "error": "Failed to extract structured output",
+                },
+            },
+            {"type": "status_update", "status_update": {"agent_status": "stopped"}},
+        ])
+        value, _ = account.wait_for_result("task-recovery-1", schema=self.schema)
+        self.assertEqual(value, expected)
+
+    def test_recovers_schema_valid_json_from_final_assistant_message(self):
+        expected = {"narration": "A complete narration returned as JSON."}
+        account = self.account([
+            {
+                "type": "assistant_message",
+                "assistant_message": {"content": json.dumps(expected)},
+            },
+            {
+                "type": "structured_output_result",
+                "structured_output_result": {
+                    "success": False,
+                    "value": None,
+                    "error": "Failed to extract structured output",
+                },
+            },
+            {"type": "status_update", "status_update": {"agent_status": "stopped"}},
+        ])
+        value, _ = account.wait_for_result("task-recovery-2", schema=self.schema)
+        self.assertEqual(value, expected)
+
+    def test_rejects_recovered_json_that_does_not_match_schema(self):
+        invalid = {"narration": 42}
+        account = self.account([
+            {
+                "type": "assistant_message",
+                "assistant_message": {"content": json.dumps(invalid)},
+            },
+            {
+                "type": "structured_output_result",
+                "structured_output_result": {
+                    "success": False,
+                    "value": invalid,
+                    "error": "Failed to extract structured output",
+                },
+            },
+            {"type": "status_update", "status_update": {"agent_status": "stopped"}},
+        ])
+        with self.assertRaisesRegex(ManusPoolError, "structured output failed"):
+            account.wait_for_result("task-recovery-3", schema=self.schema)
 
 
 class ManusAccountTests(unittest.TestCase):
