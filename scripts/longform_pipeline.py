@@ -78,12 +78,10 @@ CHANNEL_FEEDS = {
 # from its publisher and pass the full-text, freshness, and independent-source gates.
 CHANNEL_GDELT_QUERIES = {
  "astrotobby": (
-  '(film OR entertainment OR streaming OR television OR music OR celebrity) sourcelang:english',
-  '("box office" OR "movie release" OR "TV series" OR awards OR album OR musician) sourcelang:english',
+  '(film OR entertainment OR streaming OR television OR music OR celebrity OR "box office" OR "movie release" OR "TV series" OR awards OR album OR musician) sourcelang:english',
  ),
  "digital_nomad": (
-  '("artificial intelligence" OR AI OR automation OR software OR technology OR developer) sourcelang:english',
-  '("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) sourcelang:english',
+  '("artificial intelligence" OR AI OR automation OR software OR technology OR developer OR "AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) sourcelang:english',
  ),
 }
 
@@ -947,14 +945,8 @@ def discover(channel,used_titles):
     # keyless GDELT result sets so discovery still has alternate publisher URLs.
     gdelt_timespan = f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
     gdelt_queries = CHANNEL_GDELT_QUERIES.get(channel, ())
-    if gdelt_queries:
-        with ThreadPoolExecutor(max_workers=min(2, len(gdelt_queries))) as gdelt_pool:
-            futures = [
-                gdelt_pool.submit(gdelt_feed, query, gdelt_timespan, 75)
-                for query in gdelt_queries
-            ]
-            for future in futures:
-                source_rows.extend(future.result())
+    for query in gdelt_queries[:1]:
+        source_rows.extend(gdelt_feed(query, gdelt_timespan, 75))
 
     def add_candidates(rows):
         for row in rows:
@@ -978,6 +970,7 @@ def discover(channel,used_titles):
 
     diagnostics=[]
     enriched_cache={}
+    gdelt_targeted_queried = False
     for lead in eligible[:24]:
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
@@ -1066,18 +1059,13 @@ def discover(channel,used_titles):
             # and entity/keyword RSS searches, then widen the independent bundle.
             queries=_headline_search_queries(lead["title"])
             timespan=f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
-            gdelt_target_queries=[
-                re.sub(r"\s+when:30d$", "", query, flags=re.IGNORECASE).strip()
-                + " sourcelang:english"
-                for query in queries
-            ]
-            with ThreadPoolExecutor(max_workers=4) as search_pool:
+            with ThreadPoolExecutor(max_workers=2) as search_pool:
                 futures=[search_pool.submit(feed,query) for query in queries]
-                futures.extend(
-                    search_pool.submit(gdelt_feed,query,timespan,50)
-                    for query in gdelt_target_queries
-                )
                 targeted=[row for future in futures for row in future.result()]
+            if not gdelt_targeted_queried:
+                gdelt_targeted_queried = True
+                exact_query = f'"{str(lead.get("title") or "")[:220]}" sourcelang:english'
+                targeted.extend(gdelt_feed(exact_query, timespan, 50))
             if targeted:
                 add_candidates(targeted)
                 ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
