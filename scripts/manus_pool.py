@@ -785,7 +785,7 @@ class ManusPool:
             "beats. Do not draft the narration. The source text is already in this message; there is no "
             "attachment to open or read.\n\n"
             f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
-            f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{evidence}\nINLINE SOURCE TEXT ENDS"
+            f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{recovery_evidence}\nINLINE SOURCE TEXT ENDS"
         )
 
         # Parallelize audit and outline when two accounts are available. If only
@@ -854,7 +854,7 @@ class ManusPool:
             )
             outline = _run_inline_editorial_role(
                 role_accounts["story-outline"].account_number,
-                f"{base}:story-outline:v6",
+                f"{base}:story-outline:v7",
                 f"Longform story outline | {lead.get('title')}",
                 outline_prompt,
                 outline_schema,
@@ -872,7 +872,7 @@ class ManusPool:
                 outline_future = executor.submit(
                     _run_inline_editorial_role,
                     role_accounts["story-outline"].account_number,
-                    f"{base}:story-outline:v6",
+                    f"{base}:story-outline:v7",
                     f"Longform story outline | {lead.get('title')}",
                     outline_prompt,
                     outline_schema,
@@ -1097,7 +1097,7 @@ class ManusPool:
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft:v6",
+            f"{base}:script-draft:v7",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -1133,7 +1133,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:script-expansion:v6:{continuation_number}",
+                    f"{base}:script-expansion:v7:{continuation_number}",
                     f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1204,7 +1204,7 @@ class ManusPool:
             role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
-            f"{base}:final-review:v6",
+            f"{base}:final-review:v7",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
             review_schema,
@@ -1284,7 +1284,7 @@ class ManusPool:
             )
             revised = self._run_task(
                 role_accounts["script-draft"].account_number,
-                f"{base}:engagement-revision:v6:{revision_number}",
+                f"{base}:engagement-revision:v7:{revision_number}",
                 f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
                 revision_prompt,
                 revision_schema,
@@ -1329,7 +1329,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:engagement-expansion:v6:{revision_number}:{continuation_number}",
+                    f"{base}:engagement-expansion:v7:{revision_number}:{continuation_number}",
                     f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1380,7 +1380,7 @@ class ManusPool:
             )
             review = self._run_task(
                 role_accounts["final-review"].account_number,
-                f"{base}:engagement-review:v6:{revision_number}",
+                f"{base}:engagement-review:v7:{revision_number}",
                 f"Independent engagement re-review {revision_number} | {lead.get('title')}",
                 next_review_prompt,
                 review_schema,
