@@ -1443,7 +1443,10 @@ class ManusPool:
         engagement_expansions = 0
         revision_schema = {
             "type": "object",
-            "properties": {"narration": {"type": "string"}},
+            "properties": {
+                "narration": {"type": "string"},
+                "title": {"type": "string"},
+            },
             "required": ["narration"],
             "additionalProperties": False,
         }
@@ -1465,7 +1468,8 @@ class ManusPool:
             ]
             revision_prompt = (
                 "ROLE: SENIOR LONG-FORM STORY EDITOR AND SCRIPT REWRITER. Return JSON containing "
-                "the complete revised narration only. Make decisive structural changes to fix the "
+                "the complete revised narration and, when the current headline overstates or misframes "
+                "the verified evidence, a corrected title. Make decisive structural changes to fix the "
                 "specific review findings, not superficial wording changes. Strengthen the first "
                 "two sentences with the sharpest supported consequence; make each movement advance "
                 "the timeline, mechanism, stakes, evidence or next development; remove repeated "
@@ -1474,12 +1478,16 @@ class ManusPool:
                 "source-supported payoff. Correct flagged overstatements. Preserve attribution and "
                 "uncertainty. Use only the compact audit and outline below; never invent names, dates, "
                 "figures, quotations, motives or events. Keep the narration between "
-                f"{min_words} and {max_words} spoken words. No headings, lists, stage directions, "
+                f"{min_words} and {max_words} spoken words. A replacement title must be specific, "
+                "accurate to the source bundle, compelling without promising an unverified outcome, "
+                "and no more than 95 characters. Keep the existing title when it already meets that bar. "
+                "No headings, lists, stage directions, "
                 "URLs, channel identity, branding or sign-off.\n\n"
                 f"SCORECARD: {json.dumps({k: review.get(k) for k in ('hook','story_arc','retention','pacing','specificity','payoff','clarity','overall')}, ensure_ascii=False)}\n"
                 f"TOP REQUIRED FIXES: {json.dumps(revision_feedback[:5], ensure_ascii=False)}\n"
                 f"FACT AUDIT: {json.dumps(review_audit, ensure_ascii=False)}\n"
                 f"STORY STRUCTURE: {json.dumps(review_outline, ensure_ascii=False)}\n"
+                f"CURRENT TITLE: {str(draft.get('title') or '')[:180]}\n"
                 f"VERIFIED SOURCE EXCERPTS:\n{revision_evidence}\n\n"
                 f"COMPLETE PREVIOUS NARRATION ({word_count} words):\n{narration}"
             )
@@ -1493,6 +1501,12 @@ class ManusPool:
             revised_narration = re.sub(
                 r"\s+", " ", str(revised.get("narration") or "")
             ).strip()
+            revised_title = re.sub(
+                r"\s+", " ", str(revised.get("title") or draft.get("title") or "")
+            ).strip()
+            revised_title = strip_video_brand_names(revised_title)[:95].strip()
+            if revised_title:
+                draft["title"] = revised_title
             revised_words = len(revised_narration.split())
             if revised_words > max_words:
                 clipped_words = revised_narration.split()[:max_words]
@@ -1572,6 +1586,9 @@ class ManusPool:
                 "Flag unsupported or overstated claims, repeated ideas, weak transitions, padding and "
                 "any ending that fails to pay off the opening. Refer to source numbers in the audit for "
                 "factual concerns. Return concise, actionable weaknesses; do not rewrite the draft. "
+                "Only list material issues that truly require correction; return an empty weaknesses array "
+                "when no material defect remains and all pass thresholds are met. Do not treat minor stylistic "
+                "preferences as blockers. Keep unsupported claims and repeated ideas in their dedicated arrays. "
                 "Do not reward length by itself and do not invent facts.\n\n"
                 f"COMPACT SOURCE AUDIT:\n{json.dumps(review_audit, ensure_ascii=False)}\n\n"
                 f"STORY STRUCTURE:\n{json.dumps(review_outline, ensure_ascii=False)}\n\n"
