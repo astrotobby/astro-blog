@@ -762,7 +762,7 @@ def _pexels_video_search(query, target_w, target_h):
         return []
 
 
-def _coverr_video_search(query, target_w, target_h):
+def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
     """Search free, non-AI Coverr footage with bounded pagination and account failover.
 
     Coverr's API supports up to 100 results per page. Fetch page 1 only when
@@ -774,10 +774,25 @@ def _coverr_video_search(query, target_w, target_h):
     if not accounts:
         log("No Coverr API credentials configured; skipping Coverr footage search")
         return []
+    excluded_ids = {str(value) for value in (excluded_ids or set())}
     cached = _cache_get("coverr", query, target_w, target_h)
     if cached is not None:
-        log(f"Coverr cache hit for {query!r}")
-        return cached
+        cached_fresh = sum(
+            1 for item in cached if item.get("id") not in excluded_ids
+        )
+        cache_is_sufficient = (
+            not excluded_ids
+            or cached_fresh >= COVERR_SPARSE_RESULT_THRESHOLD
+            or not cached
+            or len(cached) >= COVERR_PAGE_SIZE * COVERR_MAX_SEARCH_PAGES
+        )
+        if cache_is_sufficient:
+            log(f"Coverr cache hit for {query!r} ({cached_fresh} fresh candidates)")
+            return cached
+        log(
+            f"Coverr cache for {query!r} has only {cached_fresh} fresh candidates; "
+            "expanding the search"
+        )
 
     start = _coverr_key_cursor % len(accounts)
     _coverr_key_cursor = (start + 1) % len(accounts)
@@ -890,9 +905,12 @@ def _coverr_video_search(query, target_w, target_h):
                     "license": "Coverr free stock library",
                 })
 
-            # Most searches are satisfied by the first page. Only spend an
-            # additional API request when the first page is sparse after filters.
-            if page == 0 and len(candidates) >= COVERR_SPARSE_RESULT_THRESHOLD:
+            # Broaden beyond page 0 when too few unused clips remain after
+            # applying the persistent cross-channel asset history.
+            fresh_count = sum(
+                1 for item in candidates if item.get("id") not in excluded_ids
+            )
+            if page == 0 and fresh_count >= COVERR_SPARSE_RESULT_THRESHOLD:
                 break
 
         if account_failed:
@@ -1038,7 +1056,10 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             for coverr_query in _coverr_search_variants(meta.get("broll"), meta.get("fallback")):
                 if time.monotonic() >= deadline:
                     break
-                coverr_candidates = _coverr_video_search(coverr_query, target_w, target_h)
+                coverr_candidates = _coverr_video_search(
+                    coverr_query, target_w, target_h,
+                    excluded_ids=used_clips | recent_ids,
+                )
                 candidates.extend(coverr_candidates)
                 if any(
                     item.get("id") not in used_clips and item.get("id") not in recent_ids
