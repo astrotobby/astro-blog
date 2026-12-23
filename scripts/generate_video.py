@@ -76,6 +76,7 @@ OPENVERSE_LICENSE_FILTER = "cc0,pdm,by"
 OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
 _coverr_key_cursor = 0
+_coverr_blocked_key_fingerprints = set()
 
 def _coverr_api_keys():
     """Return configured Coverr accounts in stable order without logging credentials."""
@@ -775,6 +776,13 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
     if not accounts:
         log("No Coverr API credentials configured; skipping Coverr footage search")
         return []
+    accounts = [
+        (label, key) for label, key in accounts
+        if hashlib.sha256(str(key).encode("utf-8")).hexdigest() not in _coverr_blocked_key_fingerprints
+    ]
+    if not accounts:
+        log("All Coverr keys returned an authorization/rate-limit response earlier in this run; skipping further calls")
+        return []
     excluded_ids = {str(value) for value in (excluded_ids or set())}
     cached = _cache_get("coverr", query, target_w, target_h)
     if cached is not None:
@@ -832,6 +840,10 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
 
             if response.status_code != 200:
                 status = response.status_code
+                if status in {401, 403, 429}:
+                    _coverr_blocked_key_fingerprints.add(
+                        hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()
+                    )
                 if status in retryable_statuses:
                     log(
                         f"Coverr {account_label} unavailable (HTTP {status}); "
@@ -1083,6 +1095,12 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
         candidates.extend(_pixabay_video_search(query, target_w, target_h))
         if time.monotonic() >= deadline:
             break
+        if len(candidates) < FOOTAGE_MIN_UNIQUE_CANDIDATES:
+            candidates.extend(_wikimedia_commons_video_search(
+                query, target_w, target_h, excluded_ids=used_clips | recent_ids
+            ))
+        if time.monotonic() >= deadline:
+            break
         # The same clip commonly appears in several overlapping Coverr query
         # variants. Deduplicate by provider ID before spending download/motion
         # checks, retaining its highest-ranked metadata row.
@@ -1149,7 +1167,14 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 used_clips.add(clip_id)
                 if candidate.get("creator"):
                     used_creators.add(candidate["creator"])
-                provenance = {key: candidate[key] for key in ("id", "provider", "creator", "source_url", "query")}
+                provenance = {
+                    key: candidate.get(key)
+                    for key in (
+                        "id", "provider", "creator", "source_url", "query",
+                        "title", "license", "license_version", "license_url", "attribution",
+                    )
+                    if candidate.get(key) is not None
+                }
                 provenance["scene"] = index
                 provenance["variant"] = variant
                 provenance["media_type"] = "video"
@@ -1182,7 +1207,14 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                                 )
                                 alt_destination.unlink(missing_ok=True)
                                 continue
-                        alt_prov = {key: alt[key] for key in ("id", "provider", "creator", "source_url", "query")}
+                        alt_prov = {
+                            key: alt.get(key)
+                            for key in (
+                                "id", "provider", "creator", "source_url", "query",
+                                "title", "license", "license_version", "license_url", "attribution",
+                            )
+                            if alt.get(key) is not None
+                        }
                         alt_prov["scene"] = index
                         alt_prov["variant"] = variant
                         alt_prov["media_type"] = "video"
@@ -1567,6 +1599,103 @@ def _wikimedia_commons_image_search(query, target_w, target_h):
         log(f"Wikimedia Commons search unavailable ({type(exc).__name__}): {str(exc)[:160]}")
         return []
 
+
+def _wikimedia_commons_video_search(query, target_w, target_h, excluded_ids=None):
+    """Search Wikimedia Commons for freely licensed, downloadable real video clips."""
+    query = " ".join((query or "").split()).strip()[:140]
+    if not query:
+        return []
+    cached = _cache_get("wikimedia-commons-video", query, target_w, target_h)
+    if cached is not None:
+        log(f"Wikimedia Commons video cache hit for {query!r}")
+        return cached
+
+    params = {
+        "action": "query",
+        "format": "json",
+        "generator": "search",
+        "gsrsearch": f"{query} filetype:video",
+        "gsrnamespace": 6,
+        "gsrlimit": 25,
+        "prop": "imageinfo",
+        "iiprop": "url|extmetadata|size|mime|mediatype",
+    }
+    try:
+        response = requests.get(
+            WIKIMEDIA_COMMONS_API_URL,
+            params=params,
+            headers={"User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video search)"},
+            timeout=(4, WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS),
+        )
+        response.raise_for_status()
+        pages = ((response.json().get("query") or {}).get("pages") or {})
+        candidates = []
+        excluded_ids = {str(value) for value in (excluded_ids or set())}
+        query_terms = _commons_terms(query)
+        allowed_extensions = {".webm", ".ogv", ".ogg", ".ogx", ".mpeg", ".mpg"}
+        for page in pages.values():
+            title = str(page.get("title") or "")
+            if Path(title).suffix.lower() not in allowed_extensions:
+                continue
+            info = (page.get("imageinfo") or [{}])[0]
+            if not str(info.get("mime") or "").lower().startswith("video/"):
+                continue
+            try:
+                file_size = int(info.get("size") or 0)
+                width, height = int(info.get("width") or 0), int(info.get("height") or 0)
+            except (TypeError, ValueError):
+                continue
+            if file_size and file_size > 120_000_000:
+                continue
+            if width < 640 or height < 360:
+                continue
+            metadata = info.get("extmetadata") or {}
+            license_id, license_label = _commons_license(metadata)
+            if not license_id:
+                continue
+            artist = _commons_plain_text((metadata.get("Artist") or {}).get("value"))
+            description = _commons_plain_text((metadata.get("ImageDescription") or {}).get("value"))
+            license_url = _commons_plain_text((metadata.get("LicenseUrl") or {}).get("value"))
+            file_url = info.get("url")
+            if not file_url:
+                continue
+            page_id = str(page.get("pageid") or "").strip()
+            if not page_id:
+                continue
+            asset_id = f"wikimedia-commons-video:{page_id}"
+            if asset_id in excluded_ids:
+                continue
+            asset_terms = _commons_terms(" ".join((title, description, artist)))
+            required_matches = 1 if len(query_terms) <= 4 else 2
+            if query_terms and len(query_terms & asset_terms) < required_matches:
+                continue
+            artist_label = artist or "Unknown creator"
+            candidates.append({
+                "id": asset_id,
+                "provider": "Wikimedia Commons Video",
+                "url": file_url,
+                "score": max(0.0, _aspect_score(width, height, target_w, target_h) - 0.05),
+                "creator": artist_label,
+                "source_url": info.get("descriptionurl") or ("https://commons.wikimedia.org/wiki/" + title.replace(" ", "_")),
+                "title": title.removeprefix("File:") or description or "Wikimedia Commons video",
+                "description": description,
+                "license": license_id,
+                "license_version": license_label,
+                "license_url": license_url,
+                "attribution": f"{artist_label} / {license_label or license_id}",
+                "query": query,
+                "width": width,
+                "height": height,
+                "size_bytes": file_size,
+            })
+        ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+        if ranked:
+            _cache_put("wikimedia-commons-video", query, target_w, target_h, ranked)
+        log(f"Wikimedia Commons found {len(ranked)} eligible licensed video(s) for {query!r}")
+        return ranked
+    except Exception as exc:
+        log(f"Wikimedia Commons video search unavailable ({type(exc).__name__}): {str(exc)[:160]}")
+        return []
 
 def _download_commons_image(candidate, destination: Path, timeout_seconds=None) -> bool:
     """Download and verify a real Wikimedia Commons image before rendering."""
