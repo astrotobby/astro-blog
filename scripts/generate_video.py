@@ -1083,7 +1083,27 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
         candidates.extend(_pixabay_video_search(query, target_w, target_h))
         if time.monotonic() >= deadline:
             break
-        candidates.sort(key=lambda item: item["score"], reverse=True)
+        # The same clip commonly appears in several overlapping Coverr query
+        # variants. Deduplicate by provider ID before spending download/motion
+        # checks, retaining its highest-ranked metadata row.
+        unique_candidates = {}
+        for candidate in candidates:
+            candidate_id = str(candidate.get("id") or "").strip()
+            if not candidate_id:
+                continue
+            previous = unique_candidates.get(candidate_id)
+            try:
+                candidate_score = float(candidate.get("score") or 0)
+            except (TypeError, ValueError):
+                candidate_score = 0.0
+            try:
+                previous_score = float((previous or {}).get("score") or 0)
+            except (TypeError, ValueError):
+                previous_score = 0.0
+            if previous is None or candidate_score > previous_score:
+                unique_candidates[candidate_id] = candidate
+        candidates = list(unique_candidates.values())
+        candidates.sort(key=lambda item: item.get("score") or 0, reverse=True)
         # Prefer a fresh contributor and a clip not used by the last several posts.
         # If the providers return too few candidates, the second pass relaxes only
         # the recency/contributor constraints, while still preventing same-scene reuse.
