@@ -680,30 +680,40 @@ class ManusPool:
             "additionalProperties": False,
         }
 
-        # Use compact full-text excerpts for the two early roles. Several long
-        # publisher reports in one message can be silently omitted from the visible
-        # context by Manus Lite; retain headlines, publishers, URLs and traceable facts.
+        # The first source-audit pass previously saw only eight 700-character
+        # excerpts. That clipped important facts from long reports and made Manus
+        # reject otherwise well-corroborated stories. Include ten substantial,
+        # publisher-labelled excerpts while staying comfortably below the 5k-token
+        # Manus Lite input ceiling.
         audit_rows = []
-        for index, source in enumerate(sources[:8], 1):
+        for index, source in enumerate(sources[:10], 1):
             compact_text = re.sub(
                 r"\s+", " ",
                 str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:700]
+            ).strip()[:1050]
             audit_rows.append(
-                f"SOURCE {index} | Publisher: {str(source.get('publisher') or 'Unknown')[:70]} | "
+                f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:70]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:32]}\n"
                 f"Headline: {str(source.get('title') or 'Untitled')[:150]}\n"
                 f"URL: {str(source.get('url') or 'Unknown')[:240]}\n"
                 f"Report excerpt: {compact_text}"
             )
-        audit_evidence = "\n\n".join(audit_rows)[:7800]
+        audit_evidence = "\n\n".join(audit_rows)[:12000]
 
         audit_prompt = (
             "ROLE: SOURCE AUDITOR\n"
             "Audit the inline plain-text reports below for a long-form episode. Extract concrete facts, "
             "chronology, source disagreements, what is unknown, and context needed to avoid misleading narration. "
-            "Every item must be traceable to a source headline or URL. Do not write the episode. "
-            "The source text is already in this message; there is no attachment to open or read.\n\n"
+            "Every item must be traceable to a source label, headline, URL, or report excerpt. "
+            "Extract 5–12 distinct supported facts when the supplied reports contain them. A fact "
+            "is one concrete proposition (a confirmed event, person, decision, date, figure, action, "
+            "consequence, or documented response), not a reworded headline or a vague theme. "
+            "Attach the supporting source label such as [S1] to each fact. Merge duplicate claims "
+            "across publishers instead of counting them twice. Inspect each inline report excerpt "
+            "individually before deciding that the evidence is thin. If fewer than five facts are "
+            "genuinely supported, return only those facts and explain the missing evidence; never invent. "
+            "Do not write the episode. The source text is already in this message; there is no attachment "
+            "to open or read.\n\n"
             f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
             f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
         )
@@ -777,7 +787,7 @@ class ManusPool:
         if role_accounts["source-audit"].account_number == role_accounts["story-outline"].account_number:
             source_audit = _run_inline_editorial_role(
                 role_accounts["source-audit"].account_number,
-                f"{base}:source-audit",
+                f"{base}:source-audit:v2",
                 f"Longform source audit | {lead.get('title')}",
                 audit_prompt,
                 source_audit_schema,
@@ -810,21 +820,62 @@ class ManusPool:
                 source_audit = audit_future.result()
                 outline = outline_future.result()
 
-        supported_facts = [
-            re.sub(r"\\s+", " ", str(item or "")).strip()
-            for item in (source_audit.get("supported_facts") or [])
-            if str(item or "").strip()
-        ]
-        distinct_facts = {
-            re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
-            for fact in supported_facts
-        }
+        def _count_distinct_supported_facts(audit: dict[str, Any]) -> tuple[list[str], set[str]]:
+            facts = [
+                re.sub(r"\s+", " ", str(item or "")).strip()
+                for item in (audit.get("supported_facts") or [])
+                if str(item or "").strip()
+            ]
+            distinct = {
+                re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
+                for fact in facts
+            }
+            distinct.discard("")
+            return facts, distinct
+
+        supported_facts, distinct_facts = _count_distinct_supported_facts(source_audit)
+        if len(distinct_facts) < 5:
+            log(
+                "Manus source audit returned only "
+                f"{len(distinct_facts)} distinct facts; retrying once with the expanded "
+                "publisher evidence bundle on a second idle Manus account."
+            )
+            recovery_prompt = (
+                "ROLE: SOURCE AUDIT RECOVERY EDITOR\n"
+                "A first-pass audit extracted too few distinct facts. Re-examine the complete "
+                "inline source bundle below, source by source. The previous count is not a reason "
+                "to stop early: inspect the report excerpts carefully and identify all concrete "
+                "facts that are actually supported. Extract 5–12 distinct facts if the evidence "
+                "contains them. Each item must state one independently meaningful proposition and "
+                "end with its source label, for example [S2] or [S2; S5]. Do not count repeated "
+                "headlines, duplicate reports, or paraphrases of the same event as separate facts. "
+                "Facts may describe separate details from the same report, but each must be specific "
+                "and traceable. Include dates, figures, named parties, decisions, chronology, "
+                "measurable consequences, and confirmed responses only when stated in the text. "
+                "If the source bundle truly supports fewer than five facts, return only the facts "
+                "that are there and explain what is missing. Never guess, infer unsupported details, "
+                "or pad the audit. Return the exact required JSON schema only.\n\n"
+                f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
+                f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
+            )
+            # The key version invalidates an older cached thin audit. The recovery
+            # task has its own idempotency key, so an interrupted run resumes safely.
+            recovery_account = role_accounts["script-draft"].account_number
+            source_audit = _run_inline_editorial_role(
+                recovery_account,
+                f"{base}:source-audit:v2:fact-recovery",
+                f"Longform source-audit recovery | {lead.get('title')}",
+                recovery_prompt,
+                source_audit_schema,
+            )
+            supported_facts, distinct_facts = _count_distinct_supported_facts(source_audit)
+
         if len(distinct_facts) < 5:
             raise ManusQualityError(
-                "Source audit found only "
+                "Source audit recovery still found only "
                 f"{len(distinct_facts)} distinct supportable fact(s); at least five "
                 "are required before a 10–15 minute narration can be drafted. "
-                "Rejecting this topic instead of padding the script."
+                "The story was rejected rather than padding or inventing details."
             )
 
         def _clip(value: Any, limit: int) -> str:
