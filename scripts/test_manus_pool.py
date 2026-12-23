@@ -125,15 +125,39 @@ class FakeSession:
         raise AssertionError(f"Unexpected API call: {method} {url}")
 
 
+def sample_sources():
+    """Three independent, substantive source reports for positive package tests."""
+    rows = [
+        ("Example Publisher", "https://example.com/source", "The board approved the change at its meeting. The decision takes effect in January."),
+        ("Example Publisher Two", "https://publisher-two.example/source", "The public notice identifies three affected agencies. The regulator published an implementation schedule."),
+        ("Example Publisher Three", "https://publisher-three.example/source", "A review meeting is scheduled for February. The implementation plan assigns a responsible team."),
+    ]
+    return [{
+        "publisher": publisher,
+        "published_at": "2026-12-22T00:00:00Z",
+        "title": "A sourced report" if index == 1 else f"A detailed corroborating report {index}",
+        "url": url,
+        "article_text": opening + " " + ("The published documents describe the timeline, responsibilities, affected parties, and next procedural steps. " * 28),
+    } for index, (publisher, url, opening) in enumerate(rows, 1)]
+
+
 def sample_results():
     return {
         1: {
             "supported_facts": [
-                "The board approved the change, according to Source 1.",
-                "The decision was announced in the published report.",
-                "The board identified the effective date in its public notice.",
-                "The report names the parties affected by the decision.",
-                "The source describes the next procedural milestone.",
+                "The board approved the change, according to Source 1. [S1]",
+                "The decision was announced in the published report. [S1]",
+                "The board identified the effective date in its public notice. [S1]",
+                "The report names the parties affected by the decision. [S2]",
+                "The source describes the next procedural milestone. [S3]",
+            ],
+            "core_story_facts": [
+                "The board approved the change at its meeting. [S1]",
+                "The decision takes effect in January. [S1]",
+                "The public notice identifies three affected agencies. [S2]",
+                "The regulator published an implementation schedule. [S2]",
+                "A review meeting is scheduled for February. [S3]",
+                "The implementation plan assigns a responsible team. [S3]",
             ],
             "chronology": ["The event occurred before the report was published."],
             "conflicts_or_unknowns": [],
@@ -278,6 +302,7 @@ class ManusAccountTests(unittest.TestCase):
             and str(call[3].get("title", "")).startswith("Longform source-audit recovery")
         )
         self.assertIn("Re-examine the expanded inline source excerpts", recovery_request["message"]["content"])
+        self.assertIn("core_story_facts", recovery_request["message"]["content"])
         self.assertIn("SOURCE S10", recovery_request["message"]["content"])
         writer_request = next(
             call[3] for call in sessions[4].calls
@@ -286,6 +311,47 @@ class ManusAccountTests(unittest.TestCase):
         )
         self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
         self.assertIn("S8 | Example Publisher 8", writer_request["message"]["content"])
+
+
+    def test_tangential_headline_facts_do_not_pass_core_story_evidence_gate(self):
+        results = sample_results()
+        weak_audit = {
+            "supported_facts": [
+                "The headline reports a campaign record. [S1]",
+                "A separate report describes the actor's career. [S2]",
+                "Another headline reports a box-office total. [S3]",
+                "A fourth headline repeats the box-office milestone. [S2]",
+                "The campaign headline names a comparison title. [S1]",
+            ],
+            "core_story_facts": [
+                "The headline reports a campaign record without its methodology. [S1]",
+                "The headline names a comparison title. [S1]",
+            ],
+            "chronology": [],
+            "conflicts_or_unknowns": ["The campaign methodology is absent."],
+            "critical_context": ["Most material is unrelated headline-level context."],
+        }
+        sessions = {
+            1: FakeSession(1, result=weak_audit),
+            2: FakeSession(2, result=results[2]),
+            3: FakeSession(3, result=results[4]),
+            4: FakeSession(4, result=weak_audit),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            accounts = [
+                ManusAccount(number, f"secret-{number}", session=sessions[number],
+                             sleep=lambda _: None, monotonic=lambda: 0)
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            with self.assertRaisesRegex(ManusQualityError, "Long-form topic evidence gate rejected"):
+                pool.generate_longform_package(
+                    "astrotobby",
+                    {"title": "A headline with tangential coverage", "url": "https://example.com/tangential"},
+                    sample_sources(),
+                )
+        self.assertEqual(sessions[4].created, 1)  # One evidence recovery, no writer task.
+        self.assertEqual(sessions[3].created, 0)  # No independent review was purchased.
 
 
     def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
@@ -314,13 +380,7 @@ class ManusAccountTests(unittest.TestCase):
             package = pool.generate_longform_package(
                 "digital_nomad",
                 {"title": "A verified technology decision", "url": "https://example.com/lead"},
-                [{
-                    "publisher": "Example Publisher",
-                    "published_at": "2026-12-20T00:00:00Z",
-                    "title": "A sourced report",
-                    "url": "https://example.com/source",
-                    "article_text": "The board approved the change. It will take effect next month.",
-                }],
+                sample_sources(),
             )
             self.assertEqual(package["model"], "Manus API v2 / Manus 2.0 Lite")
             self.assertEqual(package["word_count"], 1800)
@@ -415,7 +475,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(len(audit_retry_calls), 1)
         self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
         self.assertTrue(any(
-            key.endswith(":source-audit:v2:inline-evidence-retry")
+            key.endswith(":source-audit:v3:inline-evidence-retry")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
