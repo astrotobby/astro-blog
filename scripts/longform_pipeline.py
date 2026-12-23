@@ -686,10 +686,127 @@ def _publisher_page_title(html_text: str) -> str:
     return ""
 
 
+_GOOGLE_NEWS_RESOLUTION_CACHE: dict[str, str] = {}
+
+
+def resolve_google_news_url(url: str) -> str:
+    """Resolve an opaque Google News RSS URL to its original publisher article URL.
+
+    Google News RSS links do not redirect to the publisher with ordinary HTTP.
+    The article page exposes a short-lived signature/timestamp pair; Google's
+    Fbv4je batchexecute RPC returns the publisher URL. Any resolver failure is
+    fail-closed: the caller receives an empty string and must not count the
+    Google landing page as reporting.
+    """
+    original = str(url or "").strip()
+    if not original:
+        return ""
+    parsed = urllib.parse.urlparse(original)
+    host = (parsed.hostname or "").casefold().rstrip(".")
+    if host != "news.google.com":
+        return original
+    cached = _GOOGLE_NEWS_RESOLUTION_CACHE.get(original)
+    if cached is not None:
+        return cached
+    match = re.search(r"/(?:rss/)?(?:articles|read)/([^/?#]+)", parsed.path, re.IGNORECASE)
+    if not match:
+        _GOOGLE_NEWS_RESOLUTION_CACHE[original] = ""
+        return ""
+    article_id = urllib.parse.unquote(match.group(1))
+    headers = {
+        "User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml",
+        "Cookie": "CONSENT=YES+cb; SOCS=CAI",
+    }
+    try:
+        page = requests.get(
+            f"https://news.google.com/rss/articles/{article_id}?hl=en-US&gl=US&ceid=US:en",
+            headers=headers,
+            timeout=(10, 25),
+            allow_redirects=True,
+        )
+        page.raise_for_status()
+        page_html = page.text or ""
+        signature_match = re.search(r'data-n-a-sg=["\\']([^"\\']+)["\\']', page_html)
+        timestamp_match = re.search(r'data-n-a-ts=["\\'](\\d+)["\\']', page_html)
+        if not signature_match or not timestamp_match:
+            raise ValueError("Google News article page did not expose a resolver signature")
+        signature = html.unescape(signature_match.group(1))
+        timestamp = int(timestamp_match.group(1))
+        inner = (
+            '["garturlreq",[["X","X",["X","X"],null,null,1,1,"US:en",null,1,'
+            'null,null,null,null,null,0,1],"X","X",1,[1,1,1],1,1,null,0,0,null,0],'
+            f'"{article_id}",{timestamp},"{signature}"]'
+        )
+        form = {
+            "f.req": json.dumps([[["Fbv4je", inner, None, "generic"]]], separators=(",", ":"))
+        }
+        rpc = requests.post(
+            "https://news.google.com/_/DotsSplashUi/data/batchexecute?rpcids=Fbv4je",
+            data=form,
+            headers={
+                **headers,
+                "Referer": page.url or original,
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            },
+            timeout=(10, 25),
+        )
+        rpc.raise_for_status()
+        raw = (rpc.text or "").strip()
+        if "\\n\\n" in raw:
+            raw = raw.split("\\n\\n", 1)[1].strip()
+        elif raw.startswith(")]}'"):
+            raw = raw.split("\\n", 1)[-1].strip()
+
+        decoded = json.loads(raw)
+
+        def find_publisher_url(value):
+            if isinstance(value, list):
+                if len(value) >= 2 and value[0] == "garturlres" and isinstance(value[1], str):
+                    candidate = value[1].strip()
+                    candidate_parsed = urllib.parse.urlparse(candidate)
+                    if candidate_parsed.scheme == "https" and candidate_parsed.hostname:
+                        candidate_host = (candidate_parsed.hostname or "").casefold()
+                        if candidate_host != "news.google.com" and not candidate_host.endswith(".google.com"):
+                            return candidate
+                for child in value:
+                    found = find_publisher_url(child)
+                    if found:
+                        return found
+            elif isinstance(value, str):
+                try:
+                    return find_publisher_url(json.loads(value))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    return ""
+            return ""
+
+        resolved = find_publisher_url(decoded)
+        if not resolved:
+            raise ValueError("Google News resolver returned no publisher URL")
+        _GOOGLE_NEWS_RESOLUTION_CACHE[original] = resolved
+        log(
+            "Resolved Google News RSS article to publisher: "
+            f"{urllib.parse.urlparse(resolved).netloc}"
+        )
+        return resolved
+    except Exception as exc:
+        _GOOGLE_NEWS_RESOLUTION_CACHE[original] = ""
+        log(f"Google News RSS URL resolution failed closed: {type(exc).__name__}: {str(exc)[:120]}")
+        return ""
+
+
 def enrich(item):
     row=dict(item)
     summary=(row.get("summary") or "").strip()
     try:
+        resolved_url = resolve_google_news_url(row.get("url") or "")
+        if not resolved_url:
+            row["article_text"] = ""
+            row["article_title_match"] = False
+            row["google_news_resolution_failed"] = True
+            row["summary"] = summary
+            return row
+        row["url"] = resolved_url
         r=requests.get(row["url"],headers={"User-Agent":UA},timeout=25,allow_redirects=True)
         row["url"]=r.url
         if r.ok and "html" in r.headers.get("content-type","").lower():
@@ -970,7 +1087,6 @@ def discover(channel,used_titles):
 
     diagnostics=[]
     enriched_cache={}
-    gdelt_targeted_queried = False
     for lead in eligible[:24]:
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
@@ -1064,10 +1180,9 @@ def discover(channel,used_titles):
             with ThreadPoolExecutor(max_workers=2) as search_pool:
                 futures=[search_pool.submit(feed,query) for query in queries]
                 targeted=[row for future in futures for row in future.result()]
-            if not gdelt_targeted_queried:
-                gdelt_targeted_queried = True
-                exact_query = f'"{str(lead.get("title") or "")[:220]}" sourcelang:english'
-                targeted.extend(gdelt_feed(exact_query, timespan, 50))
+            # The broad GDELT query is the one best-effort index request per run.
+            # Avoid a second query for every candidate: GDELT may return HTTP 429
+            # from hosted runners, and Google/Bing targeted RSS remains available.
             if targeted:
                 add_candidates(targeted)
                 ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
