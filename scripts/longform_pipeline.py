@@ -568,6 +568,35 @@ def _jina_reader_extract(url: str) -> str:
         return ""
 
 
+def _publisher_page_title(html_text: str) -> str:
+    """Read the final publisher page's own title, not the potentially stale RSS title."""
+    for tag in re.findall(r"<meta\b[^>]*>", html_text or "", flags=re.IGNORECASE):
+        attrs = {}
+        for name, double, single, bare in re.findall(
+            r"""([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
+            tag,
+        ):
+            attrs[name.casefold()] = double or single or bare
+        key = (attrs.get("property") or attrs.get("name") or attrs.get("itemprop") or "").casefold()
+        if key in {"og:title", "twitter:title", "headline"}:
+            value = re.sub(r"\s+", " ", html.unescape(attrs.get("content") or "")).strip()
+            if value:
+                return value
+    title_match = re.search(r"<title\b[^>]*>(.*?)</title>", html_text or "", re.IGNORECASE | re.DOTALL)
+    if title_match:
+        value = html.unescape(re.sub(r"<[^>]+>", " ", title_match.group(1)))
+        value = re.sub(r"\s+", " ", value).strip()
+        if value:
+            return value
+    h1_match = re.search(r"<h1\b[^>]*>(.*?)</h1>", html_text or "", re.IGNORECASE | re.DOTALL)
+    if h1_match:
+        value = html.unescape(re.sub(r"<[^>]+>", " ", h1_match.group(1)))
+        value = re.sub(r"\s+", " ", value).strip()
+        if value:
+            return value
+    return ""
+
+
 def enrich(item):
     row=dict(item)
     summary=(row.get("summary") or "").strip()
@@ -582,12 +611,25 @@ def enrich(item):
             if publisher_date:
                 row["published_at"]=publisher_date
                 row["publication_date_source"]="publisher_article_metadata"
-            visible="\n\n".join(p.parts).strip() or (p.description or "").strip()
-            structured=_structured_article_body(page_html)
-            extracted=structured if len(structured)>len(visible) else visible
-            # Keep publisher prose separate from the RSS teaser. Appending summaries
-            # made a headline plus a short feed summary look like full article text.
-            row["article_text"] = extracted[:12000] if extracted else ""
+            publisher_title=_publisher_page_title(page_html)
+            row["publisher_article_title"]=publisher_title
+            row["article_title_match"]=(
+                _publisher_page_title_matches_source(row.get("title") or "",publisher_title)
+                if publisher_title else True
+            )
+            if publisher_title and not row["article_title_match"]:
+                log(
+                    "Rejecting publisher page because its final article title does not match "
+                    f"the feed headline: {str(row.get('title') or '')[:90]} -> {publisher_title[:90]}"
+                )
+                row["article_text"]=""
+            else:
+                visible="\n\n".join(p.parts).strip() or (p.description or "").strip()
+                structured=_structured_article_body(page_html)
+                extracted=structured if len(structured)>len(visible) else visible
+                # Keep publisher prose separate from the RSS teaser. Appending summaries
+                # made a headline plus a short feed summary look like full article text.
+                row["article_text"] = extracted[:12000] if extracted else ""
         else:
             row["article_text"] = ""
         row["summary"] = summary
@@ -599,7 +641,7 @@ def enrich(item):
     # Recover text when the actual publisher body is thin, not when body+summary
     # happens to cross a character-only threshold.
     direct_text = str(row.get("article_text") or "").strip()
-    if not _is_substantive_article_text(direct_text):
+    if row.get("article_title_match") is not False and not _is_substantive_article_text(direct_text):
         reader_text = _jina_reader_extract(row.get("url") or item.get("url") or "")
         if _is_substantive_article_text(reader_text) and len(reader_text) > len(direct_text):
             row["article_text"] = reader_text
@@ -638,6 +680,8 @@ def _lead_has_substantive_article_text(lead, enriched_cache, min_chars=1500):
     cache_key = hashlib.sha256(url.encode()).hexdigest()
     source = (enriched_cache or {}).get(cache_key) or {}
     if _is_news_aggregator(source.get("url") or url, source.get("publisher") or lead.get("publisher")):
+        return False
+    if source.get("article_title_match") is False:
         return False
     article_text = str(source.get("article_text") or "").strip()
     return _is_substantive_article_text(article_text, max(1500, int(min_chars)))
@@ -678,6 +722,8 @@ def _source_matches_lead_topic(lead_title: str, source: dict, all_sources=None) 
     topic_terms = lead_tokens - TOPIC_GENERIC_TERMS
     if not topic_terms:
         topic_terms = lead_tokens
+    if source.get("article_title_match") is False:
+        return False
     body_tokens = _topic_tokens(str(source.get("article_text") or ""))
     title_tokens = _topic_tokens(str(source.get("title") or ""))
     rows = list(all_sources or [])
@@ -712,6 +758,8 @@ def _has_sufficient_longform_evidence(
             continue
         identity = host or publisher or str(source.get("url") or "")
         article_text = str(source.get("article_text") or "").strip()
+        if source.get("article_title_match") is False:
+            continue
         if not identity or not _is_substantive_article_text(article_text):
             continue
         if lead_title and not _source_matches_lead_topic(lead_title, source, rows):
@@ -730,6 +778,14 @@ def _is_strong_topic_match(lead_title, candidate_title):
     candidate_tokens = _tokens(candidate_title)
     shared = len(lead_tokens & candidate_tokens)
     return similarity(candidate_title, lead_title) >= 0.28 or shared >= 3
+
+def _publisher_page_title_matches_source(feed_title: str, publisher_title: str) -> bool:
+    """Require the final publisher page title to identify the story selected from RSS."""
+    expected = str(feed_title or "").strip()
+    actual = str(publisher_title or "").strip()
+    if not expected or not actual:
+        return True
+    return _is_strong_topic_match(expected, actual)
 
 
 
@@ -750,7 +806,7 @@ def _promote_fulltext_related_lead(lead, sources, min_chars=1500):
         source_title = str(source.get("title") or "")
         source_url = str(source.get("url") or "")
         publisher = str(source.get("publisher") or "")
-        if _is_news_aggregator(source_url, publisher):
+        if _is_news_aggregator(source_url, publisher) or source.get("article_title_match") is False:
             continue
         if not _is_substantive_article_text(article_text, max(1500, int(min_chars))):
             continue
@@ -1562,6 +1618,23 @@ def revise_narrative_with_manus(
     return revised
 
 
+
+def _is_manus_source_evidence_refusal(error: BaseException) -> bool:
+    """Identify Manus editorial refusals caused by missing promised source details."""
+    message = str(error or "").casefold()
+    if "structured output failed" not in message:
+        return False
+    return any(marker in message for marker in (
+        "promised source reports",
+        "evidence-led outline",
+        "source reports are not visible",
+        "source bundle",
+        "series details",
+        "article details",
+        "not visible in the message",
+    ))
+
+
 def create_package(channel,lead,sources):
     if not (
         env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
@@ -1652,6 +1725,13 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             # replace a rejected script with an unreviewed fallback draft.
             raise
         except manus_pool.ManusPoolError as exc:
+            if _is_manus_source_evidence_refusal(exc):
+                # Missing/mismatched evidence is a candidate-quality failure. Let
+                # create_quality_checked_package move to another topic instead of
+                # wasting credits on an exhausted/unreviewed fallback model.
+                raise manus_pool.ManusQualityError(
+                    f"Manus rejected the candidate source bundle: {str(exc)[:320]}"
+                ) from exc
             log(
                 f"Manus Lite pool unavailable or below its credit reserve "
                 f"({type(exc).__name__}: {str(exc)[:240]}); falling back to the configured free text provider"
