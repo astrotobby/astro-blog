@@ -628,20 +628,38 @@ TOPIC_GENERIC_TERMS = {
 }
 
 
+def _normalise_topic_term(token: str) -> str:
+    """Normalize common English inflections so 'announces' and 'announced' match."""
+    value = str(token or "").casefold()
+    if len(value) > 5 and value.endswith("ies"):
+        return value[:-3] + "y"
+    if len(value) > 5 and value.endswith("es"):
+        return value[:-2]
+    if len(value) > 5 and value.endswith("ed"):
+        return value[:-2]
+    if len(value) > 5 and value.endswith("s") and not value.endswith("ss"):
+        return value[:-1]
+    return value
+
+
+def _topic_tokens(value: str) -> set[str]:
+    return {_normalise_topic_term(token) for token in _tokens(value)}
+
+
 def _source_matches_lead_topic(lead_title: str, source: dict, all_sources=None) -> bool:
     """Require distinctive lead terms in actual publisher body text, not headline overlap alone."""
-    lead_tokens = _tokens(lead_title)
+    lead_tokens = _topic_tokens(lead_title)
     if not lead_tokens:
         return False
     topic_terms = lead_tokens - TOPIC_GENERIC_TERMS
     if not topic_terms:
         topic_terms = lead_tokens
-    body_tokens = _tokens(str(source.get("article_text") or ""))
-    title_tokens = _tokens(str(source.get("title") or ""))
+    body_tokens = _topic_tokens(str(source.get("article_text") or ""))
+    title_tokens = _topic_tokens(str(source.get("title") or ""))
     rows = list(all_sources or [])
     if rows:
         document_frequency = {
-            token: sum(token in _tokens(str(row.get("title") or "")) for row in rows)
+            token: sum(token in _topic_tokens(str(row.get("title") or "")) for row in rows)
             for token in topic_terms
         }
         distinctive = {
