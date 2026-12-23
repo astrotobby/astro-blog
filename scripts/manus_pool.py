@@ -588,8 +588,8 @@ class ManusPool:
         channel: str,
         lead: dict[str, Any],
         sources: list[dict[str, Any]],
-        min_words: int = 1700,
-        max_words: int = 2000,
+        min_words: int = 800,
+        max_words: int = 1300,
     ) -> dict[str, Any]:
         """Run the four editorial roles on two to four eligible Manus Lite accounts."""
         evidence_rows = []
@@ -731,8 +731,8 @@ class ManusPool:
         )
         outline_prompt = (
             "ROLE: STORY ARCHITECT\n"
-            "Use the inline plain-text reports below to build a compelling, evidence-led 10–15 minute "
-            "outline with 5–7 distinct movements. Use a concrete hook, rising stakes, fresh information "
+            "Use the inline plain-text reports below to build a compelling, evidence-led 5-10 minute "
+            "outline with 4-6 distinct movements. Use a concrete hook, rising stakes, fresh information "
             "in each movement, and a satisfying supported payoff. Avoid filler, repetition, and unsupported "
             "beats. Do not draft the narration. The source text is already in this message; there is no "
             "attachment to open or read.\n\n"
@@ -806,7 +806,7 @@ class ManusPool:
             )
             outline = _run_inline_editorial_role(
                 role_accounts["story-outline"].account_number,
-                f"{base}:story-outline:v2",
+                f"{base}:story-outline:v3",
                 f"Longform story outline | {lead.get('title')}",
                 outline_prompt,
                 outline_schema,
@@ -967,7 +967,7 @@ class ManusPool:
             raise ManusQualityError(
                 "Source audit recovery still found only "
                 f"{len(distinct_facts)} distinct supportable fact(s); at least five "
-                "are required before a 10–15 minute narration can be drafted. "
+                "are required before a 5-10 minute narration can be drafted. "
                 "The story was rejected rather than padding or inventing details."
             )
 
@@ -1020,8 +1020,8 @@ class ManusPool:
             "ROLE: LONG-FORM SCRIPTWRITER. Use only the supplied source excerpts and audit. "
             "Return JSON with title, a 1–2 sentence description (280 characters max), 10–15 tags, "
             "and narration. "
-            f"Write {min_words}–{max_words} spoken words, targeting 1,800. "
-            "Build 5–7 distinct story movements. Open with a specific supported hook; add a new "
+            f"Write {min_words}–{max_words} spoken words, targeting 1,050. "
+            "Build 4-6 distinct story movements. Open with a specific supported hook; add a new "
             "fact, consequence or perspective in each movement; use natural transitions and "
             "mini-payoffs; finish with a memorable, supported takeaway and what happens next. "
             "Use natural speech and varied sentence rhythm. No headings, lists, markdown, URLs, "
@@ -1034,7 +1034,7 @@ class ManusPool:
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft:v2",
+            f"{base}:script-draft:v3",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -1070,7 +1070,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:script-expansion:v2:{continuation_number}",
+                    f"{base}:script-expansion:v3:{continuation_number}",
                     f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1141,7 +1141,7 @@ class ManusPool:
             role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
-            f"{base}:final-review:v2",
+            f"{base}:final-review:v3",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
             review_schema,
@@ -1220,7 +1220,7 @@ class ManusPool:
             )
             revised = self._run_task(
                 role_accounts["script-draft"].account_number,
-                f"{base}:engagement-revision:v2:{revision_number}",
+                f"{base}:engagement-revision:v3:{revision_number}",
                 f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
                 revision_prompt,
                 revision_schema,
@@ -1264,7 +1264,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:engagement-expansion:v2:{revision_number}:{continuation_number}",
+                    f"{base}:engagement-expansion:v3:{revision_number}:{continuation_number}",
                     f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1315,7 +1315,7 @@ class ManusPool:
             )
             review = self._run_task(
                 role_accounts["final-review"].account_number,
-                f"{base}:engagement-review:v2:{revision_number}",
+                f"{base}:engagement-review:v3:{revision_number}",
                 f"Independent engagement re-review {revision_number} | {lead.get('title')}",
                 next_review_prompt,
                 review_schema,

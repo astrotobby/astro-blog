@@ -175,7 +175,7 @@ def sample_results():
             "title": "A Verified Technology Decision",
             "description": "What changed, why it matters, and what happens next.",
             "tags": ["technology", "analysis", "news", "software", "AI", "business", "research", "explainer"],
-            "narration": " ".join(["verified"] * 1800),
+            "narration": " ".join(["verified"] * 1000),
         },
         4: {
             "hook": 8.0,
@@ -291,7 +291,7 @@ class ManusAccountTests(unittest.TestCase):
                     ) * 8,
                 } for index in range(1, 11)],
             )
-        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["word_count"], 1000)
         self.assertEqual(package["review"]["overall"], 8.0)
         self.assertEqual(sessions[1].created, 1)
         self.assertEqual(sessions[2].created, 1)
@@ -384,7 +384,7 @@ class ManusAccountTests(unittest.TestCase):
                 sample_sources(),
             )
             self.assertEqual(package["model"], "Manus API v2 / Manus 2.0 Lite")
-            self.assertEqual(package["word_count"], 1800)
+            self.assertEqual(package["word_count"], 1000)
             self.assertEqual(package["manus"]["accounts"], [
                 "account-1", "account-2", "account-3", "account-4"
             ])
@@ -448,7 +448,7 @@ class ManusAccountTests(unittest.TestCase):
                 {"title": "A verified story", "url": "https://example.com/one-account-lead"},
                 sample_sources(),
             )
-        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["word_count"], 1000)
         self.assertEqual(package["review"]["overall"], 8.0)
         self.assertEqual(package["manus"]["role_accounts"], {
             "source-audit": "account-2",
@@ -491,10 +491,10 @@ class ManusAccountTests(unittest.TestCase):
             "repeated_ideas": [],
         })
         short_draft = dict(results[3])
-        short_draft["narration"] = " ".join(["verified"] * 1612)
+        short_draft["narration"] = " ".join(["verified"] * 612)
         continuation = {"continuation": " ".join(["additional"] * 250)}
-        revised_draft = {"narration": " ".join(["improved"] * 1500)}
-        revision_continuation = {"continuation": " ".join(["supported"] * 250)}
+        revised_draft = {"narration": " ".join(["improved"] * 650)}
+        revision_continuation = {"continuation": " ".join(["supported"] * 200)}
         sessions = {
             1: FakeSession(1, result_sequence=[
                 results[1], weak_review, results[4],
@@ -523,7 +523,7 @@ class ManusAccountTests(unittest.TestCase):
                 {"title": "A verified story requiring stronger retention", "url": "https://example.com/lead"},
                 sample_sources(),
             )
-        self.assertEqual(package["word_count"], 1750)
+        self.assertEqual(package["word_count"], 850)
         self.assertEqual(package["narration"].split()[0], "improved")
         self.assertEqual(package["review"]["overall"], 8.0)
         self.assertEqual(package["manus"]["engagement_revisions"], 1)
@@ -546,11 +546,11 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("VERIFIED SOURCE EXCERPTS:", revision_request["message"]["content"])
         self.assertIn("Example Publisher", revision_request["message"]["content"])
         self.assertTrue(any(
-            key.endswith(":script-expansion:v2:1")
+            key.endswith(":script-expansion:v3:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:v2:1:1")
+            key.endswith(":engagement-expansion:v3:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
@@ -580,7 +580,7 @@ class ManusAccountTests(unittest.TestCase):
                 {"title": "A verified technology decision", "url": "https://example.com/lead"},
                 sample_sources(),
             )
-            self.assertEqual(package["word_count"], 1800)
+            self.assertEqual(package["word_count"], 1000)
             self.assertEqual(package["manus"]["accounts"], ["account-2", "account-3", "account-4"])
             self.assertEqual(package["manus"]["role_accounts"], {
                 "source-audit": "account-2",
