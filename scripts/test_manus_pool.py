@@ -265,6 +265,15 @@ class ManusAccountTests(unittest.TestCase):
             ])
             self.assertEqual(package["review"]["overall"], 8.0)
             self.assertEqual(len(package["tags"]), 8)
+            audit_request = next(
+                call[3] for call in accounts[0].session.calls if call[1].endswith("/task.create")
+            )
+            audit_prompt = audit_request["message"]["content"]
+            self.assertIn("INLINE SOURCE TEXT BEGINS", audit_prompt)
+            self.assertIn("Headline: A sourced report", audit_prompt)
+            self.assertIn("https://example.com/source", audit_prompt)
+            self.assertIn("The board approved the change", audit_prompt)
+            self.assertLess(len(audit_prompt.split()), 2500)
             writer_request = next(
                 call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
