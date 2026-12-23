@@ -142,7 +142,10 @@ def _coverr_search_variants(primary, fallback=""):
     if primary_terms:
         values.append(primary_terms[-1])
     if fallback_terms:
-        values.append(fallback_terms[0])
+        # The category-safe B-roll phrase comes after the story headline in
+        # the prompt; prefer its first term rather than the headline entity.
+        fallback_term = fallback_terms[-3] if len(fallback_terms) >= 3 else fallback_terms[0]
+        values.append(fallback_term)
     return list(dict.fromkeys(value for value in values if value))
 
 
