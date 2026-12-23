@@ -249,16 +249,16 @@ class ManusAccountTests(unittest.TestCase):
                 "astrotobby",
                 {"title": "A verified technology decision", "url": "https://example.com/recovery"},
                 [{
-                    "publisher": "Example Publisher",
+                    "publisher": f"Example Publisher {index}",
                     "published_at": "2026-12-22T00:00:00Z",
-                    "title": "A detailed sourced report",
-                    "url": "https://example.com/detailed-report",
+                    "title": f"A detailed sourced report {index}",
+                    "url": f"https://example.com/detailed-report-{index}",
                     "article_text": (
-                        "The board approved the change. The decision takes effect in January. "
-                        "The public notice names three affected agencies. The regulator published "
-                        "the implementation schedule. A review meeting is set for February. "
-                    ) * 80,
-                }],
+                        f"Report {index}: The board approved the change. The decision takes effect "
+                        "in January. The public notice names three affected agencies. The regulator "
+                        "published the implementation schedule. A review meeting is set for February. "
+                    ) * 8,
+                } for index in range(1, 11)],
             )
         self.assertEqual(package["word_count"], 1800)
         self.assertEqual(package["review"]["overall"], 8.0)
@@ -272,6 +272,7 @@ class ManusAccountTests(unittest.TestCase):
             and str(call[3].get("title", "")).startswith("Longform source-audit recovery")
         )
         self.assertIn("re-examine the complete", recovery_request["message"]["content"])
+        self.assertIn("SOURCE S10", recovery_request["message"]["content"])
         writer_request = next(
             call[3] for call in sessions[4].calls
             if call[1].endswith("/task.create")
