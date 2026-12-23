@@ -34,13 +34,14 @@ class FakeResponse:
 class FakeSession:
     def __init__(
         self, account_number, result=None, result_sequence=None, active=None,
-        post_timeout=False, waiting=False,
+        post_timeout=False, waiting=False, detail_status=None,
     ):
         self.account_number = account_number
         self.result = result or {}
         self.result_sequence = list(result_sequence or [])
         self.current_result = self.result
         self.active = active or []
+        self.detail_status = dict(detail_status or {})
         self.post_timeout = post_timeout
         self.waiting = waiting
         self.reject_create_once = False
@@ -115,12 +116,22 @@ class FakeSession:
                 ]
             return FakeResponse({"ok": True, "messages": messages})
         if url.endswith("/task.detail"):
+            task_id = str((params or {}).get("task_id") or "")
+            active_row = next(
+                (row for row in self.active if str(row.get("id") or "") == task_id),
+                {},
+            )
+            status = self.detail_status.get(
+                task_id,
+                str(active_row.get("status") or "stopped"),
+            )
+            background = active_row.get("has_running_background_jobs", False)
             return FakeResponse({
                 "ok": True,
                 "task": {
-                    "id": f"task-{self.account_number}-{self.created}",
-                    "status": "stopped",
-                    "has_running_background_jobs": False,
+                    "id": task_id or f"task-{self.account_number}-{self.created}",
+                    "status": status,
+                    "has_running_background_jobs": background,
                     "credit_usage": 18,
                 },
             })
@@ -741,6 +752,7 @@ class ManusAccountTests(unittest.TestCase):
             result=sample_results()[1],
             active=[{"id": "task-1-1", "status": "running",
                      "has_running_background_jobs": False}],
+            detail_status={"task-1-1": "stopped"},
         )
         account = ManusAccount(1, "secret", session=session)
         # FakeSession.task.detail returns stopped with no background work.
