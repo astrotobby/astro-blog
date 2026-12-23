@@ -150,7 +150,22 @@ class ManusAccount:
         except (TypeError, ValueError) as exc:
             raise ManusPoolError(f"{self.label}: Manus returned an invalid credit balance") from exc
 
+    @staticmethod
+    def _as_bool(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return False
+        return str(value).strip().casefold() in {"1", "true", "yes", "on"}
+
     def active_tasks(self) -> list[dict[str, Any]]:
+        """Return genuinely active Manus tasks, reconciling the eventually-consistent list.
+
+        Manus task.list can briefly retain a running/queued status after task.detail
+        has already moved the task to stopped. That stale row must not block the next
+        sequential editorial role on the same account. task.detail is authoritative
+        for candidates reported as active; on detail/API failure, fail closed.
+        """
         payload = self._request(
             "GET",
             "task.list",
@@ -159,16 +174,47 @@ class ManusAccount:
         )
         rows = payload.get("data") or []
         active = []
+        active_statuses = {"running", "queued", "pending", "created", "starting", "processing"}
+        terminal_statuses = {"stopped", "completed", "complete", "failed", "error", "cancelled", "canceled", "archived"}
+
         for row in rows:
-            status = str(row.get("status") or "").casefold()
-            background = bool(row.get("has_running_background_jobs"))
-            # A waiting task has paused for a user decision. If it has no
-            # background work, it is not consuming an actively running agent slot.
-            # Leave the task itself untouched; never answer or confirm it here.
-            if status in {"running", "queued", "pending"} or background:
+            if not isinstance(row, dict):
+                continue
+            status = str(row.get("status") or "").strip().casefold()
+            background = self._as_bool(row.get("has_running_background_jobs"))
+            task_id = str(row.get("id") or row.get("task_id") or "").strip()
+
+            if status not in active_statuses and not background:
+                continue
+
+            # task.list is eventually consistent. Reconcile its active-looking
+            # rows with task.detail so a completed prior role does not block the
+            # next role in a single-account sequential editorial run.
+            if task_id:
+                try:
+                    detail = self.task_detail(task_id)
+                except ManusPoolError:
+                    active.append({
+                        "id": task_id,
+                        "status": status or "unknown",
+                        "has_running_background_jobs": background,
+                    })
+                    continue
+
+                detail_status = str(detail.get("status") or "").strip().casefold()
+                detail_background = self._as_bool(detail.get("has_running_background_jobs"))
+                if detail_status in terminal_statuses and not detail_background:
+                    continue
+                if detail_status:
+                    status = detail_status
+                background = detail_background
+
+            # Waiting tasks are paused for a user decision and do not consume an
+            # active slot unless Manus reports background work still running.
+            if status in active_statuses or background:
                 active.append({
-                    "id": str(row.get("id") or ""),
-                    "status": status,
+                    "id": task_id,
+                    "status": status or "unknown",
                     "has_running_background_jobs": background,
                 })
         return active
