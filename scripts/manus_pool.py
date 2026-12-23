@@ -59,6 +59,81 @@ class ManusQualityError(ManusPoolError):
     """The Manus-authored script did not pass its independent editorial gate."""
 
 
+def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: str) -> dict[str, Any]:
+    """Build a five-movement outline only from the validated, cited source audit."""
+    def compact(value: Any) -> str:
+        return re.sub(r"\s+", " ", str(value or "")).strip()
+
+    core_facts = []
+    seen = set()
+    for item in source_audit.get("core_story_facts") or []:
+        fact = compact(item)
+        key = re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
+        if fact and key and key not in seen:
+            seen.add(key)
+            core_facts.append(fact)
+    if len(core_facts) < 4:
+        raise ManusQualityError(
+            "Cannot derive a source-audit outline: fewer than four distinct cited core-story facts."
+        )
+
+    chronology = [compact(item) for item in source_audit.get("chronology") or [] if compact(item)]
+    unknowns = [
+        compact(item)
+        for item in (
+            list(source_audit.get("critical_context") or [])
+            + list(source_audit.get("conflicts_or_unknowns") or [])
+        )
+        if compact(item)
+    ]
+
+    def grouped(items: list[str], fallback: str) -> str:
+        return " ".join(items).strip() if items else fallback
+
+    movements = [
+        f"Open with the confirmed central development: {core_facts[0]}",
+        f"Establish the chronology and principal participants: {grouped(chronology[:2] + core_facts[1:2], core_facts[1])}",
+        f"Explain the key events and how the story unfolded: {grouped(core_facts[2:4], core_facts[2])}",
+        f"Show the documented consequences and responses: {grouped(core_facts[4:6], core_facts[-1])}",
+        f"Close with what the reports establish and what remains unknown: {grouped(unknowns[:2], core_facts[-1])}",
+    ]
+    title = compact(lead_title)
+    payoff = (
+        "End by separating confirmed reporting from the stated unknowns: "
+        + grouped(unknowns[:2], core_facts[-1])
+    )
+    return {
+        "hook": core_facts[0],
+        "central_question": (
+            f"What happened in {title}, which consequences are documented, "
+            "and what do the available reports establish?"
+        ),
+        "movements": movements,
+        "payoff": payoff,
+        "avoid_repeating": [
+            "Do not repeat the opening fact verbatim after the hook.",
+            "Each movement must add a different cited fact, chronology point, consequence, or explicit unknown.",
+            "Do not forecast beyond the source audit.",
+        ],
+    }
+
+
+def _is_inline_source_visibility_error(error: BaseException) -> bool:
+    """Only permit local outline fallback for a specific visible-source refusal."""
+    message = str(error).casefold()
+    markers = (
+        "visible message",
+        "source reports are not visible",
+        "reports are not visible",
+        "not visible in the message body",
+        "cannot see the source",
+        "cannot read the source",
+        "attachment",
+        "file access",
+    )
+    return "structured output failed" in message and any(marker in message for marker in markers)
+
+
 @dataclass(frozen=True)
 class CreditBalance:
     total: int
@@ -852,13 +927,24 @@ class ManusPool:
                 audit_prompt,
                 source_audit_schema,
             )
-            outline = _run_inline_editorial_role(
-                role_accounts["story-outline"].account_number,
-                f"{base}:story-outline:v6",
-                f"Longform story outline | {lead.get('title')}",
-                outline_prompt,
-                outline_schema,
-            )
+            try:
+                outline = _run_inline_editorial_role(
+                    role_accounts["story-outline"].account_number,
+                    f"{base}:story-outline:v6",
+                    f"Longform story outline | {lead.get('title')}",
+                    outline_prompt,
+                    outline_schema,
+                )
+                outline_provider = "manus"
+            except ManusPoolError as exc:
+                if not _is_inline_source_visibility_error(exc):
+                    raise
+                outline = build_outline_from_source_audit(source_audit, str(lead.get("title") or ""))
+                outline_provider = "validated-source-audit"
+                log(
+                    "Manus story-outline refused visible source text; "
+                    "using deterministic outline from the validated source audit."
+                )
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
                 audit_future = executor.submit(
@@ -878,7 +964,18 @@ class ManusPool:
                     outline_schema,
                 )
                 source_audit = audit_future.result()
-                outline = outline_future.result()
+                try:
+                    outline = outline_future.result()
+                    outline_provider = "manus"
+                except ManusPoolError as exc:
+                    if not _is_inline_source_visibility_error(exc):
+                        raise
+                    outline = build_outline_from_source_audit(source_audit, str(lead.get("title") or ""))
+                    outline_provider = "validated-source-audit"
+                    log(
+                        "Manus story-outline refused visible source text; "
+                        "using deterministic outline from the validated source audit."
+                    )
 
         def _count_distinct_supported_facts(
             audit: dict[str, Any], field: str = "supported_facts"
@@ -1411,6 +1508,7 @@ class ManusPool:
             },
             "engagement_revisions": engagement_revisions,
             "engagement_expansions": engagement_expansions,
+            "outline_provider": outline_provider,
             "tasks": {
                 role: value.get("task_id")
                 for role, value in self._state.get("tasks", {}).items()
