@@ -1200,6 +1200,65 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertEqual(set(rows[0]["visual_hashes"]),
                              {"1111111111111111", "2222222222222222"})
 
+    def test_stock_video_search_skips_low_motion_clip_and_tries_next_candidate(self):
+        with TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            candidates = [
+                {
+                    "id": "pexels:static-clip",
+                    "provider": "Pexels",
+                    "creator": "Creator A",
+                    "score": 1.0,
+                    "url": "https://example.test/static.mp4",
+                    "source_url": "https://pexels.com/static",
+                    "query": "technology lab",
+                },
+                {
+                    "id": "pexels:moving-clip",
+                    "provider": "Pexels",
+                    "creator": "Creator B",
+                    "score": 0.95,
+                    "url": "https://example.test/moving.mp4",
+                    "source_url": "https://pexels.com/moving",
+                    "query": "technology lab",
+                },
+            ]
+
+            def download(candidate, destination, timeout_seconds=None):
+                Path(destination).write_bytes(b"x" * 12_000)
+                return True
+
+            used_clips = set()
+            with (
+                patch.object(generate_video, "OUT", output_dir),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=candidates),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_download_candidate", side_effect=download),
+                patch.object(generate_video, "_video_motion_score", side_effect=[0.4, 3.2]) as motion,
+                patch.object(generate_video, "FOOTAGE_MAX_ALTERNATE_ATTEMPTS", 0),
+            ):
+                asset, source = generate_video._fetch_video_asset(
+                    0,
+                    {"broll": "technology lab", "fallback": ""},
+                    1920,
+                    1080,
+                    used_clips,
+                    set(),
+                    set(),
+                    "horizontal",
+                )
+
+            self.assertIsNotNone(asset)
+            self.assertTrue(Path(asset).is_file())
+            self.assertEqual(source["id"], "pexels:moving-clip")
+            self.assertEqual(source["motion_score"], 3.2)
+            self.assertIn("pexels:static-clip", used_clips)
+            self.assertIn("pexels:moving-clip", used_clips)
+            self.assertEqual(motion.call_count, 2)
+            self.assertFalse((output_dir / "scene_00_horizontal.mp4").read_bytes() == b"")
+
     def test_stock_video_search_never_relaxes_global_history_blocklist(self):
         from pathlib import Path
         from unittest.mock import patch
