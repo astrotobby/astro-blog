@@ -707,7 +707,7 @@ class ManusPool:
             compact_text = re.sub(
                 r"\s+", " ",
                 str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:420]
+            ).strip()[:520]
             audit_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:55]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:28]}\n"
@@ -716,6 +716,26 @@ class ManusPool:
                 f"Report excerpt: {compact_text}"
             )
         audit_evidence = "\n\n".join(audit_rows)[:8200]
+
+        # The recovery pass is deliberately a different, genuinely expanded
+        # evidence pack. The prior implementation accidentally reused the same
+        # 420-character excerpts, so a thin first audit saw no new reporting.
+        # Give recovery up to 850 characters per publisher while retaining source
+        # identity and keeping the entire Manus task below its local input ceiling.
+        recovery_rows = []
+        for index, source in enumerate(sources[:10], 1):
+            recovery_text = re.sub(
+                r"\s+", " ",
+                str(source.get("article_text") or source.get("summary") or ""),
+            ).strip()[:850]
+            recovery_rows.append(
+                f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:48]} | "
+                f"Published: {str(source.get('published_at') or 'Unknown')[:24]}\\n"
+                f"Headline: {str(source.get('title') or 'Untitled')[:110]}\\n"
+                f"URL: {str(source.get('url') or 'Unknown')[:135]}\\n"
+                f"Expanded report excerpt: {recovery_text}"
+            )
+        recovery_evidence = "\n\n".join(recovery_rows)[:10_400]
 
         audit_prompt = (
             "ROLE: SOURCE AUDITOR\n"
@@ -810,7 +830,7 @@ class ManusPool:
         if role_accounts["source-audit"].account_number == role_accounts["story-outline"].account_number:
             source_audit = _run_inline_editorial_role(
                 role_accounts["source-audit"].account_number,
-                f"{base}:source-audit:v4",
+                f"{base}:source-audit:v5",
                 f"Longform source audit | {lead.get('title')}",
                 audit_prompt,
                 source_audit_schema,
@@ -827,7 +847,7 @@ class ManusPool:
                 audit_future = executor.submit(
                     _run_inline_editorial_role,
                     role_accounts["source-audit"].account_number,
-                    f"{base}:source-audit:v4",
+                    f"{base}:source-audit:v5",
                     f"Longform source audit | {lead.get('title')}",
                     audit_prompt,
                     source_audit_schema,
@@ -957,13 +977,13 @@ class ManusPool:
                 "and return only the facts genuinely present. Never guess or pad. Return the exact "
                 "required JSON schema only.\n\n"
                 f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
-                f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
+                f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{recovery_evidence}\nINLINE SOURCE TEXT ENDS"
             )
-            # v3 invalidates earlier audits that did not distinguish core facts from context.
+            # v5 invalidates thin audits that used the old, non-expanded recovery bundle.
             recovery_account = role_accounts["script-draft"].account_number
             source_audit = _run_inline_editorial_role(
                 recovery_account,
-                f"{base}:source-audit:v4:fact-recovery",
+                f"{base}:source-audit:v5:fact-recovery",
                 f"Longform source-audit recovery | {lead.get('title')}",
                 recovery_prompt,
                 source_audit_schema,
