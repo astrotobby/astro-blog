@@ -1008,6 +1008,60 @@ class TopicTests(unittest.TestCase):
             0.2,
         )
 
+
+    def test_gdelt_feed_maps_only_article_metadata_not_snippets(self):
+        payload = {
+            "articles": [{
+                "url": "https://www.bbc.co.uk/news/entertainment-arts-123",
+                "title": "A verified entertainment development",
+                "domain": "www.bbc.co.uk",
+                "seendate": "20261222T181500Z",
+            }],
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: payload,
+        )
+        with patch.object(pipeline.requests, "get", return_value=response) as get:
+            rows = pipeline.gdelt_feed(
+                '(film OR entertainment) sourcelang:english',
+                timespan="3d",
+                max_records=10,
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["publisher"], "bbc.co.uk")
+        self.assertEqual(rows[0]["published_at"], "2026-12-22T18:15:00+00:00")
+        self.assertEqual(rows[0]["article_text"], "")
+        self.assertEqual(rows[0]["summary"], "")
+        self.assertEqual(rows[0]["source_provider"], "gdelt-doc")
+        self.assertEqual(get.call_args.args[0], "https://api.gdeltproject.org/api/v2/doc/doc")
+        self.assertEqual(get.call_args.kwargs["params"]["mode"], "ArtList")
+        self.assertEqual(get.call_args.kwargs["params"]["timespan"], "3d")
+
+    def test_gdelt_feed_fails_open_when_free_index_is_unavailable(self):
+        with patch.object(pipeline.requests, "get", side_effect=RuntimeError("rate limited")):
+            self.assertEqual(pipeline.gdelt_feed("entertainment", timespan="3d"), [])
+
+    def test_person_name_only_overlap_does_not_join_unrelated_story_clusters(self):
+        lead = "Clint Eastwood Was the Rare Hollywood Bipartisan"
+        obituary = "Clint Eastwood dies at 96 after a long Hollywood career"
+        political_profile = "Clint Eastwood's rare bipartisan political career"
+        self.assertFalse(pipeline._is_strong_topic_match(lead, obituary))
+        self.assertTrue(pipeline._is_strong_topic_match(lead, political_profile))
+
+        rows = [
+            {
+                "title": obituary,
+                "article_text": substantive_test_report("Clint Eastwood death and Hollywood career retrospective"),
+            },
+            {
+                "title": political_profile,
+                "article_text": substantive_test_report("Clint Eastwood rare bipartisan political career and Republican convention history"),
+            },
+        ]
+        self.assertFalse(pipeline._source_matches_lead_topic(lead, rows[0], rows))
+        self.assertTrue(pipeline._source_matches_lead_topic(lead, rows[1], rows))
+
     def test_article_parser_extracts_visible_paragraphs_and_ignores_scripts(self):
         parser = pipeline.ArticleText()
         parser.feed(
