@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import generate_video  # noqa: E402
 from longform_pipeline import (  # noqa: E402
     _free_opencode_model_ids,
+    _free_gemini_model_ids,
     _generate_text,
     configure_reliable_longform_render,
     _has_sufficient_longform_evidence,
@@ -89,6 +90,42 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         self.assertFalse(configured["influencer"]["require_lipsync"])
         self.assertEqual(configured["influencer"]["lipsync_backend"], "disabled")
         self.assertFalse(configured["influencer"]["ltx"])
+    def test_gemini_allowlist_keeps_only_free_tier_flash_lite_models(self):
+        configured = (
+            "gemini-3.5-flash-lite,gemini-3.1-flash-lite,"
+            "gemini-3.8-flash,gemini-4-hydrogen,gemini-3.5-flash-lite"
+        )
+        self.assertEqual(
+            _free_gemini_model_ids(configured),
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        )
+
+    def test_paid_gemini_primary_is_skipped_and_free_opencode_is_used(self):
+        from types import SimpleNamespace
+        with patch.dict(os.environ, {
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_API_KEY": "must-not-be-used",
+            "GEMINI_MODEL": "gemini-4-hydrogen",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/subq-savant-1.4-free",
+            "OPENCODE_PRODUCTION_MODEL": "",
+            "FREELLMAPI_API_KEY": "",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
+            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
+            "ANTHROPIC_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+        }):
+            with patch("longform_pipeline.log"):
+                with patch("longform_pipeline.shutil.which", return_value="/mock/opencode"):
+                    with patch("longform_pipeline.subprocess.run", return_value=SimpleNamespace(
+                        returncode=0, stdout="free-model output", stderr=""
+                    )) as run:
+                        with patch("longform_pipeline.requests.post") as http_post:
+                            output = _generate_text("prompt", "system", "unused")
+        self.assertEqual(output, "free-model output")
+        http_post.assert_not_called()
+        self.assertIn("opencode/subq-savant-1.4-free", run.call_args.args[0])
     def test_opencode_allowlist_keeps_only_catalogue_verified_free_chat_models(self):
         raw = (
             "opencode/nemotron-3.5-lightning-free,"
