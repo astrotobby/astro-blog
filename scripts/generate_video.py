@@ -2347,7 +2347,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     if _longform_motion_required():
         raise RuntimeError(
             f"Scene {index + 1} has no sufficiently active unique real-world footage "
-            "from Coverr, Pexels, or Pixabay. The long-form standard requires genuine "
+            "from Coverr, Pexels, Pixabay, or Wikimedia Commons Video. The long-form standard requires genuine "
             "moving footage; AI-generated scenes, still images, slideshows, pan/zoom, "
             "looped clips, and motion-graphic substitutes are not accepted."
         )
