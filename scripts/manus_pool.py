@@ -698,7 +698,7 @@ class ManusPool:
                 f"URL: {str(source.get('url') or 'Unknown')[:240]}\n"
                 f"Report excerpt: {compact_text}"
             )
-        audit_evidence = "\n\n".join(audit_rows)[:12000]
+        audit_evidence = "\n\n".join(audit_rows)[:14000]
 
         audit_prompt = (
             "ROLE: SOURCE AUDITOR\n"
