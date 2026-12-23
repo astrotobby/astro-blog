@@ -342,18 +342,42 @@ class ManusAccount:
             "clear_connectors": True,
             "structured_output_schema": schema,
         }
-        # Never retry task.create after a transport timeout: Manus may have accepted
-        # the first request, and a blind retry could burn credits on a duplicate task.
-        try:
-            result = self._request(
-                "POST", "task.create", body=payload, timeout=(10, 60)
+        # Retry only an explicit HTTP 400 server-side rejection. A transport
+        # timeout has an unknown outcome and must never be retried because Manus
+        # may already have accepted the task and charged for it.
+        result = None
+        for attempt in range(3):
+            try:
+                result = self._request(
+                    "POST", "task.create", body=payload, timeout=(10, 60)
+                )
+                break
+            except ManusTaskRejected as exc:
+                message = str(exc).casefold()
+                transient_node_error = (
+                    exc.status_code == 400
+                    and "unexpected error from node server" in message
+                )
+                if transient_node_error and attempt < 2:
+                    delay = (2, 5)[attempt]
+                    print(
+                        f"{self.label}: Manus returned an explicit transient task.create "
+                        f"HTTP 400; retrying safely in {delay}s "
+                        f"(attempt {attempt + 2}/3, prompt_chars={len(prompt_text)})."
+                    )
+                    self.sleep(delay)
+                    continue
+                raise
+            except ManusPoolError as exc:
+                if "network error" in str(exc).casefold():
+                    raise ManusSubmissionUnknown(
+                        f"{self.label}: task.create timed out; submission outcome is unknown."
+                    ) from exc
+                raise
+        if result is None:
+            raise ManusPoolError(
+                f"{self.label}: Manus task.create produced no response after bounded retries"
             )
-        except ManusPoolError as exc:
-            if "network error" in str(exc).casefold():
-                raise ManusSubmissionUnknown(
-                    f"{self.label}: task.create timed out; submission outcome is unknown."
-                ) from exc
-            raise
         task_id = str(result.get("task_id") or "").strip()
         if not task_id:
             raise ManusPoolError(f"{self.label}: Manus accepted task.create but returned no task_id")
