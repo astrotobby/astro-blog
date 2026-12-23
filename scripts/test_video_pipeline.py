@@ -1473,6 +1473,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 patch.object(generate_video, "_pixabay_video_search", return_value=[]),
                 # Isolate this blocklist test from live network-backed providers.
                 patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
                 patch.object(generate_video, "_download_candidate") as download,
             ):
                 asset, source = generate_video._fetch_video_asset(
