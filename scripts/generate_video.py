@@ -119,22 +119,12 @@ def _coverr_search_query(primary, fallback=""):
 
     primary_terms = core_terms(primary)
     fallback_terms = core_terms(fallback)
-    selected = []
-    # B-roll terms are appended after story context and shot modifiers. Taking
-    # the final concrete terms avoids searching for long headline fragments.
-    for token in primary_terms[-3:]:
-        if token not in selected:
-            selected.append(token)
-    for token in fallback_terms[-3:]:
-        if token not in selected:
-            selected.append(token)
-    if len(selected) < 3:
-        for token in (primary_terms + fallback_terms):
-            if token not in selected:
-                selected.append(token)
-            if len(selected) >= 5:
-                break
-    return " ".join(selected[:6]) or "technology workplace computer"
+    # Keep the query focused on one concrete visual brief. Coverr search is
+    # less useful when the primary and category fallback are concatenated: its
+    # token matching can turn six otherwise relevant terms into an empty result.
+    # The caller tries the fallback as a second, separately cached query.
+    selected = primary_terms[-3:] if len(primary_terms) >= 2 else fallback_terms[-3:]
+    return " ".join(selected) or "computer work"
 
 
 
@@ -985,8 +975,23 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
         # One Coverr API request at most per scene keeps the free Demo tier
         # inside its 50-requests/hour allowance; Pexels/Pixabay can try both briefs.
         if query_index == 0:
-            coverr_query = _coverr_search_query(meta.get("broll"), meta.get("fallback"))
-            candidates.extend(_coverr_video_search(coverr_query, target_w, target_h))
+            primary_coverr_query = _coverr_search_query(meta.get("broll"), "")
+            fallback_coverr_query = _coverr_search_query("", meta.get("fallback"))
+            candidates.extend(_coverr_video_search(primary_coverr_query, target_w, target_h))
+            # If the focused primary query yields no unused provider IDs, try the
+            # category-safe brief as a separate cached Coverr search. Empty results
+            # are cached too, so repeated category fallbacks cost one API call.
+            primary_fresh = [
+                item for item in candidates
+                if item.get("id") not in used_clips and item.get("id") not in recent_ids
+            ]
+            if (
+                not primary_fresh
+                and fallback_coverr_query
+                and fallback_coverr_query != primary_coverr_query
+                and time.monotonic() < deadline
+            ):
+                candidates.extend(_coverr_video_search(fallback_coverr_query, target_w, target_h))
         if time.monotonic() >= deadline:
             break
         candidates.extend(_pexels_video_search(query, target_w, target_h))
