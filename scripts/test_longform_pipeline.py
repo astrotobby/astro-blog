@@ -1193,7 +1193,7 @@ class TopicTests(unittest.TestCase):
                 "publisher": "Example Publisher",
             })
         self.assertEqual(get.call_count, 2)
-        self.assertIn("named public records", result["article_text"])
+        self.assertIn("official timeline", result["article_text"])
         self.assertEqual(result["extraction_method"], "jina-reader")
         self.assertGreaterEqual(len(result["article_text"]), 1500)
         self.assertTrue(pipeline._is_substantive_article_text(result["article_text"]))
