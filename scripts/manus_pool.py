@@ -67,6 +67,97 @@ class CreditBalance:
     next_refresh_time: int
 
 
+def _matches_output_schema(value: Any, schema: dict[str, Any] | None) -> bool:
+    """Validate recovered JSON against the exact Manus structured-output schema."""
+    if schema is None:
+        return isinstance(value, dict)
+    if not isinstance(schema, dict):
+        return False
+    any_of = schema.get("anyOf")
+    if isinstance(any_of, list):
+        return any(_matches_output_schema(value, option) for option in any_of)
+    expected = schema.get("type")
+    type_matches = {
+        "object": lambda item: isinstance(item, dict),
+        "array": lambda item: isinstance(item, list),
+        "string": lambda item: isinstance(item, str),
+        "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
+        "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool),
+        "boolean": lambda item: isinstance(item, bool),
+        "null": lambda item: item is None,
+    }
+    if expected in type_matches and not type_matches[expected](value):
+        return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if isinstance(value, str):
+        if len(value) < int(schema.get("minLength", 0) or 0):
+            return False
+        if schema.get("maxLength") is not None and len(value) > int(schema["maxLength"]):
+            return False
+    if isinstance(value, list):
+        if len(value) < int(schema.get("minItems", 0) or 0):
+            return False
+        if schema.get("maxItems") is not None and len(value) > int(schema["maxItems"]):
+            return False
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict) and not all(
+            _matches_output_schema(item, item_schema) for item in value
+        ):
+            return False
+    if isinstance(value, dict):
+        required = schema.get("required") or []
+        if any(key not in value for key in required):
+            return False
+        properties = schema.get("properties") or {}
+        additional = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if key in properties:
+                if not _matches_output_schema(item, properties[key]):
+                    return False
+            elif additional is False:
+                return False
+            elif isinstance(additional, dict) and not _matches_output_schema(item, additional):
+                return False
+    return True
+
+
+def _assistant_message_text(message: dict[str, Any]) -> str:
+    """Extract visible text from Manus assistant-message event variants."""
+    payload = message.get("assistant_message")
+    if payload is None:
+        payload = message.get("message")
+    if isinstance(payload, dict):
+        payload = payload.get("content")
+    if isinstance(payload, str):
+        return payload.strip()
+    if isinstance(payload, list):
+        return "\\n".join(
+            str(part.get("text") or "")
+            for part in payload
+            if isinstance(part, dict) and part.get("type") == "text"
+        ).strip()
+    return ""
+
+
+def _parse_json_object(text: str) -> dict[str, Any] | None:
+    """Recover the first complete JSON object from a JSON-only or fenced response."""
+    value = str(text or "").strip()
+    if not value:
+        return None
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(value):
+        if char != "{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(value[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 class ManusAccount:
     def __init__(
         self,
@@ -281,7 +372,9 @@ class ManusAccount:
         rows = payload.get("messages") or []
         return rows if isinstance(rows, list) else []
 
-    def wait_for_result(self, task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    def wait_for_result(
+        self, task_id: str, schema: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         deadline = self.monotonic() + self.timeout_seconds
         stopped_at = None
         last_status = "running"
@@ -328,24 +421,50 @@ class ManusAccount:
             if last_status == "stopped":
                 if detail.get("has_running_background_jobs"):
                     stopped_at = None
-                elif structured is not None:
-                    if structured.get("success") is not True:
-                        raise ManusPoolError(
-                            f"{self.label}: Manus structured output failed: "
-                            f"{str(structured.get('error') or 'unknown extraction error')[:180]}"
-                        )
-                    value = structured.get("value")
-                    if not isinstance(value, dict):
-                        raise ManusPoolError(f"{self.label}: Manus structured output is not a JSON object")
-                    return value, detail
                 else:
+                    # Manus can include a complete output value even when its
+                    # post-task extraction event reports an error. Accept only
+                    # values that pass the exact task schema; otherwise parse the
+                    # final assistant response and validate that independently.
+                    candidates = []
+                    if structured is not None:
+                        candidate = structured.get("value")
+                        if isinstance(candidate, dict):
+                            candidates.append(candidate)
+                    for item in messages:
+                        if item.get("type") != "assistant_message":
+                            continue
+                        parsed = _parse_json_object(_assistant_message_text(item))
+                        if parsed is not None:
+                            candidates.append(parsed)
+                    for candidate in candidates:
+                        if _matches_output_schema(candidate, schema):
+                            if structured is None or structured.get("success") is not True:
+                                print(
+                                    f"{self.label}: recovered schema-valid Manus output "
+                                    "despite an extraction-event warning."
+                                )
+                            return candidate, detail
+
+                    if structured is not None and structured.get("success") is not True:
+                        error = str(
+                            structured.get("error") or "unknown extraction error"
+                        )[:180]
+                        raise ManusPoolError(
+                            f"{self.label}: Manus structured output failed: {error}"
+                        )
+                    if structured is not None:
+                        raise ManusPoolError(
+                            f"{self.label}: Manus structured output did not match its JSON schema"
+                        )
+
                     # Structured-output extraction can arrive after the stopped
                     # event. Give the extraction pass a bounded grace window.
                     if stopped_at is None:
                         stopped_at = self.monotonic()
                     elif self.monotonic() - stopped_at > 90:
                         raise ManusPoolError(
-                            f"{self.label}: Manus stopped without returning structured_output_result"
+                            f"{self.label}: Manus stopped without returning a schema-valid result"
                         )
             else:
                 stopped_at = None
@@ -591,7 +710,7 @@ class ManusPool:
             )
 
         try:
-            result, detail = account.wait_for_result(task_id)
+            result, detail = account.wait_for_result(task_id, schema=schema)
             balance_after = account.available_credits()
         except ManusPoolError as exc:
             with self._state_lock:
