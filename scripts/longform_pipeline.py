@@ -1903,26 +1903,26 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
     evidence_rows = []
     for index, source in enumerate(sources[:6], 1):
         excerpt = re.sub(
-            r"\\s+", " ",
+            r"\s+", " ",
             str(source.get("article_text") or source.get("summary") or ""),
         ).strip()[:320]
         evidence_rows.append(
             f"S{index} | {str(source.get('publisher') or 'Unknown')[:45]} | "
             f"{str(source.get('title') or 'Untitled')[:100]} | "
-            f"{str(source.get('url') or '')[:150]}\\n{excerpt}"
+            f"{str(source.get('url') or '')[:150]}\n{excerpt}"
         )
-    evidence = "\\n".join(evidence_rows)[:2600]
+    evidence = "\n".join(evidence_rows)[:2600]
     episode_evidence_rows = []
     for index, source in enumerate(sources, 1):
         text_value = str(source.get("article_text") or source.get("summary") or "")
         episode_evidence_rows.append(
-            f"SOURCE {index}\\nPublisher: {source.get('publisher') or 'Unknown'}\\n"
-            f"Published at: {source.get('published_at') or 'Unknown'}\\n"
-            f"Headline: {source.get('title') or 'Untitled'}\\n"
-            f"URL: {source.get('url') or 'Unknown'}\\n"
+            f"SOURCE {index}\nPublisher: {source.get('publisher') or 'Unknown'}\n"
+            f"Published at: {source.get('published_at') or 'Unknown'}\n"
+            f"Headline: {source.get('title') or 'Untitled'}\n"
+            f"URL: {source.get('url') or 'Unknown'}\n"
             f"Evidence text: {text_value[:5000]}"
         )
-    episode_evidence = "\\n\\n".join(episode_evidence_rows)[:14500]
+    episode_evidence = "\n\n".join(episode_evidence_rows)[:14500]
     episode = manus_pool.ManusPool.episode_key(
         channel, str(lead.get("url") or ""), episode_evidence
     )
@@ -1958,10 +1958,10 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
         "material weaknesses. Check the narration against the source excerpts: flag any unsupported "
         "dates, figures, names, quotations, claims, or causal links, and identify repeated ideas. "
         "Return up to six concise, actionable weaknesses, plus unsupported_claims and repeated_ideas. "
-        "Do not rewrite the narration. Do not browse or use tools. Return only the exact JSON schema.\\n\\n"
-        f"STORY: {lead.get('title') or 'Untitled'}\\n"
-        f"SOURCES:\\n{evidence}\\n\\n"
-        f"REVISED NARRATION:\\n{str(narration or '')[:15000]}"
+        "Do not rewrite the narration. Do not browse or use tools. Return only the exact JSON schema.\n\n"
+        f"STORY: {lead.get('title') or 'Untitled'}\n"
+        f"SOURCES:\n{evidence}\n\n"
+        f"REVISED NARRATION:\n{str(narration or '')[:15000]}"
     )
     result = pool._run_task(
         account.account_number,
@@ -1988,7 +1988,7 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
     if isinstance(weaknesses, str):
         weaknesses = [weaknesses]
     normalized_weaknesses = [
-        re.sub(r"\\s+", " ", str(item)).strip()
+        re.sub(r"\s+", " ", str(item)).strip()
         for item in weaknesses if str(item).strip()
     ]
     for field, label in (
@@ -1999,7 +1999,7 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
         if isinstance(values, str):
             values = [values]
         normalized_weaknesses.extend(
-            label + re.sub(r"\\s+", " ", str(item)).strip()
+            label + re.sub(r"\s+", " ", str(item)).strip()
             for item in values if str(item).strip()
         )
     scores["weaknesses"] = normalized_weaknesses[:8]
