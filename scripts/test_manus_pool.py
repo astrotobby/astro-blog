@@ -216,6 +216,77 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(body["share_visibility"], "private")
         self.assertEqual(create_call[1], "https://api.manus.ai/v2/task.create")
 
+    def test_substantive_fulltext_sources_are_numbered_first_and_mapped_to_citations(self):
+        results = sample_results()
+        sessions = {
+            1: FakeSession(1, result=results[1]),
+            2: FakeSession(2, result=results[2]),
+            3: FakeSession(3, result=results[4]),
+            4: FakeSession(4, result=results[3]),
+        }
+        short_sources = [
+            {
+                "publisher": f"Short Outlet {index}",
+                "published_at": "2026-12-22T00:00:00Z",
+                "title": f"Brief corroborating report {index}",
+                "url": f"https://short-{index}.example/report",
+                "article_text": "Short feed summary with limited reporting. " * 15,
+            }
+            for index in range(1, 11)
+        ]
+        substantive_sources = [
+            {
+                "publisher": "Fulltext Publisher A",
+                "published_at": "2026-12-22T00:00:00Z",
+                "title": "Full report A confirms the decision",
+                "url": "https://full-a.example/report",
+                "article_text": (
+                    "Publisher A's substantive article reports the board decision, the effective date, "
+                    "and the official notice. " * 35
+                ),
+            },
+            {
+                "publisher": "Fulltext Publisher B",
+                "published_at": "2026-12-22T00:00:00Z",
+                "title": "Full report B confirms the implementation schedule",
+                "url": "https://full-b.example/report",
+                "article_text": (
+                    "Publisher B's substantive report confirms the agencies affected, the published "
+                    "implementation schedule, the next review meeting and the responsible team. " * 35
+                ),
+            },
+        ]
+        sources = short_sources + substantive_sources
+        with tempfile.TemporaryDirectory() as directory:
+            accounts = [
+                ManusAccount(number, f"secret-{number}", session=sessions[number],
+                             sleep=lambda _: None, monotonic=lambda: 0)
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            package = pool.generate_longform_package(
+                "astrotobby",
+                {"title": "A verified implementation decision", "url": "https://example.com/fulltext-lead"},
+                sources,
+            )
+
+        audit_prompt = next(
+            call[3]["message"]["content"] for call in sessions[1].calls
+            if call[1].endswith("/task.create")
+        )
+        writer_prompt = next(
+            call[3]["message"]["content"] for call in sessions[4].calls
+            if call[1].endswith("/task.create")
+        )
+        self.assertIn("SOURCE S1 | Publisher: Fulltext Publisher A", audit_prompt)
+        self.assertIn("SOURCE S2 | Publisher: Fulltext Publisher B", audit_prompt)
+        self.assertIn("Fulltext Publisher A", writer_prompt)
+        self.assertEqual(package["manus"]["core_story_evidence"]["unique_facts"], 6)
+        self.assertEqual(
+            package["manus"]["core_story_evidence"]["substantive_full_text_publishers"],
+            ["fulltext publisher a", "fulltext publisher b"],
+        )
+
     def test_thin_source_audit_is_rejected_before_writer_or_reviewer_tasks(self):
         results = sample_results()
         results[1] = {
