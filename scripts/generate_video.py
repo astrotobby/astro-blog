@@ -1095,6 +1095,28 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 break
             if _download_candidate(candidate, destination, remaining):
                 clip_id = candidate["id"]
+                motion_score = None
+                if _longform_motion_required():
+                    try:
+                        motion_score = _video_motion_score(destination)
+                    except Exception as exc:
+                        log(
+                            f"scene {index} [{variant}] rejected footage {clip_id}: "
+                            f"motion analysis failed ({type(exc).__name__}: {str(exc)[:140]}); "
+                            "trying another candidate"
+                        )
+                        used_clips.add(clip_id)
+                        destination.unlink(missing_ok=True)
+                        continue
+                    if motion_score < MIN_VISIBLE_MOTION_SCORE:
+                        log(
+                            f"scene {index} [{variant}] rejected footage {clip_id}: "
+                            f"motion score {motion_score:.2f} is below "
+                            f"{MIN_VISIBLE_MOTION_SCORE:.2f}; trying another candidate"
+                        )
+                        used_clips.add(clip_id)
+                        destination.unlink(missing_ok=True)
+                        continue
                 used_clips.add(clip_id)
                 if candidate.get("creator"):
                     used_creators.add(candidate["creator"])
@@ -1102,6 +1124,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 provenance["scene"] = index
                 provenance["variant"] = variant
                 provenance["media_type"] = "video"
+                if motion_score is not None:
+                    provenance["motion_score"] = motion_score
                 log(f"scene {index} [{variant}] -> {candidate['provider']} footage for {query!r}")
                 # A second angle on the same idea lets long scenes cut between shots
                 # instead of sitting on one clip for 6+ seconds.
