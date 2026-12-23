@@ -2215,18 +2215,66 @@ def build_render_script(job_id,lead,sources,package,cfg):
 
 
 def add_coverr_attribution(package, stock_sources):
-    """Add the free Coverr API credit once when a rendered episode uses Coverr footage."""
-    uses_coverr = any(
-        str(source.get("provider") or "").strip().casefold() == "coverr"
-        for source in (stock_sources or [])
-    )
-    if not uses_coverr:
-        return package
+    """Add required provider and CC BY video credits to the YouTube description."""
     updated = dict(package or {})
     description = str(updated.get("description") or "").strip()
-    if "coverr.co" not in description.casefold():
+    sources = list(stock_sources or [])
+
+    uses_coverr = any(
+        str(source.get("provider") or "").strip().casefold() == "coverr"
+        for source in sources
+    )
+    if uses_coverr and "coverr.co" not in description.casefold():
         credit = "Videos by Coverr: https://coverr.co/"
-        updated["description"] = f"{description}\n\n{credit}".strip()
+        description = f"{description}\n\n{credit}".strip()
+
+    # The renderer's lower-level YouTube wrapper handles Commons attribution for
+    # the standard pipeline, but long-form uploads call render_variant directly.
+    # Build the same CC BY video attribution here, at the final upload boundary.
+    commons_by = []
+    seen_source_urls = set()
+    for source in sources:
+        provider = str(source.get("provider") or "").strip().casefold()
+        license_id = str(source.get("license") or "").strip().casefold()
+        if provider != "wikimedia commons video" or license_id != "by":
+            continue
+        source_url = str(source.get("source_url") or "").strip()
+        license_url = str(source.get("license_url") or "").strip()
+        if not source_url or not license_url:
+            raise RuntimeError(
+                "Wikimedia Commons CC BY footage is missing its source or license URL; "
+                "refusing to upload without required attribution."
+            )
+        if source_url in seen_source_urls:
+            continue
+        seen_source_urls.add(source_url)
+        title = re.sub(r"\s+", " ", str(source.get("title") or "Untitled video")).strip()[:120]
+        creator = re.sub(r"\s+", " ", str(source.get("creator") or "Unknown creator")).strip()[:100]
+        license_label = re.sub(
+            r"\s+", " ", str(source.get("license_version") or "CC BY")
+        ).strip()[:40]
+        commons_by.append(
+            f"- {title} — {creator}; source: {source_url}; "
+            f"licence: {license_label} {license_url}"
+        )
+
+    if commons_by:
+        marker = "Video attribution (CC BY):"
+        # Replace any previous generated attribution section, making retries
+        # idempotent while always reflecting the exact final scene manifest.
+        description = description.split(marker, 1)[0].rstrip()
+        attribution = (
+            marker + "\n" + "\n".join(commons_by)
+            + "\nChanges: trimmed and converted for this video."
+        )
+        description = f"{description}\n\n{attribution}".strip()
+
+    if len(description) > 5000:
+        raise RuntimeError(
+            f"Required footage credits make the YouTube description {len(description)} "
+            "characters; the 5,000-character YouTube limit would be exceeded."
+        )
+    updated["description"] = description
     return updated
 
 def validate_longform_duration(duration):
