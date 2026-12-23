@@ -1058,8 +1058,8 @@ def discover(channel,used_titles):
             source_rows.extend(youtube_channel_uploads_feed(reference))
     for query in profile["queries"]:
         source_rows.extend(feed(query))
-    # Google News and Bing both rate-limit intermittently. Add two focused,
-    # keyless GDELT result sets so discovery still has alternate publisher URLs.
+    # Google News and Bing both rate-limit intermittently. Add one broad,
+    # keyless GDELT candidate index; its URLs still require publisher full text.
     gdelt_timespan = f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
     gdelt_queries = CHANNEL_GDELT_QUERIES.get(channel, ())
     for query in gdelt_queries[:1]:
@@ -1072,7 +1072,8 @@ def discover(channel,used_titles):
             row.setdefault("source_type","news")
             key=hashlib.sha256(row["url"].encode()).hexdigest()
             publisher=(row.get("publisher","")+" "+row.get("publisher_url","")+" "+row.get("url","")).lower()
-            row["score"]=(12 if any(x in publisher for x in TRUSTED) else 0)+max(0,20-int(_age(row)/6))
+            aggregator_penalty = 25 if _is_news_aggregator(row.get("url") or "", row.get("publisher") or "") else 0
+            row["score"]=(12 if any(x in publisher for x in TRUSTED) else 0)+max(0,20-int(_age(row)/6))-aggregator_penalty
             if key not in candidates or row["score"]>candidates[key]["score"]:
                 candidates[key]=row
 
@@ -1132,7 +1133,9 @@ def discover(channel,used_titles):
                     break
             cache_keys=[hashlib.sha256(str(row["url"]).encode()).hexdigest() for row in selected]
             pending={}
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            # Google News resolution requires two requests and can be IP-throttled.
+            # Keep concurrent publisher enrichment modest to reduce 429 bursts.
+            with ThreadPoolExecutor(max_workers=2) as pool:
                 for row,cache_key in zip(selected,cache_keys):
                     if cache_key not in enriched_cache:
                         pending[cache_key]=pool.submit(enrich,row)
