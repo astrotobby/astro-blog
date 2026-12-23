@@ -800,6 +800,36 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(result, sample_results()[1])
         self.assertEqual(session.created, 1)
 
+    def test_eligibility_ignores_only_locally_completed_stale_task_rows(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "previous-task", "status": "running",
+                     "has_running_background_jobs": False}],
+            detail_status={"previous-task": "running"},
+        )
+        account = ManusAccount(1, "secret", session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(
+                [
+                    account,
+                    ManusAccount(2, "s2", session=FakeSession(2)),
+                    ManusAccount(3, "s3", session=FakeSession(3)),
+                    ManusAccount(4, "s4", session=FakeSession(4)),
+                ],
+                state_file=Path(directory) / "state.json",
+            )
+            pool._state["tasks"]["previous:engagement-rewrite"] = {
+                "account": 1,
+                "status": "completed",
+                "task_id": "previous-task",
+                "result": sample_results()[1],
+            }
+            pool._save_state()
+            eligible = pool._eligible_accounts()
+        self.assertIn(account, eligible)
+        self.assertEqual(session.created, 0)
+
     def test_active_task_detail_still_blocks_a_concurrent_submission(self):
         session = FakeSession(
             1,
