@@ -73,6 +73,20 @@ CHANNEL_FEEDS = {
  ],
 }
 
+# GDELT DOC 2.0 is a free, keyless index of publisher article URLs. We only use
+# its headlines/URLs to widen discovery; every candidate still has to be fetched
+# from its publisher and pass the full-text, freshness, and independent-source gates.
+CHANNEL_GDELT_QUERIES = {
+ "astrotobby": (
+  '(film OR entertainment OR streaming OR television OR music OR celebrity) sourcelang:english',
+  '("box office" OR "movie release" OR "TV series" OR awards OR album OR musician) sourcelang:english',
+ ),
+ "digital_nomad": (
+  '("artificial intelligence" OR AI OR automation OR software OR technology OR developer) sourcelang:english',
+  '("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) sourcelang:english',
+ ),
+}
+
 
 ASTROTOBBY_YOUTUBE_REFERENCES = [
     {"label": "Owner-supplied video reference", "url": "https://www.youtube.com/watch?v=CRqhR0tQnKM"},
@@ -286,6 +300,58 @@ def feed(query):
         except Exception as exc:
             log(f"{label} RSS unavailable for one query: {str(exc)[:140]}")
     return list(found.values())[:100]
+
+
+def gdelt_feed(query: str, timespan: str = "3d", max_records: int = 75) -> list[dict]:
+    """Read recent publisher URLs from the free GDELT DOC API; never treat snippets as evidence."""
+    params = {
+        "query": str(query or "").strip(),
+        "mode": "ArtList",
+        "format": "json",
+        "maxrecords": max(1, min(int(max_records), 100)),
+        "timespan": str(timespan or "3d"),
+        "sort": "DateDesc",
+    }
+    try:
+        response = requests.get(
+            "https://api.gdeltproject.org/api/v2/doc/doc",
+            params=params,
+            headers={"User-Agent": UA, "Accept": "application/json"},
+            timeout=(10, 25),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        articles = payload.get("articles") if isinstance(payload, dict) else []
+        rows = []
+        for article in articles or []:
+            if not isinstance(article, dict):
+                continue
+            url = str(article.get("url") or "").strip()
+            title = re.sub(r"\s+", " ", str(article.get("title") or "")).strip()
+            if not url or not title:
+                continue
+            domain = _publisher_root_domain(
+                str(article.get("domain") or urllib.parse.urlparse(url).netloc)
+            )
+            published = _normalise_published_at(
+                article.get("seendate") or article.get("date") or ""
+            )
+            rows.append({
+                "title": title,
+                "url": url,
+                "publisher": domain or (urllib.parse.urlparse(url).netloc or "Unknown"),
+                "publisher_url": f"https://{domain}" if domain else "",
+                "summary": "",
+                "article_text": "",
+                "published_at": published,
+                "feed_published_at": published,
+                "source_type": "news",
+                "source_provider": "gdelt-doc",
+            })
+        return rows
+    except Exception as exc:
+        log(f"GDELT DOC search unavailable for one query: {type(exc).__name__}: {str(exc)[:120]}")
+        return []
 
 
 def youtube_reference_metadata(url):
@@ -516,16 +582,41 @@ def _is_substantive_article_text(value: str, min_chars: int = 1500) -> bool:
     )
 
 
+PUBLISHER_ROOT_DOMAINS = (
+    "iheart.com", "msn.com", "yahoo.com", "aol.com",
+    "bbc.co.uk", "bbc.com", "cnn.com", "npr.org",
+    "theguardian.com", "variety.com", "deadline.com",
+    "hollywoodreporter.com", "apnews.com", "reuters.com",
+    "bloomberg.com", "nytimes.com", "theverge.com",
+    "arstechnica.com", "newsweek.com", "people.com",
+    "cbsnews.com", "nbcnews.com", "abcnews.go.com",
+)
+
+
+def _publisher_root_domain(value: str) -> str:
+    """Collapse known multi-subdomain publishers/syndicators to one publisher identity."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw if "://" in raw else "//" + raw)
+    host = str(parsed.hostname or "").casefold().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    for root in sorted(PUBLISHER_ROOT_DOMAINS, key=len, reverse=True):
+        if host == root or host.endswith("." + root):
+            return root
+    return host
+
+
 def _is_news_aggregator(url: str, publisher: str = "") -> bool:
-    """Identify search/news wrapper pages that must never count as publisher reporting."""
-    host = urllib.parse.urlparse(str(url or "")).netloc.casefold().split(":")[0]
+    """Identify search/news wrappers and syndication portals, never primary reporting."""
+    host = _publisher_root_domain(url)
     label = re.sub(r"[^a-z0-9]+", " ", str(publisher or "").casefold()).strip()
     return (
         host == "news.google.com"
         or host.endswith(".news.google.com")
-        or host == "bing.com"
-        or host.endswith(".bing.com")
-        or label in {"google news", "bing news"}
+        or host in {"bing.com", "msn.com", "yahoo.com", "aol.com", "iheart.com"}
+        or label in {"google news", "bing news", "msn", "yahoo", "aol", "iheart"}
     )
 
 
@@ -741,8 +832,15 @@ def _source_matches_lead_topic(lead_title: str, source: dict, all_sources=None) 
     body_specific = topic_terms & body_tokens
     body_overlap = lead_tokens & body_tokens
     title_overlap = lead_tokens & title_tokens
-    required_specific = 2 if len(topic_terms) >= 4 else 1
-    return len(body_specific) >= required_specific and len(body_overlap | title_overlap) >= 2
+    # One person-name or one repeated adjective is not independent corroboration.
+    # Require two distinct event/topic terms in each publisher's actual article body.
+    required_specific = 2
+    if len(topic_terms) < required_specific:
+        return False
+    return (
+        len(body_specific) >= required_specific
+        and len(body_overlap | title_overlap) >= required_specific
+    )
 
 
 def _has_sufficient_longform_evidence(
@@ -753,10 +851,11 @@ def _has_sufficient_longform_evidence(
     rows = list(sources or [])
     for source in rows:
         publisher = (source.get("publisher") or "").strip().casefold()
-        host = urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
+        host = _publisher_root_domain(source.get("url") or "")
         if _is_news_aggregator(source.get("url") or "", publisher):
             continue
-        identity = host or publisher or str(source.get("url") or "")
+        publisher_domain = _publisher_root_domain(publisher) if "." in publisher else ""
+        identity = publisher_domain or host or publisher or str(source.get("url") or "")
         article_text = str(source.get("article_text") or "").strip()
         if source.get("article_title_match") is False:
             continue
@@ -773,11 +872,16 @@ def _has_sufficient_longform_evidence(
 
 
 def _is_strong_topic_match(lead_title, candidate_title):
-    """Reject weak overlaps where unrelated stories share only a broad category word."""
-    lead_tokens = _tokens(lead_title)
-    candidate_tokens = _tokens(candidate_title)
+    """Reject alternate headlines that share only a person/entity but describe another event."""
+    lead_tokens = _topic_tokens(lead_title) - TOPIC_GENERIC_TERMS
+    candidate_tokens = _topic_tokens(candidate_title) - TOPIC_GENERIC_TERMS
+    if len(lead_tokens) < 2 or len(candidate_tokens) < 2:
+        return False
     shared = len(lead_tokens & candidate_tokens)
-    return similarity(candidate_title, lead_title) >= 0.28 or shared >= 3
+    if shared < 2:
+        return False
+    overlap = shared / max(1, min(len(lead_tokens), len(candidate_tokens)))
+    return overlap >= 0.55 or shared >= 4
 
 def _publisher_page_title_matches_source(feed_title: str, publisher_title: str) -> bool:
     """Require the final publisher page title to identify the story selected from RSS."""
@@ -839,6 +943,18 @@ def discover(channel,used_titles):
             source_rows.extend(youtube_channel_uploads_feed(reference))
     for query in profile["queries"]:
         source_rows.extend(feed(query))
+    # Google News and Bing both rate-limit intermittently. Add two focused,
+    # keyless GDELT result sets so discovery still has alternate publisher URLs.
+    gdelt_timespan = f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
+    gdelt_queries = CHANNEL_GDELT_QUERIES.get(channel, ())
+    if gdelt_queries:
+        with ThreadPoolExecutor(max_workers=min(2, len(gdelt_queries))) as gdelt_pool:
+            futures = [
+                gdelt_pool.submit(gdelt_feed, query, gdelt_timespan, 75)
+                for query in gdelt_queries
+            ]
+            for future in futures:
+                source_rows.extend(future.result())
 
     def add_candidates(rows):
         for row in rows:
@@ -882,16 +998,24 @@ def discover(channel,used_titles):
         def collect_independent_sources(rows):
             selected=[]
             seen=set()
+            seen_titles=[]
             for row in rows:
                 publisher=(row.get("publisher") or "").strip().casefold()
-                host=urllib.parse.urlparse(row.get("publisher_url") or row["url"]).netloc.casefold()
-                if host.endswith(("bing.com","news.google.com")):
+                if _is_news_aggregator(row.get("url") or "", publisher):
                     identity=row["url"]
                 else:
-                    identity=publisher or host or row["url"]
-                if identity in seen:
+                    publisher_domain=_publisher_root_domain(publisher) if "." in publisher else ""
+                    host=_publisher_root_domain(row.get("publisher_url") or row["url"])
+                    identity=publisher_domain or publisher or host or row["url"]
+                # Syndicated stories often appear under several station subdomains.
+                # Keep one copy of a near-identical headline in the evidence bundle.
+                normalized_title=re.sub(r"[^a-z0-9]+"," ",str(row.get("title") or "").casefold()).strip()
+                if not normalized_title or identity in seen:
+                    continue
+                if any(similarity(normalized_title, old_title) >= 0.95 for old_title in seen_titles):
                     continue
                 seen.add(identity)
+                seen_titles.append(normalized_title)
                 selected.append(row)
                 if len(selected)>=14:
                     break
@@ -906,9 +1030,10 @@ def discover(channel,used_titles):
             sources=[enriched_cache[key] for key in cache_keys]
             independent={}
             for source in sources:
-                final_host=urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
+                final_host=_publisher_root_domain(source.get("url") or "")
                 publisher=(source.get("publisher") or "").strip().casefold()
-                identity=final_host or publisher or source.get("url")
+                publisher_domain=_publisher_root_domain(publisher) if "." in publisher else ""
+                identity=publisher_domain or final_host or publisher or source.get("url")
                 independent.setdefault(identity,source)
             return list(independent.values())
 
@@ -940,8 +1065,18 @@ def discover(channel,used_titles):
             # Broad feeds often contain only a one-line teaser. Add exact-headline
             # and entity/keyword RSS searches, then widen the independent bundle.
             queries=_headline_search_queries(lead["title"])
-            with ThreadPoolExecutor(max_workers=2) as search_pool:
+            timespan=f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
+            gdelt_target_queries=[
+                re.sub(r"\s+when:30d$", "", query, flags=re.IGNORECASE).strip()
+                + " sourcelang:english"
+                for query in queries
+            ]
+            with ThreadPoolExecutor(max_workers=4) as search_pool:
                 futures=[search_pool.submit(feed,query) for query in queries]
+                futures.extend(
+                    search_pool.submit(gdelt_feed,query,timespan,50)
+                    for query in gdelt_target_queries
+                )
                 targeted=[row for future in futures for row in future.result()]
             if targeted:
                 add_candidates(targeted)
