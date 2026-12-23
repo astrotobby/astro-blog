@@ -780,7 +780,7 @@ TOPIC_GENERIC_TERMS = {
     "hollywood", "film", "films", "movie", "movies", "actor", "actress", "star",
     "celebrity", "career", "industry", "entertainment", "latest", "news", "report",
     "reports", "story", "stories", "update", "updates", "video", "watch", "explained",
-    "review", "reviews", "announces", "announced", "announcement", "says", "said",
+    "review", "reviews", "announces", "announced", "announc", "announcement", "says", "said",
     "today", "new", "major", "famous", "inside", "look", "what", "how", "when",
 }
 
