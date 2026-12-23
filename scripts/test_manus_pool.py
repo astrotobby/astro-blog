@@ -837,7 +837,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(len(outline["avoid_repeating"]), 3)
 
     def test_source_audit_outline_fallback_refuses_thin_audit(self):
-        with self.assertRaisesRegex(ManusQualityError, "fewer than four"):
+        with self.assertRaisesRegex(ManusQualityError, "fewer than six"):
             build_outline_from_source_audit(
                 {"core_story_facts": ["Only one fact. [S1]"]},
                 "A thin story",
