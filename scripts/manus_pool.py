@@ -33,6 +33,15 @@ MIN_SUBSTANTIVE_CORE_PUBLISHERS = 2
 MIN_SUBSTANTIVE_SOURCE_CHARS = 1500
 MAX_MANUS_PROMPT_CHARS = 13_500
 
+_CHANNEL_BRAND_PATTERN = re.compile(
+    r"(?i)\\b(?:astro\\s*tobby|astrotobby|astrosignal|dijitol\\s+nomad|ai\\s*[-–—]\\s*gems)\\b"
+)
+
+
+def _strip_channel_brand_names(value: str) -> str:
+    """Remove creator/channel identity from narration and video metadata."""
+    return re.sub(_CHANNEL_BRAND_PATTERN, "", str(value or ""))
+
 
 class ManusPoolError(RuntimeError):
     """A Manus account, task, or output failed a production precondition."""
@@ -1507,7 +1516,7 @@ class ManusPool:
             revised_title = re.sub(
                 r"\s+", " ", str(revised.get("title") or draft.get("title") or "")
             ).strip()
-            revised_title = strip_video_brand_names(revised_title)[:95].strip()
+            revised_title = _strip_channel_brand_names(revised_title)[:95].strip()
             if revised_title:
                 draft["title"] = revised_title
             revised_words = len(revised_narration.split())
