@@ -738,6 +738,19 @@ class FootageBriefTests(unittest.TestCase):
             ["primary-test-key", "secondary-test-key"],
         )
 
+    def test_commons_video_is_accepted_by_strict_motion_manifest(self):
+        source = {
+            "id": "wikimedia-commons-video:strict-motion-test",
+            "provider": "Wikimedia Commons Video",
+            "media_type": "video",
+            "motion_score": 2.5,
+            "visual_hashes": ["commons-video-motion-hash"],
+        }
+        with patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            audit = longform_pipeline.validate_visual_manifest(
+                "astrotobby", "commons-video-motion-test", 1, [source]
+            )
+        self.assertEqual(audit["asset_count"], 1)
     def test_coverr_is_accepted_by_motion_gate_and_adds_description_credit(self):
         source = {
             "id": "coverr:motion-test",
@@ -876,6 +889,57 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("creativecommons.org", candidates[0]["license_url"])
         self.assertEqual(request_get.call_count, 1)
 
+    def test_commons_video_search_keeps_only_commercial_safe_real_video_files(self):
+        class FakeResponse:
+            status_code = 200
+            def raise_for_status(self):
+                return None
+            @staticmethod
+            def json():
+                def page(page_id, license_name, mime="video/webm", size=2_000_000, extension="webm"):
+                    return {
+                        "pageid": page_id,
+                        "title": f"File:data-center-server-room-maintenance-{page_id}.{extension}",
+                        "imageinfo": [{
+                            "url": f"https://upload.wikimedia.test/{page_id}.{extension}",
+                            "descriptionurl": f"https://commons.wikimedia.org/wiki/File:server-room-{page_id}",
+                            "mime": mime,
+                            "size": size,
+                            "width": 1920,
+                            "height": 1080,
+                            "extmetadata": {
+                                "LicenseShortName": {"value": license_name},
+                                "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
+                                "Artist": {"value": "<a>Camera Operator</a>"},
+                                "ImageDescription": {"value": "Technicians working inside a data center server room"},
+                            },
+                        }],
+                    }
+                return {"query": {"pages": {
+                    "1": page(1, "CC BY 4.0"),
+                    "2": page(2, "CC BY-SA 4.0"),
+                    "3": page(3, "CC BY-NC 4.0"),
+                    "4": page(4, "Public domain"),
+                    "5": page(5, "CC BY 4.0", size=200_000_000),
+                    "6": page(6, "CC BY 4.0", mime="image/jpeg"),
+                }}}
+
+        with TemporaryDirectory() as temporary_dir:
+            cache_file = Path(temporary_dir) / "footage_cache.json"
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", cache_file),
+                patch.object(generate_video, "_search_cache", {}),
+                patch.object(generate_video.requests, "get", return_value=FakeResponse()) as request_get,
+            ):
+                candidates = generate_video._wikimedia_commons_video_search(
+                    "data center server room", 1920, 1080
+                )
+        self.assertEqual({item["id"] for item in candidates}, {"wikimedia-commons-video:1", "wikimedia-commons-video:4"})
+        self.assertEqual(candidates[0]["provider"], "Wikimedia Commons Video")
+        self.assertEqual(candidates[0]["creator"], "Camera Operator")
+        self.assertEqual(candidates[0]["license"], "by")
+        self.assertTrue(candidates[0]["url"].endswith(".webm"))
+        self.assertIn("filetype:video", request_get.call_args.kwargs["params"]["gsrsearch"])
     def test_commons_query_broadening_removes_overly_specific_words(self):
         queries = generate_video._commons_search_queries({
             "broll": "record label executive office meeting",
@@ -981,6 +1045,23 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Changes: cropped, resized and animated", result["yt_desc"])
         self.assertEqual(len(result["footage_credits"]), 1)
 
+    def test_commons_cc_by_videos_receive_video_description_attribution(self):
+        source = {
+            "id": "wikimedia-commons-video:42",
+            "provider": "Wikimedia Commons Video",
+            "title": "Data center server maintenance.webm",
+            "creator": "Camera Operator",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Data_center_server_maintenance.webm",
+            "license": "by",
+            "license_version": "CC BY 4.0",
+            "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        }
+        result = generate_video._with_attribution({"yt_desc": "Read more below."}, [source])
+        self.assertIn("Video attribution (CC BY):", result["yt_desc"])
+        self.assertIn("Camera Operator", result["yt_desc"])
+        self.assertIn(source["source_url"], result["yt_desc"])
+        self.assertIn(source["license_url"], result["yt_desc"])
+        self.assertIn("Changes: trimmed and converted for this video.", result["yt_desc"])
     def test_commons_public_domain_assets_do_not_clutter_youtube_description(self):
         source = {
             "id": "wikimedia-commons:43",
@@ -1259,6 +1340,44 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertEqual(motion.call_count, 2)
             self.assertFalse((output_dir / "scene_00_horizontal.mp4").read_bytes() == b"")
 
+    def test_commons_video_is_used_when_registered_stock_apis_return_sparse_results(self):
+        candidate = {
+            "id": "wikimedia-commons-video:9001",
+            "provider": "Wikimedia Commons Video",
+            "url": "https://upload.wikimedia.test/server-room.webm",
+            "score": 0.72,
+            "creator": "Camera Operator",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Server_room.webm",
+            "query": "server room maintenance",
+            "title": "Server room maintenance.webm",
+            "license": "cc0",
+            "license_version": "CC0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        }
+        def fake_download(_candidate, destination, _remaining):
+            Path(destination).write_bytes(b"fake video data" * 2048)
+            return True
+        with (
+            patch.object(generate_video, "_coverr_search_variants", return_value=["server room maintenance"]),
+            patch.object(generate_video, "_coverr_video_search", return_value=[]),
+            patch.object(generate_video, "_pexels_video_search", return_value=[]),
+            patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+            patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[candidate]) as commons,
+            patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+            patch.object(generate_video, "_video_motion_score", return_value=3.0),
+            patch.object(generate_video, "_longform_motion_required", return_value=True),
+        ):
+            asset, provenance = generate_video._fetch_video_asset(
+                4, {"broll": "server room maintenance", "fallback": "data center engineer"},
+                1920, 1080, set(), set(), set(), "horizontal"
+            )
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], candidate["id"])
+        self.assertEqual(provenance["provider"], "Wikimedia Commons Video")
+        self.assertEqual(provenance["license"], "cc0")
+        self.assertEqual(provenance["media_type"], "video")
+        commons.assert_called_once()
+        Path(asset).unlink(missing_ok=True)
     def test_coverr_broadens_query_after_one_unused_clip_is_found(self):
         with TemporaryDirectory() as temporary_dir:
             output_dir = Path(temporary_dir)
