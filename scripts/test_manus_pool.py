@@ -285,7 +285,7 @@ class ManusAccountTests(unittest.TestCase):
             and str(call[3].get("title", "")).startswith("Longform narration draft")
         )
         self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
-            self.assertIn("SOURCE S8", writer_request["message"]["content"])
+        self.assertIn("SOURCE S8", writer_request["message"]["content"])
 
 
     def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
