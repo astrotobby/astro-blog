@@ -1004,7 +1004,9 @@ class TopicTests(unittest.TestCase):
                 "publisher": "Example Publisher",
             })
         self.assertIn("short but valid extracted article paragraph", result["article_text"])
-        self.assertIn(rss_summary, result["article_text"])
+        self.assertEqual(result["summary"], rss_summary)
+        self.assertNotIn(rss_summary, result["article_text"])
+        self.assertFalse(pipeline._is_substantive_article_text(result["article_text"]))
 
     def test_headline_only_lead_is_rejected_even_when_related_reports_are_long(self):
         lead = {
@@ -1162,7 +1164,8 @@ class TopicTests(unittest.TestCase):
                 "summary": "A short feed summary only.",
                 "publisher": "Example Publisher",
             })
-        self.assertEqual(result["article_text"], "A short feed summary only.")
+        self.assertEqual(result["article_text"], "")
+        self.assertEqual(result["summary"], "A short feed summary only.")
         self.assertNotIn("extraction_method", result)
 
     def test_astrotobby_source_pool_contains_requested_publishers_and_video_refs(self):
