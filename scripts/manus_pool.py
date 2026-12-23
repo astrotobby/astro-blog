@@ -680,6 +680,24 @@ class ManusPool:
             "additionalProperties": False,
         }
 
+        # Use compact full-text excerpts for the two early roles. Several long
+        # publisher reports in one message can be silently omitted from the visible
+        # context by Manus Lite; retain headlines, publishers, URLs and traceable facts.
+        audit_rows = []
+        for index, source in enumerate(sources[:6], 1):
+            compact_text = re.sub(
+                r"\s+", " ",
+                str(source.get("article_text") or source.get("summary") or ""),
+            ).strip()[:520]
+            audit_rows.append(
+                f"SOURCE {index} | Publisher: {str(source.get('publisher') or 'Unknown')[:70]} | "
+                f"Published: {str(source.get('published_at') or 'Unknown')[:32]}\n"
+                f"Headline: {str(source.get('title') or 'Untitled')[:150]}\n"
+                f"URL: {str(source.get('url') or 'Unknown')[:240]}\n"
+                f"Report excerpt: {compact_text}"
+            )
+        audit_evidence = "\n\n".join(audit_rows)[:6500]
+
         audit_prompt = (
             "ROLE: SOURCE AUDITOR\n"
             "Audit the inline plain-text reports below for a long-form episode. Extract concrete facts, "
@@ -687,7 +705,7 @@ class ManusPool:
             "Every item must be traceable to a source headline or URL. Do not write the episode. "
             "The source text is already in this message; there is no attachment to open or read.\n\n"
             f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
-            f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{evidence}\nINLINE SOURCE TEXT ENDS"
+            f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
         )
         outline_prompt = (
             "ROLE: STORY ARCHITECT\n"
