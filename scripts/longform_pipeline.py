@@ -409,6 +409,7 @@ def _age(item, now=None):
 def _named_entity_pairs(title):
     """Extract adjacent title-cased name pairs to identify alternate headlines for one story."""
     words = re.findall(r"\b[A-Z][A-Za-z0-9’'-]{2,}\b", str(title or ""))
+    words = [re.sub(r"[’']s$", "", word, flags=re.IGNORECASE) for word in words]
     ignored = {
         "new york", "los angeles", "united states", "united kingdom",
         "white house", "the guardian", "the new", "the hollywood",
