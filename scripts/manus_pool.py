@@ -107,7 +107,7 @@ def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: st
     ]
     title = compact(lead_title)
     payoff = (
-        "Separate the final cited detail from what the available reports do not establish: "
+        "Separate the final cited detail from what remains unknown in the available reports: "
         f"{core_facts[5]} {evidence_boundary}"
     )
     return {
