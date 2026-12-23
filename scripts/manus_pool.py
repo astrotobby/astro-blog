@@ -826,10 +826,20 @@ class ManusPool:
                 for item in (audit.get("supported_facts") or [])
                 if str(item or "").strip()
             ]
-            distinct = {
-                re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
-                for fact in facts
-            }
+            distinct = set()
+            for fact in facts:
+                # Source labels are provenance, not part of the factual claim.
+                # Strip them before deduplication so the same fact cited to S1
+                # and S2 cannot satisfy the five-fact minimum twice.
+                claim = re.sub(
+                    r"\\s*\\[(?:S|SOURCE)\\s*\\d+(?:\\s*[,;&]\\s*(?:S|SOURCE)\\s*\\d+)*\\]\\s*$",
+                    "",
+                    fact,
+                    flags=re.IGNORECASE,
+                )
+                normalized = re.sub(r"[^a-z0-9]+", " ", claim.casefold()).strip()
+                if normalized:
+                    distinct.add(normalized)
             distinct.discard("")
             return facts, distinct
 
@@ -843,8 +853,8 @@ class ManusPool:
             )
             recovery_prompt = (
                 "ROLE: SOURCE AUDIT RECOVERY EDITOR\n"
-                "A first-pass audit extracted too few distinct facts. Re-examine the complete "
-                "inline source bundle below, source by source. The previous count is not a reason "
+                "A first-pass audit extracted too few distinct facts. Re-examine the expanded "
+                "inline source excerpts below, source by source. The previous count is not a reason "
                 "to stop early: inspect the report excerpts carefully and identify all concrete "
                 "facts that are actually supported. Extract 5–12 distinct facts if the evidence "
                 "contains them. Each item must state one independently meaningful proposition and "
