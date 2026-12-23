@@ -34,7 +34,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
             "CLAUDE_CODE_OAUTH_TOKEN": "must-not-be-used",
         }
         response = SimpleNamespace(
@@ -46,7 +46,7 @@ class LLMAuthenticationTests(unittest.TestCase):
                 output = pipeline._generate_text("prompt", "system", "unused-anthropic-model")
         self.assertEqual(output, "generated text")
         self.assertEqual(post.call_args.kwargs["headers"]["x-goog-api-key"], "test-gemini-key")
-        self.assertEqual(post.call_args.kwargs["json"]["model"], "gemini-3.8-flash")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "gemini-3.5-flash-lite")
         self.assertEqual(post.call_args.kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
         self.assertFalse(post.call_args.kwargs["json"]["store"])
 
@@ -54,9 +54,9 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
-            "GEMINI_FALLBACK_MODELS": "gemini-3.7-flash",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
         }
         unavailable = pipeline.requests.Response()
         unavailable.status_code = 503
@@ -72,7 +72,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(output, "fallback text")
         self.assertEqual(post.call_count, 3)
         self.assertEqual([c.kwargs["json"]["model"] for c in post.call_args_list], [
-            "gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.7-flash"
+            "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
         ])
         self.assertEqual(sleep.call_count, 1)
 
@@ -80,8 +80,8 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
-            "GEMINI_FALLBACK_MODELS": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite,gemini-3.5-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
         }
         unavailable = pipeline.requests.Response()
@@ -91,13 +91,13 @@ class LLMAuthenticationTests(unittest.TestCase):
             json=lambda: {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "Flash-Lite fallback text"}]}]},
         )
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline.requests, "post", side_effect=[unavailable, unavailable, unavailable, success]) as post:
+            with patch.object(pipeline.requests, "post", side_effect=[unavailable, unavailable, success]) as post:
                 with patch.object(pipeline.time_module, "sleep") as sleep:
                     output = pipeline._generate_text("prompt", "system", "unused-model")
         self.assertEqual(output, "Flash-Lite fallback text")
         self.assertEqual(
             [call.kwargs["json"]["model"] for call in post.call_args_list],
-            ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+            ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         )
         self.assertEqual(post.call_args_list[2].kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
         self.assertEqual(sleep.call_count, 1)
@@ -129,7 +129,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
             "OPENCODE_API_KEY": "test-opencode-key",
@@ -165,7 +165,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
             "FREELLMAPI_API_KEY": "test-local-profile-key",
@@ -197,7 +197,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
-            "GEMINI_MODEL": "gemini-3.8-flash",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
             "GEMINI_FALLBACK_MODEL": "",
             "GEMINI_FALLBACK_MODELS": "",
             "FREELLMAPI_API_KEY": "test-local-profile-key",
