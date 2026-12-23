@@ -804,7 +804,7 @@ class ManusPool:
                 audit_future = executor.submit(
                     _run_inline_editorial_role,
                     role_accounts["source-audit"].account_number,
-                    f"{base}:source-audit",
+                    f"{base}:source-audit:v2",
                     f"Longform source audit | {lead.get('title')}",
                     audit_prompt,
                     source_audit_schema,
