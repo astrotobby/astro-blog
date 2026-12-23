@@ -94,15 +94,16 @@ def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: st
         unknowns[:2],
         "State clearly which material details the supplied reports do not establish, and do not speculate.",
     )
+    closing_evidence = grouped(core_facts[5:7] + unknowns[:2], core_facts[5])
     movements = [
         f"Open with the confirmed central development: {core_facts[0]}",
         f"Establish the chronology and principal participants: {grouped(chronology[:2] + core_facts[1:2], core_facts[1])}",
         f"Explain the key events and how the story unfolded: {grouped(core_facts[2:4], core_facts[2])}",
-        f"Show the documented consequences and responses: {grouped(core_facts[4:6], core_facts[5])}",
-        f"Close with what the reports establish and what remains unknown: {evidence_boundary}",
+        f"Show the documented consequences and responses: {core_facts[4]}",
+        f"Close with the final cited detail and what remains unknown: {closing_evidence}",
     ]
     title = compact(lead_title)
-    payoff = "End by separating confirmed reporting from the evidence boundary: " + evidence_boundary
+    payoff = "End by clarifying what remains unknown while separating it from the final cited detail: " + closing_evidence
     return {
         "hook": core_facts[0],
         "central_question": (
