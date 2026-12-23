@@ -193,7 +193,13 @@ class ManusAccountTests(unittest.TestCase):
     def test_thin_source_audit_is_rejected_before_writer_or_reviewer_tasks(self):
         results = sample_results()
         results[1] = {
-            "supported_facts": ["The supplied headline identifies a single source."],
+            "supported_facts": [
+                "The supplied headline identifies a single source. [S1]",
+                "The supplied headline identifies a single source. [S2]",
+                "The supplied headline identifies a single source. [S3]",
+                "The supplied headline identifies a single source. [S4]",
+                "The supplied headline identifies a single source. [S5]",
+            ],
             "chronology": [],
             "conflicts_or_unknowns": ["No article body is available."],
             "critical_context": ["The headline alone cannot support a long-form episode."],
@@ -209,7 +215,7 @@ class ManusAccountTests(unittest.TestCase):
                 for number in range(1, 5)
             ]
             pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
-            with self.assertRaisesRegex(ManusPoolError, "only 1 distinct supportable fact"):
+            with self.assertRaisesRegex(ManusPoolError, "Source audit recovery still found only"):
                 pool.generate_longform_package(
                     "astrotobby",
                     {"title": "A headline-only topic", "url": "https://example.com/lead"},
@@ -222,7 +228,64 @@ class ManusAccountTests(unittest.TestCase):
                     }],
                 )
             self.assertEqual(sessions[3].created, 0)
-            self.assertEqual(sessions[4].created, 0)
+            self.assertEqual(sessions[4].created, 1)
+
+    def test_thin_first_audit_is_recovered_from_expanded_evidence_before_script_drafting(self):
+        results = sample_results()
+        thin_audit = {
+            "supported_facts": ["The report confirms the initial decision."],
+            "chronology": [],
+            "conflicts_or_unknowns": [],
+            "critical_context": [],
+        }
+        sessions = {
+            1: FakeSession(1, result=thin_audit),
+            2: FakeSession(2, result=results[2]),
+            3: FakeSession(3, result=results[4]),
+            4: FakeSession(4, result_sequence=[results[1], results[3]]),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            accounts = [
+                ManusAccount(number, f"secret-{number}", session=sessions[number],
+                             sleep=lambda _: None, monotonic=lambda: 0)
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            package = pool.generate_longform_package(
+                "astrotobby",
+                {"title": "A verified technology decision", "url": "https://example.com/recovery"},
+                [{
+                    "publisher": f"Example Publisher {index}",
+                    "published_at": "2026-12-22T00:00:00Z",
+                    "title": f"A detailed sourced report {index}",
+                    "url": f"https://example.com/detailed-report-{index}",
+                    "article_text": (
+                        f"Report {index}: The board approved the change. The decision takes effect "
+                        "in January. The public notice names three affected agencies. The regulator "
+                        "published the implementation schedule. A review meeting is set for February. "
+                    ) * 8,
+                } for index in range(1, 11)],
+            )
+        self.assertEqual(package["word_count"], 1800)
+        self.assertEqual(package["review"]["overall"], 8.0)
+        self.assertEqual(sessions[1].created, 1)
+        self.assertEqual(sessions[2].created, 1)
+        self.assertEqual(sessions[3].created, 1)
+        self.assertEqual(sessions[4].created, 2)
+        recovery_request = next(
+            call[3] for call in sessions[4].calls
+            if call[1].endswith("/task.create")
+            and str(call[3].get("title", "")).startswith("Longform source-audit recovery")
+        )
+        self.assertIn("Re-examine the expanded inline source excerpts", recovery_request["message"]["content"])
+        self.assertIn("SOURCE S10", recovery_request["message"]["content"])
+        writer_request = next(
+            call[3] for call in sessions[4].calls
+            if call[1].endswith("/task.create")
+            and str(call[3].get("title", "")).startswith("Longform narration draft")
+        )
+        self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
+
 
     def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
         results = sample_results()
@@ -351,7 +414,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(len(audit_retry_calls), 1)
         self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
         self.assertTrue(any(
-            key.endswith(":source-audit:inline-evidence-retry")
+            key.endswith(":source-audit:v2:inline-evidence-retry")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
