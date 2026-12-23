@@ -1048,8 +1048,9 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
         if time.monotonic() >= deadline:
             break
         candidates = []
-        # One Coverr API request at most per scene keeps the free Demo tier
-        # inside its 50-requests/hour allowance; Pexels/Pixabay can try both briefs.
+        # Coverr query variants are bounded and cached; fetch enough distinct
+        # options for the motion/history filters without unlimited provider calls.
+        # Pexels/Pixabay can independently search both the primary and fallback briefs.
         if query_index == 0:
             # Try one focused query first, then progressively relax to one visual
             # subject term and one category-safe term. Search results (including
