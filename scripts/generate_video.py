@@ -56,7 +56,10 @@ ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
 FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS = 18
 FOOTAGE_SCENE_BUDGET_SECONDS = 55
-FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 3
+FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
+COVERR_PAGE_SIZE = 100
+COVERR_MAX_SEARCH_PAGES = 2
+COVERR_SPARSE_RESULT_THRESHOLD = 8
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 1
 POLLINATIONS_TIMEOUT_SECONDS = 12
 POLLINATIONS_ATTEMPTS = 2
@@ -760,11 +763,11 @@ def _pexels_video_search(query, target_w, target_h):
 
 
 def _coverr_video_search(query, target_w, target_h):
-    """Search free, non-AI Coverr footage while rotating between independent accounts.
+    """Search free, non-AI Coverr footage with bounded pagination and account failover.
 
-    Each scene uses one account under normal conditions. HTTP 401/403/429 and
-    transient server errors trigger immediate failover to the other configured
-    account, without sleeping through a quota window.
+    Coverr's API supports up to 100 results per page. Fetch page 1 only when
+    page 0 yields fewer than the minimum number of eligible clips, limiting
+    extra requests on the Demo quota while widening sparse searches.
     """
     global _coverr_key_cursor
     accounts = _coverr_api_keys()
@@ -782,20 +785,35 @@ def _coverr_video_search(query, target_w, target_h):
     retryable_statuses = {401, 403, 429, 500, 502, 503, 504}
 
     for account_label, api_key in ordered_accounts:
-        try:
-            response = requests.get(
-                "https://api.coverr.co/videos",
-                headers={"x-api-key": api_key},
-                params={
-                    "query": query,
-                    "page": 0,
-                    "page_size": 20,
-                    "filter": "is_premium:false,is_ai_generated:false",
-                    "sort": "popular",
-                    "urls": "true",
-                },
-                timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
-            )
+        candidates = []
+        seen_ids = set()
+        total_pages = 1
+        account_failed = False
+        for page in range(COVERR_MAX_SEARCH_PAGES):
+            if page >= total_pages:
+                break
+            try:
+                response = requests.get(
+                    "https://api.coverr.co/videos",
+                    headers={"x-api-key": api_key},
+                    params={
+                        "query": query,
+                        "page": page,
+                        "page_size": COVERR_PAGE_SIZE,
+                        "filter": "is_premium:false,is_ai_generated:false",
+                        "sort": "popular",
+                        "urls": "true",
+                    },
+                    timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                log(
+                    f"Coverr {account_label} footage search failed "
+                    f"({type(exc).__name__}: {str(exc)[:140]}); trying next account"
+                )
+                account_failed = True
+                break
+
             if response.status_code != 200:
                 status = response.status_code
                 if status in retryable_statuses:
@@ -803,12 +821,23 @@ def _coverr_video_search(query, target_w, target_h):
                         f"Coverr {account_label} unavailable (HTTP {status}); "
                         "trying the next configured account"
                     )
-                    continue
-                log(f"Coverr search returned HTTP {status} for {query!r}; skipping this source")
+                else:
+                    log(f"Coverr search returned HTTP {status} for {query!r}; trying next account")
+                account_failed = True
                 break
 
-            candidates = []
-            for video in response.json().get("hits", []):
+            try:
+                payload = response.json()
+            except (TypeError, ValueError):
+                log(f"Coverr returned invalid JSON for {query!r}; trying next account")
+                account_failed = True
+                break
+            try:
+                total_pages = max(1, int(payload.get("pages") or 1))
+            except (TypeError, ValueError):
+                total_pages = 1
+
+            for video in payload.get("hits", []):
                 # Re-check free/non-AI filters before trusting returned assets.
                 if video.get("is_premium") is True or video.get("is_ai_generated") is True:
                     continue
@@ -817,7 +846,7 @@ def _coverr_video_search(query, target_w, target_h):
                 urls = video.get("urls") or {}
                 file_url = urls.get("mp4_download") or urls.get("mp4")
                 video_id = str(video.get("id") or "").strip()
-                if not video_id or not file_url:
+                if not video_id or not file_url or video_id in seen_ids:
                     continue
                 try:
                     duration = float(video.get("duration") or 0)
@@ -846,6 +875,7 @@ def _coverr_video_search(query, target_w, target_h):
                 creator = video.get("creator") or video.get("author") or video.get("user") or "Coverr contributor"
                 if isinstance(creator, dict):
                     creator = creator.get("name") or "Coverr contributor"
+                seen_ids.add(video_id)
                 candidates.append({
                     "id": f"coverr:{video_id}",
                     "provider": "Coverr",
@@ -860,18 +890,21 @@ def _coverr_video_search(query, target_w, target_h):
                     "license": "Coverr free stock library",
                 })
 
-            ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
-            _cache_put("coverr", query, target_w, target_h, ranked)
-            log(
-                f"Coverr {account_label} returned {len(ranked)} eligible free, "
-                f"non-AI video(s) for {query!r}"
-            )
-            return ranked
-        except Exception as exc:
-            log(
-                f"Coverr {account_label} footage search failed "
-                f"({type(exc).__name__}: {str(exc)[:140]}); trying next account"
-            )
+            # Most searches are satisfied by the first page. Only spend an
+            # additional API request when the first page is sparse after filters.
+            if page == 0 and len(candidates) >= COVERR_SPARSE_RESULT_THRESHOLD:
+                break
+
+        if account_failed:
+            continue
+
+        ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+        _cache_put("coverr", query, target_w, target_h, ranked)
+        log(
+            f"Coverr {account_label} returned {len(ranked)} eligible free, "
+            f"non-AI video(s) for {query!r} across up to {min(total_pages, COVERR_MAX_SEARCH_PAGES)} page(s)"
+        )
+        return ranked
 
     log(f"All configured Coverr accounts failed for {query!r}; continuing to other footage providers")
     return []
