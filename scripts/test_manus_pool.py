@@ -128,7 +128,13 @@ class FakeSession:
 def sample_results():
     return {
         1: {
-            "supported_facts": ["The board approved the change, according to Source 1."],
+            "supported_facts": [
+                "The board approved the change, according to Source 1.",
+                "The decision was announced in the published report.",
+                "The board identified the effective date in its public notice.",
+                "The report names the parties affected by the decision.",
+                "The source describes the next procedural milestone.",
+            ],
             "chronology": ["The event occurred before the report was published."],
             "conflicts_or_unknowns": [],
             "critical_context": ["The source does not establish the long-term outcome."],
@@ -183,6 +189,40 @@ class ManusAccountTests(unittest.TestCase):
         self.assertTrue(body["clear_connectors"])
         self.assertEqual(body["share_visibility"], "private")
         self.assertEqual(create_call[1], "https://api.manus.ai/v2/task.create")
+
+    def test_thin_source_audit_is_rejected_before_writer_or_reviewer_tasks(self):
+        results = sample_results()
+        results[1] = {
+            "supported_facts": ["The supplied headline identifies a single source."],
+            "chronology": [],
+            "conflicts_or_unknowns": ["No article body is available."],
+            "critical_context": ["The headline alone cannot support a long-form episode."],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = {
+                number: FakeSession(number, result=results[number])
+                for number in range(1, 5)
+            }
+            accounts = [
+                ManusAccount(number, f"secret-{number}", session=sessions[number],
+                             sleep=lambda _: None, monotonic=lambda: 0)
+                for number in range(1, 5)
+            ]
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            with self.assertRaisesRegex(ManusPoolError, "only 1 distinct supportable fact"):
+                pool.generate_longform_package(
+                    "astrotobby",
+                    {"title": "A headline-only topic", "url": "https://example.com/lead"},
+                    [{
+                        "publisher": "Example Publisher",
+                        "published_at": "2026-12-22T00:00:00Z",
+                        "title": "A headline-only topic",
+                        "url": "https://example.com/source",
+                        "article_text": "A short headline and no report body.",
+                    }],
+                )
+            self.assertEqual(sessions[3].created, 0)
+            self.assertEqual(sessions[4].created, 0)
 
     def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
         results = sample_results()
