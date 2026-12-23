@@ -341,8 +341,8 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_manus_engagement_revision_gets_explicit_repetition_cleanup_instructions(self):
-        narration = " ".join(["A complete supported sentence."] * 1800)
-        revised = " ".join(["A sharper supported sentence."] * 1800)
+        narration = " ".join(["original"] * 1800)
+        revised = " ".join(["revised"] * 1800)
         calls = []
         class FakePool:
             def _eligible_accounts(self):
