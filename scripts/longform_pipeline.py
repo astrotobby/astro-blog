@@ -1893,6 +1893,123 @@ def revise_narrative_with_manus(
     return revised
 
 
+def review_narrative_with_manus(pool, channel, lead, sources, narration, revision):
+    """Re-score a rewritten narration with Manus instead of an unavailable free-provider API."""
+    if pool is None:
+        return None
+
+    eligible = pool._eligible_accounts()
+    account = eligible[-1]
+    evidence_rows = []
+    for index, source in enumerate(sources[:6], 1):
+        excerpt = re.sub(
+            r"\\s+", " ",
+            str(source.get("article_text") or source.get("summary") or ""),
+        ).strip()[:320]
+        evidence_rows.append(
+            f"S{index} | {str(source.get('publisher') or 'Unknown')[:45]} | "
+            f"{str(source.get('title') or 'Untitled')[:100]} | "
+            f"{str(source.get('url') or '')[:150]}\\n{excerpt}"
+        )
+    evidence = "\\n".join(evidence_rows)[:2600]
+    episode_evidence_rows = []
+    for index, source in enumerate(sources, 1):
+        text_value = str(source.get("article_text") or source.get("summary") or "")
+        episode_evidence_rows.append(
+            f"SOURCE {index}\\nPublisher: {source.get('publisher') or 'Unknown'}\\n"
+            f"Published at: {source.get('published_at') or 'Unknown'}\\n"
+            f"Headline: {source.get('title') or 'Untitled'}\\n"
+            f"URL: {source.get('url') or 'Unknown'}\\n"
+            f"Evidence text: {text_value[:5000]}"
+        )
+    episode_evidence = "\\n\\n".join(episode_evidence_rows)[:14500]
+    episode = manus_pool.ManusPool.episode_key(
+        channel, str(lead.get("url") or ""), episode_evidence
+    )
+    task_key = f"{channel}:{episode}:engagement-review:v1:{int(revision)}"
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "hook": {"type": "number"},
+            "story_arc": {"type": "number"},
+            "retention": {"type": "number"},
+            "pacing": {"type": "number"},
+            "specificity": {"type": "number"},
+            "payoff": {"type": "number"},
+            "clarity": {"type": "number"},
+            "overall": {"type": "number"},
+            "weaknesses": {"type": "array", "items": {"type": "string"}},
+            "unsupported_claims": {"type": "array", "items": {"type": "string"}},
+            "repeated_ideas": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": [
+            "hook", "story_arc", "retention", "pacing", "specificity",
+            "payoff", "clarity", "overall", "weaknesses",
+            "unsupported_claims", "repeated_ideas",
+        ],
+        "additionalProperties": False,
+    }
+    prompt = (
+        "ROLE: INDEPENDENT DOCUMENTARY FACT AND RETENTION EDITOR. This is a re-review "
+        f"after editorial revision {revision}. Score the revised narration honestly from 1 to 10. "
+        "Assess the hook, story arc, retention, pacing, specificity, payoff, clarity, and overall quality. "
+        "A pass requires at least 7.5 overall and at least 7.0 in every dimension, with no unresolved "
+        "material weaknesses. Check the narration against the source excerpts: flag any unsupported "
+        "dates, figures, names, quotations, claims, or causal links, and identify repeated ideas. "
+        "Return up to six concise, actionable weaknesses, plus unsupported_claims and repeated_ideas. "
+        "Do not rewrite the narration. Do not browse or use tools. Return only the exact JSON schema.\\n\\n"
+        f"STORY: {lead.get('title') or 'Untitled'}\\n"
+        f"SOURCES:\\n{evidence}\\n\\n"
+        f"REVISED NARRATION:\\n{str(narration or '')[:15000]}"
+    )
+    result = pool._run_task(
+        account.account_number,
+        task_key,
+        f"Independent engagement re-review {revision} | {str(lead.get('title') or '')}",
+        prompt,
+        schema,
+    )
+    scores = {}
+    for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
+        try:
+            value = float(result.get(key))
+        except (TypeError, ValueError) as exc:
+            raise manus_pool.ManusPoolError(
+                f"Manus re-review omitted a numeric {key} score"
+            ) from exc
+        if not 1 <= value <= 10:
+            raise manus_pool.ManusPoolError(
+                f"Manus re-review returned an invalid {key} score: {value}"
+            )
+        scores[key] = value
+
+    weaknesses = result.get("weaknesses") or []
+    if isinstance(weaknesses, str):
+        weaknesses = [weaknesses]
+    normalized_weaknesses = [
+        re.sub(r"\\s+", " ", str(item)).strip()
+        for item in weaknesses if str(item).strip()
+    ]
+    for field, label in (
+        ("unsupported_claims", "Verify source support: "),
+        ("repeated_ideas", "Remove repeated idea: "),
+    ):
+        values = result.get(field) or []
+        if isinstance(values, str):
+            values = [values]
+        normalized_weaknesses.extend(
+            label + re.sub(r"\\s+", " ", str(item)).strip()
+            for item in values if str(item).strip()
+        )
+    scores["weaknesses"] = normalized_weaknesses[:8]
+    log(
+        f"Manus independent engagement re-review {revision} completed on {account.label}: "
+        + ", ".join(f"{key}={scores[key]:.1f}/10" for key in (*ENGAGEMENT_DIMENSIONS, "overall"))
+    )
+    return scores
+
+
 
 def _is_manus_source_evidence_refusal(error: BaseException) -> bool:
     """Identify Manus editorial refusals caused by missing promised source details."""
