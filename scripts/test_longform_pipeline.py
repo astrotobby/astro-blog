@@ -962,6 +962,43 @@ class TopicTests(unittest.TestCase):
         lead["source_type"] = "commentary"
         self.assertTrue(pipeline._lead_has_substantive_article_text(lead, cache))
 
+    def test_matching_fulltext_publisher_report_can_replace_aggregator_headline_lead(self):
+        lead = {
+            "title": "Trump says White House plan would sell Red Cross headquarters",
+            "url": "https://news.google.com/rss/articles/wrapper",
+            "publisher": "Google News",
+            "source_type": "news",
+        }
+        promoted = {
+            "title": "Trump says he is turning Red Cross headquarters into a White House extension",
+            "url": "https://cnn.example/politics/report",
+            "publisher": "CNN",
+            "article_text": "Verified publisher report with substantive facts. " * 80,
+        }
+        unrelated = {
+            "title": "A separate film festival announcement",
+            "url": "https://variety.example/festival",
+            "publisher": "Variety",
+            "article_text": "Unrelated full report. " * 200,
+        }
+        result = pipeline._promote_fulltext_related_lead(lead, [promoted, unrelated])
+        self.assertEqual(result, promoted)
+
+    def test_aggregator_result_is_never_promoted_even_with_long_text(self):
+        lead = {
+            "title": "Trump says White House plan would sell Red Cross headquarters",
+            "url": "https://news.google.com/rss/articles/wrapper",
+            "publisher": "Google News",
+            "source_type": "news",
+        }
+        wrapper = {
+            "title": "Trump says he is turning Red Cross headquarters into a White House extension",
+            "url": "https://news.google.com/rss/search?q=trump",
+            "publisher": "Google News",
+            "article_text": "Search result snippets are not source reporting. " * 200,
+        }
+        self.assertIsNone(pipeline._promote_fulltext_related_lead(lead, [wrapper]))
+
     def test_news_aggregator_pages_never_count_as_publisher_full_text(self):
         lead_url = "https://news.google.com/rss/articles/example"
         lead = {
