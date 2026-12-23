@@ -1345,21 +1345,21 @@ class SourceDiscoveryTests(unittest.TestCase):
     def test_targeted_headline_search_finds_second_independent_report(self):
         now = datetime.now(timezone.utc).isoformat()
         lead = {
-            "title": "Famous actor announces major new film",
+            "title": "Daniel Radcliffe announces major new fantasy film",
             "url": "https://cnn.example/story",
             "summary": "A" * 400,
             "publisher": "CNN",
             "published_at": now,
         }
         corroborating = {
-            "title": "Major new film announced by famous actor",
+            "title": "Daniel Radcliffe reveals details of a major new fantasy film",
             "url": "https://ap.example/story",
             "summary": "B" * 400,
             "publisher": "Associated Press",
             "published_at": now,
         }
         third_report = {
-            "title": "Famous actor reveals major new film details",
+            "title": "Daniel Radcliffe confirms new fantasy film announcement",
             "url": "https://bbc.example/story",
             "summary": "C" * 400,
             "publisher": "BBC",
@@ -1367,7 +1367,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         }
 
         def fake_feed(query):
-            if '"Famous actor announces major new film"' in query:
+            if '"Daniel Radcliffe announces major new fantasy film"' in query:
                 return [dict(corroborating), dict(third_report)]
             if "entertainment OR film" in query:
                 return [dict(lead)]
@@ -1376,7 +1376,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         def fake_enrich(row):
             result = dict(row)
             result["article_text"] = substantive_test_report(
-                "Famous actor major new film announced independently by " + row.get("publisher", "")
+                "Daniel Radcliffe fantasy film project announced independently by " + row.get("publisher", "")
             )
             return result
 
@@ -1385,7 +1385,8 @@ class SourceDiscoveryTests(unittest.TestCase):
                 with patch.object(pipeline, "youtube_channel_uploads_feed", return_value=[]):
                     with patch.object(pipeline, "feed", side_effect=fake_feed):
                         with patch.object(pipeline, "enrich", side_effect=fake_enrich):
-                            selected_lead, sources = pipeline.discover("astrotobby", [])
+                            with patch.object(pipeline, "gdelt_feed", return_value=[]):
+                                selected_lead, sources = pipeline.discover("astrotobby", [])
 
         self.assertEqual(selected_lead["title"], lead["title"])
         self.assertGreaterEqual(len(sources), 3)
