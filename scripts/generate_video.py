@@ -2160,7 +2160,14 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
         index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
     if video_asset:
         if _longform_motion_required():
-            motion_score = _video_motion_score(Path(video_asset))
+            # Candidate selection now validates motion before accepting a stock
+            # clip. Reuse that measurement instead of decoding the same five
+            # frames a second time; retain this fallback for mocked/legacy callers.
+            motion_score = (provenance or {}).get("motion_score")
+            if motion_score is None:
+                motion_score = _video_motion_score(Path(video_asset))
+            else:
+                motion_score = float(motion_score)
             if motion_score < MIN_VISIBLE_MOTION_SCORE:
                 log(
                     f"scene {index + 1}: stock MP4 motion score {motion_score:.2f} "
