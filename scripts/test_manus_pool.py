@@ -668,7 +668,7 @@ class ManusAccountTests(unittest.TestCase):
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:v6:1:1")
+            key.endswith(":engagement-expansion:v7:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
