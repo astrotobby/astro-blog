@@ -3061,15 +3061,17 @@ def _source_credits(sources):
             continue
         creator = source.get("creator", "contributor")
         source_url = source.get("source_url") or ("https://www.pexels.com/" if provider == "Pexels" else "https://pixabay.com/")
-        if provider in {"Openverse", "Wikimedia Commons"}:
-            title = (source.get("title") or "Untitled image").strip()[:120]
+        if provider in {"Openverse", "Wikimedia Commons", "Wikimedia Commons Video"}:
+            is_video = provider == "Wikimedia Commons Video"
+            title = (source.get("title") or ("Untitled video" if is_video else "Untitled image")).strip()[:120]
             license_id = (source.get("license") or "cc0").lower()
             license_label = source.get("license_version") or ("CC BY" if license_id == "by" else license_id.upper())
             license_url = source.get("license_url") or ""
             creator_url = source.get("creator_url") or ""
             creator_credit = f"{creator} ({creator_url})" if creator_url else creator
+            media_label = "video" if is_video else "image"
             credits.append(
-                f"{provider} image: {title} - {creator_credit}; source: {source_url}; "
+                f"{provider} {media_label}: {title} - {creator_credit}; source: {source_url}; "
                 f"license: {license_label} {license_url}".strip()
             )
         else:
@@ -3084,7 +3086,7 @@ def _with_attribution(platform, sources):
     required = [
         source for source in sources
         if str(source.get("license") or "").lower() == "by"
-        and source.get("provider") in {"Openverse", "Wikimedia Commons"}
+        and source.get("provider") in {"Openverse", "Wikimedia Commons", "Wikimedia Commons Video"}
     ]
     if required:
         lines = []
@@ -3099,10 +3101,13 @@ def _with_attribution(platform, sources):
                 f"licence: {license_label} {license_url}".strip()
             )
         description = str(output.get("yt_desc") or "").rstrip()
-        attribution = (
-            "Image attribution (CC BY):\n" + "\n".join(lines)
-            + "\nChanges: cropped, resized and animated for this video."
+        has_video = any(source.get("provider") == "Wikimedia Commons Video" for source in required)
+        attribution_label = "Video attribution (CC BY):" if has_video else "Image attribution (CC BY):"
+        changes = (
+            "Changes: trimmed and converted for this video."
+            if has_video else "Changes: cropped, resized and animated for this video."
         )
+        attribution = attribution_label + "\n" + "\n".join(lines) + "\n" + changes
         output["yt_desc"] = (description + "\n\n" + attribution).strip()
     return output
 
