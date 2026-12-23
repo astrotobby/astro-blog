@@ -764,6 +764,42 @@ class ManusAccountTests(unittest.TestCase):
         )
         self.assertEqual(session.created, 0)
 
+    def test_locally_completed_task_id_overrides_stale_running_status_for_next_role(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "previous-task", "status": "running",
+                     "has_running_background_jobs": False}],
+            detail_status={"previous-task": "running"},
+        )
+        account = ManusAccount(1, "secret", session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(
+                [
+                    account,
+                    ManusAccount(2, "s2", session=FakeSession(2)),
+                    ManusAccount(3, "s3", session=FakeSession(3)),
+                    ManusAccount(4, "s4", session=FakeSession(4)),
+                ],
+                state_file=Path(directory) / "state.json",
+            )
+            pool._state["tasks"]["previous:source-audit"] = {
+                "account": 1,
+                "status": "completed",
+                "task_id": "previous-task",
+                "result": sample_results()[1],
+            }
+            pool._save_state()
+            result = pool._run_task(
+                1,
+                "next:story-outline",
+                "Next editorial role",
+                "Use only the supplied evidence.",
+                {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            )
+        self.assertEqual(result, sample_results()[1])
+        self.assertEqual(session.created, 1)
+
     def test_active_task_detail_still_blocks_a_concurrent_submission(self):
         session = FakeSession(
             1,
