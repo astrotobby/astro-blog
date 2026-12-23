@@ -351,6 +351,19 @@ def _age(item):
     except Exception: return 99999
 
 
+def _is_news_aggregator(url: str, publisher: str = "") -> bool:
+    """Identify search/news wrapper pages that must never count as publisher reporting."""
+    host = urllib.parse.urlparse(str(url or "")).netloc.casefold().split(":")[0]
+    label = re.sub(r"[^a-z0-9]+", " ", str(publisher or "").casefold()).strip()
+    return (
+        host == "news.google.com"
+        or host.endswith(".news.google.com")
+        or host == "bing.com"
+        or host.endswith(".bing.com")
+        or label in {"google news", "bing news"}
+    )
+
+
 def _jina_reader_extract(url: str) -> str:
     """Recover public article text when a publisher blocks direct HTML extraction.
 
@@ -361,6 +374,9 @@ def _jina_reader_extract(url: str) -> str:
     source_url = str(url or "").strip()
     parsed = urllib.parse.urlparse(source_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    if _is_news_aggregator(source_url):
+        log(f"Skipping secondary extraction of news aggregator page: {parsed.netloc}")
         return ""
     try:
         response = requests.get(
@@ -451,6 +467,8 @@ def _lead_has_substantive_article_text(lead, enriched_cache, min_chars=1500):
         return False
     cache_key = hashlib.sha256(url.encode()).hexdigest()
     source = (enriched_cache or {}).get(cache_key) or {}
+    if _is_news_aggregator(source.get("url") or url, source.get("publisher") or lead.get("publisher")):
+        return False
     article_text = str(source.get("article_text") or "").strip()
     return len(article_text) >= max(1500, int(min_chars))
 
@@ -461,7 +479,9 @@ def _has_sufficient_longform_evidence(sources, min_chars=6000):
     for source in sources or []:
         publisher = (source.get("publisher") or "").strip().casefold()
         host = urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
-        identity = publisher or host or str(source.get("url") or "")
+        if _is_news_aggregator(source.get("url") or "", publisher):
+            continue
+        identity = host or publisher or str(source.get("url") or "")
         # A short RSS summary is not sufficient evidence for a 10-minute narration.
         # The enrich() stage stores extracted publisher article text separately.
         article_text = str(source.get("article_text") or "").strip()
@@ -1326,7 +1346,10 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
         try:
             package = create_package(channel, lead, sources)
             return lead, sources, package
-        except NarrativeQualityGateError as exc:
+        except (NarrativeQualityGateError, manus_pool.ManusQualityError) as exc:
+            # A Manus quality rejection is a reason to reject this topic, not to
+            # bypass the review with an unreviewed fallback script. Move to the next
+            # independently sourced candidate instead.
             last_quality_error = exc
             title = str(lead.get("title") or "untitled topic")
             attempted_titles.append(title)
