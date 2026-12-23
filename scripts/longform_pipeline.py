@@ -84,7 +84,9 @@ ASTROTOBBY_YOUTUBE_HANDLE = "@VALUETAINMENT"
 
 class ArticleText(HTMLParser):
     HIDE={"script","style","nav","footer","header","aside","form","noscript"}
-    TEXT={"p","h1","h2","h3","blockquote","article","main"}
+    # Collect leaf-level article blocks only. Including <article>/<main> as
+    # text containers duplicates every nested paragraph and inflates source length.
+    TEXT={"p","h1","h2","h3","blockquote","li"}
     def __init__(self):
         super().__init__(convert_charrefs=True); self.hidden=0; self.depth=0; self.buf=[]; self.parts=[]; self.description=""; self.published_at=""
     def handle_starttag(self, tag, attrs):
@@ -437,6 +439,59 @@ def _is_expired_promotional_event(item, now=None):
     return current > event_date+timedelta(days=7)
 
 
+def _article_text_metrics(value: str) -> dict[str, int]:
+    """Measure actual publisher prose, excluding RSS summaries and repeated page chrome."""
+    text = str(value or "")
+    # Older cached rows may have an RSS summary appended to the body; do not count it.
+    text = re.split(r"\n\s*\[Publisher feed summary\]\s*", text, maxsplit=1, flags=re.IGNORECASE)[0]
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"https?://\S+", " ", text)
+    paragraphs = []
+    seen_paragraphs = set()
+    for raw in re.split(r"\n{2,}|(?<=[.!?])\s{2,}", text):
+        paragraph = re.sub(r"\s+", " ", raw).strip(" #>*-\t")
+        if len(paragraph) < 55:
+            continue
+        folded = re.sub(r"[^a-z0-9]+", " ", paragraph.casefold()).strip()
+        if not folded or folded in seen_paragraphs:
+            continue
+        if re.search(
+            r"\b(?:subscribe|sign up for our newsletter|related stories|read more|"
+            r"most popular|most read|advertisement|privacy policy|terms of service|"
+            r"all rights reserved|follow us on|click here)\b",
+            folded,
+        ):
+            continue
+        seen_paragraphs.add(folded)
+        paragraphs.append(paragraph)
+    body = " ".join(paragraphs)
+    words = re.findall(r"[a-z0-9]+", body.casefold())
+    sentences = [
+        re.sub(r"\s+", " ", item).strip().casefold()
+        for item in re.split(r"(?<=[.!?])\s+", body)
+        if len(item.split()) >= 6
+    ]
+    return {
+        "characters": len(body),
+        "words": len(words),
+        "unique_words": len(set(words)),
+        "sentences": len(sentences),
+        "unique_sentences": len(set(sentences)),
+    }
+
+
+def _is_substantive_article_text(value: str, min_chars: int = 1500) -> bool:
+    """Require a real article body, not a long feed summary, shell or repeated text."""
+    metrics = _article_text_metrics(value)
+    return (
+        metrics["characters"] >= max(1500, int(min_chars))
+        and metrics["words"] >= 200
+        and metrics["unique_words"] >= 45
+        and metrics["sentences"] >= 8
+        and metrics["unique_sentences"] >= 6
+    )
+
+
 def _is_news_aggregator(url: str, publisher: str = "") -> bool:
     """Identify search/news wrapper pages that must never count as publisher reporting."""
     host = urllib.parse.urlparse(str(url or "")).netloc.casefold().split(":")[0]
@@ -475,15 +530,15 @@ def _jina_reader_extract(url: str) -> str:
             timeout=(10, 45),
         )
         response.raise_for_status()
-        text = re.sub(r"\\s+", " ", str(response.text or "")).strip()
+        text = re.sub(r"\s+", " ", str(response.text or "")).strip()
         # Remove the reader's small transport preamble without discarding article text.
         text = re.sub(
-            r"^(?:Title:.*?\\s+URL Source:.*?\\s+Markdown Content:?)\\s*",
+            r"^(?:Title:.*?\s+URL Source:.*?\s+Markdown Content:?)\s*",
             "",
             text,
             flags=re.IGNORECASE,
         )
-        return text[:12000] if len(text) >= 1500 else ""
+        return text[:12000] if _is_substantive_article_text(text) else ""
     except Exception as exc:
         log(f"Secondary source extraction unavailable for {parsed.netloc}: {type(exc).__name__}")
         return ""
@@ -506,23 +561,23 @@ def enrich(item):
             visible="\n\n".join(p.parts).strip() or (p.description or "").strip()
             structured=_structured_article_body(page_html)
             extracted=structured if len(structured)>len(visible) else visible
-            # Keep the RSS summary as corroboration and use embedded JSON-LD
-            # articleBody when the publisher renders the main text client-side.
-            chunks=[x for x in (extracted, visible if extracted!=visible else "", summary) if x]
-            row["article_text"]="\n\n[Publisher feed summary]\n".join(chunks)[:12000]
+            # Keep publisher prose separate from the RSS teaser. Appending summaries
+            # made a headline plus a short feed summary look like full article text.
+            row["article_text"] = extracted[:12000] if extracted else ""
         else:
-            row["article_text"]=summary
+            row["article_text"] = ""
+        row["summary"] = summary
     except Exception as exc:
         log(f"Source extraction fallback: {str(exc)[:120]}")
-        row["article_text"]=summary
+        row["article_text"] = ""
+        row["summary"] = summary
 
-    # Some publishers return access-denied pages or client-rendered shells to
-    # ordinary requests. Use a free secondary text extractor only when the direct
-    # article plus RSS summary is still too short to count as full-text reporting.
+    # Recover text when the actual publisher body is thin, not when body+summary
+    # happens to cross a character-only threshold.
     direct_text = str(row.get("article_text") or "").strip()
-    if len(direct_text) < 1500:
+    if not _is_substantive_article_text(direct_text):
         reader_text = _jina_reader_extract(row.get("url") or item.get("url") or "")
-        if len(reader_text) > len(direct_text):
+        if _is_substantive_article_text(reader_text) and len(reader_text) > len(direct_text):
             row["article_text"] = reader_text
             row["extraction_method"] = "jina-reader"
             log(
@@ -561,25 +616,70 @@ def _lead_has_substantive_article_text(lead, enriched_cache, min_chars=1500):
     if _is_news_aggregator(source.get("url") or url, source.get("publisher") or lead.get("publisher")):
         return False
     article_text = str(source.get("article_text") or "").strip()
-    return len(article_text) >= max(1500, int(min_chars))
+    return _is_substantive_article_text(article_text, max(1500, int(min_chars)))
 
 
-def _has_sufficient_longform_evidence(sources, min_chars=6000):
-    """Require multiple substantial full-text reports, not unrelated RSS headline teasers."""
+TOPIC_GENERIC_TERMS = {
+    "hollywood", "film", "films", "movie", "movies", "actor", "actress", "star",
+    "celebrity", "career", "industry", "entertainment", "latest", "news", "report",
+    "reports", "story", "stories", "update", "updates", "video", "watch", "explained",
+    "review", "reviews", "announces", "announced", "announcement", "says", "said",
+    "today", "new", "major", "famous", "inside", "look", "what", "how", "when",
+}
+
+
+def _source_matches_lead_topic(lead_title: str, source: dict, all_sources=None) -> bool:
+    """Require distinctive lead terms in actual publisher body text, not headline overlap alone."""
+    lead_tokens = _tokens(lead_title)
+    if not lead_tokens:
+        return False
+    topic_terms = lead_tokens - TOPIC_GENERIC_TERMS
+    if not topic_terms:
+        topic_terms = lead_tokens
+    body_tokens = _tokens(str(source.get("article_text") or ""))
+    title_tokens = _tokens(str(source.get("title") or ""))
+    rows = list(all_sources or [])
+    if rows:
+        document_frequency = {
+            token: sum(token in _tokens(str(row.get("title") or "")) for row in rows)
+            for token in topic_terms
+        }
+        distinctive = {
+            token for token, count in document_frequency.items()
+            if count <= max(1, len(rows) // 2)
+        }
+        if distinctive:
+            topic_terms = distinctive
+    body_specific = topic_terms & body_tokens
+    body_overlap = lead_tokens & body_tokens
+    title_overlap = lead_tokens & title_tokens
+    required_specific = 2 if len(topic_terms) >= 4 else 1
+    return len(body_specific) >= required_specific and len(body_overlap | title_overlap) >= 2
+
+
+def _has_sufficient_longform_evidence(
+    sources, min_chars=6000, lead_title=None, min_publishers=3
+):
+    """Require three independent, substantive, topic-matched publisher reports."""
     independent = {}
-    for source in sources or []:
+    rows = list(sources or [])
+    for source in rows:
         publisher = (source.get("publisher") or "").strip().casefold()
         host = urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
         if _is_news_aggregator(source.get("url") or "", publisher):
             continue
         identity = host or publisher or str(source.get("url") or "")
-        # A short RSS summary is not sufficient evidence for a 10-minute narration.
-        # The enrich() stage stores extracted publisher article text separately.
         article_text = str(source.get("article_text") or "").strip()
-        if identity and len(article_text) >= 1500:
-            independent.setdefault(identity, article_text)
+        if not identity or not _is_substantive_article_text(article_text):
+            continue
+        if lead_title and not _source_matches_lead_topic(lead_title, source, rows):
+            continue
+        independent.setdefault(identity, article_text)
     evidence_chars = sum(len(text) for text in independent.values())
-    return len(independent) >= 2 and evidence_chars >= max(6000, int(min_chars))
+    return (
+        len(independent) >= max(2, int(min_publishers))
+        and evidence_chars >= max(6000, int(min_chars))
+    )
 
 
 def _is_strong_topic_match(lead_title, candidate_title):
@@ -610,9 +710,11 @@ def _promote_fulltext_related_lead(lead, sources, min_chars=1500):
         publisher = str(source.get("publisher") or "")
         if _is_news_aggregator(source_url, publisher):
             continue
-        if len(article_text) < max(1500, int(min_chars)):
+        if not _is_substantive_article_text(article_text, max(1500, int(min_chars))):
             continue
         if not _is_strong_topic_match(title, source_title):
+            continue
+        if not _source_matches_lead_topic(title, source, sources):
             continue
         candidates.append(source)
     if not candidates:
@@ -708,11 +810,20 @@ def discover(channel,used_titles):
             for source in sources:
                 final_host=urllib.parse.urlparse(source.get("url") or "").netloc.casefold()
                 publisher=(source.get("publisher") or "").strip().casefold()
-                identity=publisher or final_host or source.get("url")
+                identity=final_host or publisher or source.get("url")
                 independent.setdefault(identity,source)
             return list(independent.values())
 
         sources=collect_independent_sources(pool)
+        # Entity-only overlap (for example, several unrelated Clint Eastwood stories)
+        # is not enough. Keep only real publisher prose that contains distinctive
+        # terms from the selected event/claim.
+        sources = [
+            source for source in sources
+            if _is_substantive_article_text(source.get("article_text") or "")
+            and _source_matches_lead_topic(lead.get("title") or "", source, sources)
+            and not _is_news_aggregator(source.get("url") or "", source.get("publisher") or "")
+        ]
         # Prefer the publisher's canonical article date over a recently refreshed
         # Google/Bing feed timestamp. Republished old articles must not look new.
         lead_key=hashlib.sha256(str(lead.get("url") or "").encode()).hexdigest()
@@ -740,6 +851,12 @@ def discover(channel,used_titles):
                 related=matching_reports()
                 pool=related if lead.get("source_type")=="commentary" else [lead]+related
                 sources=collect_independent_sources(pool)
+                sources = [
+                    source for source in sources
+                    if _is_substantive_article_text(source.get("article_text") or "")
+                    and _source_matches_lead_topic(lead.get("title") or "", source, sources)
+                    and not _is_news_aggregator(source.get("url") or "", source.get("publisher") or "")
+                ]
 
         lead_full_text = _lead_has_substantive_article_text(lead, enriched_cache)
         if not lead_full_text and str(lead.get("source_type") or "news").casefold() != "commentary":
@@ -765,13 +882,19 @@ def discover(channel,used_titles):
             f"{evidence_chars} evidence chars, lead_full_text={lead_full_text}"
         )
         log(f"Research candidate check: {diagnostics[-1]}")
-        if lead_full_text and _has_sufficient_longform_evidence(sources):
-            log(f"Selected corroborated story: {lead['title']}")
+        relevant_full_text = len(sources)
+        if lead_full_text and _has_sufficient_longform_evidence(
+            sources, lead_title=lead.get("title") or "", min_publishers=3
+        ):
+            log(
+                f"Selected evidence-qualified story: {lead['title']} "
+                f"({relevant_full_text} substantive topic-matched publisher reports)"
+            )
             return lead,sources
 
     raise RuntimeError(
-        "Could not find a fresh story with a substantive full-text lead, at least two "
-        "independent full-text reports and 6,000 source-evidence characters. Headline-only "
+        "Could not find a fresh story with a substantive full-text lead, at least three "
+        "independent, topic-matched full-text reports and 6,000 source-evidence characters. Headline-only "
         "leads and tangential corroboration are skipped so the "
         "script generator never has to invent detail or purchase web-search access. "
         "Last checks: "+"; ".join(diagnostics[-8:])
