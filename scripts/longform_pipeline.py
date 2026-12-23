@@ -45,7 +45,11 @@ STOP = set("what when where which who why how the a an and or of to in on for wi
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
  "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00"),"fresh":72,
-   "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d']},
+   "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d',
+    'site:variety.com when:2d (film OR television OR music OR celebrity)',
+    'site:deadline.com when:2d (film OR television OR streaming OR music)',
+    'site:hollywoodreporter.com when:2d (film OR television OR music OR celebrity)',
+    'site:npr.org when:2d (arts OR entertainment OR film OR television OR music)']},
  "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("12:00","18:00"),"fresh":168,
    "queries":['("artificial intelligence" OR AI OR automation OR software OR technology OR developer) when:7d','("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) when:7d']}
 }
@@ -55,6 +59,11 @@ CHANNEL_FEEDS = {
   # CNN and BBC are searched by article domain, not via their RSS feeds:
   # legacy CNN RSS appears stale; BBC feed terms require permission for business use.
   ("The Guardian Culture", "https://www.theguardian.com/culture/rss"),
+  ("BBC Entertainment & Arts", "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml"),
+  ("Variety", "https://variety.com/feed/"),
+  ("Deadline", "https://deadline.com/feed/"),
+  ("The Hollywood Reporter", "https://www.hollywoodreporter.com/feed/"),
+  ("NPR Arts & Entertainment", "https://feeds.npr.org/1008/rss.xml"),
  ],
  "digital_nomad": [
   ("BBC Technology", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
@@ -77,13 +86,19 @@ class ArticleText(HTMLParser):
     HIDE={"script","style","nav","footer","header","aside","form","noscript"}
     TEXT={"p","h1","h2","h3","blockquote","article","main"}
     def __init__(self):
-        super().__init__(convert_charrefs=True); self.hidden=0; self.depth=0; self.buf=[]; self.parts=[]; self.description=""
+        super().__init__(convert_charrefs=True); self.hidden=0; self.depth=0; self.buf=[]; self.parts=[]; self.description=""; self.published_at=""
     def handle_starttag(self, tag, attrs):
         attrs=dict(attrs)
         if tag in self.HIDE: self.hidden+=1; return
         if self.hidden: return
-        if tag=="meta" and (attrs.get("name") or attrs.get("property") or "").lower() in ("description","og:description"):
-            self.description=attrs.get("content","")
+        if tag=="meta":
+            key=(attrs.get("property") or attrs.get("name") or attrs.get("itemprop") or "").strip().lower()
+            if key in ("description","og:description"):
+                self.description=attrs.get("content","")
+            elif key in ("article:published_time","og:article:published_time","datepublished","date","pubdate","publishdate","parsely-pub-date","citation_publication_date","dcterms.created"):
+                candidate=_normalise_published_at(attrs.get("content",""))
+                if candidate and not self.published_at:
+                    self.published_at=candidate
         if tag in self.TEXT:
             if not self.depth: self.buf=[]
             self.depth+=1
@@ -101,6 +116,37 @@ class ArticleText(HTMLParser):
             value=re.sub(r"\s+"," ",data).strip()
             if value: self.buf.append(value)
 
+
+
+def _normalise_published_at(value) -> str:
+    """Normalize publisher publication metadata to an explicit UTC ISO timestamp."""
+    raw=str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed=datetime.fromisoformat(raw.replace("Z","+00:00"))
+    except (TypeError,ValueError):
+        try:
+            parsed=email.utils.parsedate_to_datetime(raw)
+        except (TypeError,ValueError,OverflowError):
+            return ""
+    if parsed.tzinfo is None:
+        parsed=parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _structured_article_published_at(html_text: str) -> str:
+    """Extract datePublished/dateCreated from publisher JSON-LD, never dateModified."""
+    pattern=re.compile(r'"(?:datePublished|dateCreated)"\s*:\s*("(?:\\.|[^"\\])*")',re.I)
+    for match in pattern.finditer(html_text or ""):
+        try:
+            value=json.loads(match.group(1))
+        except (TypeError,ValueError):
+            continue
+        normalized=_normalise_published_at(value)
+        if normalized:
+            return normalized
+    return ""
 
 
 def _structured_article_body(html_text: str) -> str:
@@ -346,9 +392,49 @@ def publisher_feeds(channel):
     return rows[:120]
 
 
-def _age(item):
-    try: return max(0,(datetime.now(timezone.utc)-datetime.fromisoformat(item["published_at"])).total_seconds()/3600)
-    except Exception: return 99999
+def _age(item, now=None):
+    try:
+        raw=item.get("published_at") or item.get("feed_published_at") or ""
+        published=datetime.fromisoformat(str(raw).replace("Z","+00:00"))
+        if published.tzinfo is None:
+            published=published.replace(tzinfo=timezone.utc)
+        current=now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current=current.replace(tzinfo=timezone.utc)
+        return max(0,(current.astimezone(timezone.utc)-published.astimezone(timezone.utc)).total_seconds()/3600)
+    except Exception:
+        return 99999
+
+
+def _matches_used_topic(title, used_titles, threshold=0.55):
+    """Reject a previously attempted story even when a publisher changes its headline."""
+    candidate=str(title or "").strip()
+    if not candidate:
+        return False
+    return any(similarity(candidate, str(old or "")) >= threshold for old in (used_titles or []))
+
+
+def _is_expired_promotional_event(item, now=None):
+    """Reject deal roundups tied to Black Friday/Cyber Monday after the shopping window."""
+    text=" ".join(str(item.get(key) or "") for key in ("title","summary")).casefold()
+    if not re.search(r"\b(black\s+friday|cyber\s+monday)\b",text):
+        return False
+    deal_context=bool(re.search(r"\b(deals?|discounts?|offers?|sales?|shopping|coupons?|prices?)\b",text))
+    retrospective=bool(re.search(r"\b(aftermath|impact|record\s+spending|sales\s+figures|results?|lessons?|history|revenue)\b",text))
+    if not deal_context or retrospective:
+        return False
+    current=(now or datetime.now(timezone.utc)).date()
+    year_match=re.search(r"\b(20\d{2})\b",text)
+    year=int(year_match.group(1)) if year_match else current.year
+    if year < current.year-2 or year > current.year+1:
+        year=current.year
+    nov1=date(year,11,1)
+    first_thursday=1+((3-nov1.weekday())%7)
+    thanksgiving=date(year,11,first_thursday+21)
+    black_friday=thanksgiving+timedelta(days=1)
+    cyber_monday=thanksgiving+timedelta(days=4)
+    event_date=cyber_monday if "cyber" in text else black_friday
+    return current > event_date+timedelta(days=7)
 
 
 def _is_news_aggregator(url: str, publisher: str = "") -> bool:
@@ -411,7 +497,12 @@ def enrich(item):
         row["url"]=r.url
         if r.ok and "html" in r.headers.get("content-type","").lower():
             page_html=r.text[:2_000_000]
+            row.setdefault("feed_published_at", row.get("published_at") or "")
             p=ArticleText(); p.feed(page_html)
+            publisher_date=p.published_at or _structured_article_published_at(page_html)
+            if publisher_date:
+                row["published_at"]=publisher_date
+                row["publication_date_source"]="publisher_article_metadata"
             visible="\n\n".join(p.parts).strip() or (p.description or "").strip()
             structured=_structured_article_body(page_html)
             extracted=structured if len(structured)>len(visible) else visible
@@ -564,13 +655,14 @@ def discover(channel,used_titles):
     ranked=sorted(candidates.values(),key=lambda x:(x["score"],-_age(x)),reverse=True)
     eligible=[row for row in ranked
               if _age(row)<=profile["fresh"]
-              and not any(similarity(row["title"],old)>=.62 for old in used_titles)]
+              and not _matches_used_topic(row["title"],used_titles)
+              and not _is_expired_promotional_event(row)]
     if not eligible:
         raise RuntimeError(f"No fresh and unused {channel} story found")
 
     diagnostics=[]
     enriched_cache={}
-    for lead in eligible[:12]:
+    for lead in eligible[:24]:
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
             related=[]
@@ -621,6 +713,20 @@ def discover(channel,used_titles):
             return list(independent.values())
 
         sources=collect_independent_sources(pool)
+        # Prefer the publisher's canonical article date over a recently refreshed
+        # Google/Bing feed timestamp. Republished old articles must not look new.
+        lead_key=hashlib.sha256(str(lead.get("url") or "").encode()).hexdigest()
+        lead_article=enriched_cache.get(lead_key) or {}
+        if lead_article.get("published_at"):
+            lead["feed_published_at"]=lead.get("published_at") or ""
+            lead["published_at"]=lead_article["published_at"]
+            lead["publication_date_source"]=lead_article.get("publication_date_source") or "publisher_article_metadata"
+        if _age(lead)>profile["fresh"]:
+            log(f"Skipping republished or stale article based on publisher date: {lead.get('title','')}")
+            continue
+        if _is_expired_promotional_event(lead):
+            log(f"Skipping expired seasonal deal story: {lead.get('title','')}")
+            continue
         if not _has_sufficient_longform_evidence(sources):
             # Broad feeds often contain only a one-line teaser. Add exact-headline
             # and entity/keyword RSS searches, then widen the independent bundle.
@@ -642,6 +748,12 @@ def discover(channel,used_titles):
                 original_title = str(lead.get("title") or "")
                 lead = dict(promoted)
                 lead["source_type"] = "news"
+                if _matches_used_topic(lead.get("title"), used_titles):
+                    log(f"Skipping promoted full-text lead because this story was already attempted: {lead.get('title','')}")
+                    continue
+                if _is_expired_promotional_event(lead) or _age(lead)>profile["fresh"]:
+                    log(f"Skipping promoted full-text lead because its event/article is stale: {lead.get('title','')}")
+                    continue
                 lead_full_text = True
                 log(
                     "Promoted matching full-text publisher report to episode lead: "
