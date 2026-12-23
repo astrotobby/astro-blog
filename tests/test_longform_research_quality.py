@@ -29,17 +29,43 @@ class LongformResearchQualityTests(unittest.TestCase):
         ]
         self.assertFalse(longform_pipeline._has_sufficient_longform_evidence(sources))
 
-    def test_two_substantial_independent_full_text_reports_pass(self):
+    @staticmethod
+    def _substantive_report(publisher):
+        details = [
+            "The public filing identifies the decision and its effective date.",
+            "An official response explains the sequence and the responsible department.",
+            "The report compares the original announcement with the final published record.",
+            "A named spokesperson describes the practical impact on affected groups.",
+            "The regulator lists the next review date and the documents required.",
+            "Independent records confirm the figures and the timeline in the report.",
+            "The published notice details the organizations responsible for implementation.",
+            "The article distinguishes confirmed facts from unresolved questions.",
+            "A separate statement records the response from the affected organization.",
+            "The evidence explains how the decision changes the process for customers.",
+        ]
+        return " ".join(
+            f"{publisher} report item {index}: {details[(index - 1) % len(details)]} "
+            f"The source attributes this detail to record number {index} and provides "
+            f"additional context for the reader."
+            for index in range(1, 36)
+        )
+
+    def test_three_substantial_independent_full_text_reports_pass(self):
         sources = [
             {
                 "publisher": "Publisher One",
                 "url": "https://one.example/story",
-                "article_text": "Verified reporting detail. " * 115,
+                "article_text": self._substantive_report("Publisher One"),
             },
             {
                 "publisher": "Publisher Two",
                 "url": "https://two.example/story",
-                "article_text": "Independent verified reporting detail. " * 115,
+                "article_text": self._substantive_report("Publisher Two"),
+            },
+            {
+                "publisher": "Publisher Three",
+                "url": "https://three.example/story",
+                "article_text": self._substantive_report("Publisher Three"),
             },
         ]
         self.assertTrue(longform_pipeline._has_sufficient_longform_evidence(sources))

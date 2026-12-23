@@ -41,10 +41,29 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         ]
         self.assertFalse(_has_sufficient_longform_evidence(sources))
 
-    def test_independent_sources_with_at_least_6000_chars_are_accepted(self):
+    def test_three_substantive_independent_sources_with_at_least_6000_chars_are_accepted(self):
+        details = [
+            "the official filing records the decision and its effective date",
+            "a named spokesperson explains the response from the affected organization",
+            "the regulator publishes the next review milestone and required documents",
+            "independent records confirm the figures in the public announcement",
+            "the report distinguishes confirmed facts from unresolved questions",
+            "the implementation notice identifies the responsible department",
+            "the article compares the original claim with the later verified record",
+            "the published schedule explains the practical impact on affected people",
+            "the source attributes the chronology to named public documents",
+            "the follow-up statement clarifies the next procedural step",
+        ]
+        def report(publisher):
+            return " ".join(
+                f"{publisher} report item {index}: {details[(index - 1) % len(details)]}. "
+                f"The publisher cites record {index} and provides separate context for readers."
+                for index in range(1, 36)
+            )
         sources = [
-            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": "a" * 3200},
-            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": "b" * 3200},
+            {"publisher": "Publisher A", "url": "https://a.example/story", "article_text": report("Publisher A")},
+            {"publisher": "Publisher B", "url": "https://b.example/story", "article_text": report("Publisher B")},
+            {"publisher": "Publisher C", "url": "https://c.example/story", "article_text": report("Publisher C")},
         ]
         self.assertTrue(_has_sufficient_longform_evidence(sources))
 

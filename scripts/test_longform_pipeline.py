@@ -960,6 +960,38 @@ class FailedJobStateTests(unittest.TestCase):
         self.assertNotIn("failure", data["jobs"][key])
 
 
+def substantive_test_report(topic: str) -> str:
+    """Create varied, realistic-sized publisher prose for evidence-gate tests."""
+    verbs = [
+        "records", "confirms", "describes", "identifies", "sets out", "details",
+        "documents", "explains", "shows", "reports", "states", "lists",
+        "notes", "provides", "establishes", "tracks", "reviews", "compares",
+        "attributes", "summarizes", "clarifies", "discloses", "examines",
+        "reconstructs", "publishes", "quotes", "verifies", "updates",
+    ]
+    objects = [
+        "the official timeline and the public announcement",
+        "the organizations and individuals involved in the decision",
+        "the sequence described in the primary records",
+        "the documented response from the relevant authority",
+        "the figures published in the underlying report",
+        "the practical effect on the people affected by the event",
+        "the next procedural step and its stated deadline",
+        "the account provided by a named spokesperson",
+        "the records available to independent reporters",
+        "the differences between the initial claim and later confirmation",
+    ]
+    sentences = []
+    for index in range(1, 37):
+        verb = verbs[(index - 1) % len(verbs)]
+        detail = objects[(index - 1) % len(objects)]
+        sentences.append(
+            f"{topic} evidence item {index} {verb} {detail}, "
+            f"with a separate source-specific detail numbered {index}."
+        )
+    return " ".join(sentences)
+
+
 class TopicTests(unittest.TestCase):
     def test_similarity_ignores_generic_headline_words(self):
         self.assertGreaterEqual(
@@ -1004,7 +1036,30 @@ class TopicTests(unittest.TestCase):
                 "publisher": "Example Publisher",
             })
         self.assertIn("short but valid extracted article paragraph", result["article_text"])
-        self.assertIn(rss_summary, result["article_text"])
+        self.assertEqual(result["summary"], rss_summary)
+        self.assertNotIn(rss_summary, result["article_text"])
+        self.assertFalse(pipeline._is_substantive_article_text(result["article_text"]))
+
+    def test_repeated_or_boilerplate_text_does_not_count_as_article_body(self):
+        repeated = "Subscribe now for more updates. " * 120
+        self.assertFalse(pipeline._is_substantive_article_text(repeated))
+        distinct = substantive_test_report("Clint Eastwood bipartisan political history")
+        self.assertTrue(pipeline._is_substantive_article_text(distinct))
+
+    def test_same_person_overlap_does_not_count_as_topic_relevance(self):
+        lead_title = "Donald Trump pays tribute to Clint Eastwood by resharing his infamous empty chair speech"
+        death_report = {
+            "title": "Clint Eastwood dies at 96 after a long Hollywood career",
+            "article_text": substantive_test_report("Clint Eastwood death and career retrospective"),
+        }
+        tribute_report = {
+            "title": "Trump reshared Clint Eastwood's empty chair speech in a tribute",
+            "article_text": substantive_test_report(
+                "Donald Trump tribute Clint Eastwood reshared empty chair speech"
+            ),
+        }
+        self.assertFalse(pipeline._source_matches_lead_topic(lead_title, death_report, [death_report, tribute_report]))
+        self.assertTrue(pipeline._source_matches_lead_topic(lead_title, tribute_report, [death_report, tribute_report]))
 
     def test_headline_only_lead_is_rejected_even_when_related_reports_are_long(self):
         lead = {
@@ -1034,13 +1089,13 @@ class TopicTests(unittest.TestCase):
             "title": "Trump says he is turning Red Cross headquarters into a White House extension",
             "url": "https://cnn.example/politics/report",
             "publisher": "CNN",
-            "article_text": "Verified publisher report with substantive facts. " * 80,
+            "article_text": substantive_test_report("Trump White House plan Red Cross headquarters"),
         }
         unrelated = {
             "title": "A separate film festival announcement",
             "url": "https://variety.example/festival",
             "publisher": "Variety",
-            "article_text": "Unrelated full report. " * 200,
+            "article_text": substantive_test_report("film festival announcement unrelated to politics"),
         }
         result = pipeline._promote_fulltext_related_lead(lead, [promoted, unrelated])
         self.assertEqual(result, promoted)
@@ -1125,10 +1180,7 @@ class TopicTests(unittest.TestCase):
             headers={"content-type": "text/html"},
             text="<html><body><p>Short article stub from the publisher.</p></body></html>",
         )
-        full_text = "# Verified report\\n\\n" + (
-            "The publisher reports the sequence of events and identifies the people involved. "
-            "The report attributes the details to named public records and official statements. "
-        ) * 35
+        full_text = "# Verified report\n\n" + substantive_test_report("Example story")
         reader = SimpleNamespace(
             raise_for_status=lambda: None,
             text=full_text,
@@ -1141,9 +1193,10 @@ class TopicTests(unittest.TestCase):
                 "publisher": "Example Publisher",
             })
         self.assertEqual(get.call_count, 2)
-        self.assertIn("named public records", result["article_text"])
+        self.assertIn("official timeline", result["article_text"])
         self.assertEqual(result["extraction_method"], "jina-reader")
         self.assertGreaterEqual(len(result["article_text"]), 1500)
+        self.assertTrue(pipeline._is_substantive_article_text(result["article_text"]))
         self.assertEqual(get.call_args_list[1].args[0],
                          "https://r.jina.ai/https://publisher.example/story")
 
@@ -1162,7 +1215,8 @@ class TopicTests(unittest.TestCase):
                 "summary": "A short feed summary only.",
                 "publisher": "Example Publisher",
             })
-        self.assertEqual(result["article_text"], "A short feed summary only.")
+        self.assertEqual(result["article_text"], "")
+        self.assertEqual(result["summary"], "A short feed summary only.")
         self.assertNotIn("extraction_method", result)
 
     def test_astrotobby_source_pool_contains_requested_publishers_and_video_refs(self):
@@ -1250,17 +1304,26 @@ class SourceDiscoveryTests(unittest.TestCase):
             "publisher": "Associated Press",
             "published_at": now,
         }
+        third_report = {
+            "title": "Famous actor reveals major new film details",
+            "url": "https://bbc.example/story",
+            "summary": "C" * 400,
+            "publisher": "BBC",
+            "published_at": now,
+        }
 
         def fake_feed(query):
             if '"Famous actor announces major new film"' in query:
-                return [dict(corroborating)]
+                return [dict(corroborating), dict(third_report)]
             if "entertainment OR film" in query:
                 return [dict(lead)]
             return []
 
         def fake_enrich(row):
             result = dict(row)
-            result["article_text"] = (row.get("summary") or "") + (" independently verified full-text reporting detail." * 90)
+            result["article_text"] = substantive_test_report(
+                "Famous actor major new film announced independently by " + row.get("publisher", "")
+            )
             return result
 
         with patch.object(pipeline, "publisher_feeds", return_value=[]):
@@ -1271,8 +1334,11 @@ class SourceDiscoveryTests(unittest.TestCase):
                             selected_lead, sources = pipeline.discover("astrotobby", [])
 
         self.assertEqual(selected_lead["title"], lead["title"])
-        self.assertGreaterEqual(len(sources), 2)
-        self.assertEqual({source["publisher"] for source in sources}, {"CNN", "Associated Press"})
+        self.assertGreaterEqual(len(sources), 3)
+        self.assertEqual(
+            {source["publisher"] for source in sources},
+            {"CNN", "Associated Press", "BBC"},
+        )
 class LedgerMergeTests(unittest.TestCase):
     def test_concurrent_workers_keep_both_independent_jobs(self):
         remote = {
