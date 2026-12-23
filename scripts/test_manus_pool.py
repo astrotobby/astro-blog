@@ -285,6 +285,7 @@ class ManusAccountTests(unittest.TestCase):
             and str(call[3].get("title", "")).startswith("Longform narration draft")
         )
         self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
+            self.assertIn("SOURCE S8", writer_request["message"]["content"])
 
 
     def test_four_account_ensemble_runs_four_roles_and_tracks_credits(self):
@@ -493,12 +494,14 @@ class ManusAccountTests(unittest.TestCase):
         )
         self.assertLess(len(revision_request["message"]["content"].split()), 4500)
         self.assertIn("COMPLETE PREVIOUS NARRATION", revision_request["message"]["content"])
+        self.assertIn("VERIFIED SOURCE EXCERPTS:", revision_request["message"]["content"])
+        self.assertIn("Example Publisher", revision_request["message"]["content"])
         self.assertTrue(any(
-            key.endswith(":script-expansion:1")
+            key.endswith(":script-expansion:v2:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:1:1")
+            key.endswith(":engagement-expansion:v2:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
