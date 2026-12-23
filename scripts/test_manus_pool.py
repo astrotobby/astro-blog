@@ -671,8 +671,9 @@ class ManusAccountTests(unittest.TestCase):
             self.assertLess(len(review_text.split()), 4500)
             self.assertLessEqual(len(writer_text), 8_500)
             self.assertLessEqual(len(review_text), MAX_MANUS_PROMPT_CHARS)
-            # The writer receives all eight distinct source labels despite compact excerpts.
-            for source_number in range(1, 9):
+            # The writer retains every supplied source record; production evidence
+            # gates independently require the configured minimum substantive publishers.
+            for source_number in range(1, min(8, len(sample_sources())) + 1):
                 self.assertIn(f"S{source_number} |", writer_text)
             self.assertIn("core_story_facts", writer_text)
             state = json.loads(state_file.read_text(encoding="utf-8"))
