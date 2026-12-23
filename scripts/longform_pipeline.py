@@ -406,12 +406,36 @@ def _age(item, now=None):
         return 99999
 
 
+def _named_entity_pairs(title):
+    """Extract adjacent title-cased name pairs to identify alternate headlines for one story."""
+    words = re.findall(r"\b[A-Z][A-Za-z0-9’'-]{2,}\b", str(title or ""))
+    words = [re.sub(r"[’']s$", "", word, flags=re.IGNORECASE) for word in words]
+    ignored = {
+        "new york", "los angeles", "united states", "united kingdom",
+        "white house", "the guardian", "the new", "the hollywood",
+        "hollywood reporter", "associated press", "prime minister",
+        "social media", "breaking news",
+    }
+    pairs = {
+        f"{left} {right}".casefold()
+        for left, right in zip(words, words[1:])
+    }
+    return pairs - ignored
+
+
 def _matches_used_topic(title, used_titles, threshold=0.55):
-    """Reject a previously attempted story even when a publisher changes its headline."""
+    """Reject duplicate story clusters, including changed headlines about the same named entity."""
     candidate=str(title or "").strip()
     if not candidate:
         return False
-    return any(similarity(candidate, str(old or "")) >= threshold for old in (used_titles or []))
+    candidate_entities = _named_entity_pairs(candidate)
+    for old in used_titles or []:
+        previous = str(old or "")
+        if similarity(candidate, previous) >= threshold:
+            return True
+        if candidate_entities & _named_entity_pairs(previous):
+            return True
+    return False
 
 
 def _is_expired_promotional_event(item, now=None):

@@ -601,10 +601,23 @@ class ManusPool:
         max_words: int = 1300,
     ) -> dict[str, Any]:
         """Run the four editorial roles on two to four eligible Manus Lite accounts."""
+        # Assign stable source IDs to the strongest publisher reporting first.
+        # Discovery can return more than ten reports; a positional slice could hide
+        # the substantive full-text articles behind short feed summaries.
+        # Every role and the citation mapper below uses this exact ordered list.
+        evidence_sources = sorted(
+            sources,
+            key=lambda source: (
+                len(str(source.get("article_text") or "").strip()) >= MIN_SUBSTANTIVE_SOURCE_CHARS,
+                len(str(source.get("article_text") or "").strip()),
+                len(str(source.get("summary") or "").strip()),
+            ),
+            reverse=True,
+        )[:10]
         evidence_rows = []
         # Keep eight independent publishers visible to Manus while bounding the
         # source-outline request well below the API's estimated 5k-token ceiling.
-        for index, source in enumerate(sources[:8], 1):
+        for index, source in enumerate(evidence_sources[:8], 1):
             text_value = re.sub(
                 r"\s+", " ", str(source.get("article_text") or source.get("summary") or "")
             ).strip()[:420]
@@ -703,7 +716,7 @@ class ManusPool:
         # independent reporting, but use compact, complete rows. This keeps the
         # Manus task message comfortably below the 5,000 estimated-token ceiling.
         audit_rows = []
-        for index, source in enumerate(sources[:10], 1):
+        for index, source in enumerate(evidence_sources[:10], 1):
             compact_text = re.sub(
                 r"\s+", " ",
                 str(source.get("article_text") or source.get("summary") or ""),
@@ -723,7 +736,7 @@ class ManusPool:
         # Give recovery up to 850 characters per publisher while retaining source
         # identity and keeping the entire Manus task below its local input ceiling.
         recovery_rows = []
-        for index, source in enumerate(sources[:10], 1):
+        for index, source in enumerate(evidence_sources[:10], 1):
             recovery_text = re.sub(
                 r"\s+", " ",
                 str(source.get("article_text") or source.get("summary") or ""),
@@ -908,9 +921,9 @@ class ManusPool:
                         )
                     )
                 for source_id in source_ids:
-                    if not 1 <= source_id <= min(10, len(sources)):
+                    if not 1 <= source_id <= len(evidence_sources):
                         continue
-                    source = sources[source_id - 1]
+                    source = evidence_sources[source_id - 1]
                     host = urllib.parse.urlparse(str(source.get("url") or "")).netloc.casefold()
                     publisher = re.sub(
                         r"[^a-z0-9]+", " ", str(source.get("publisher") or "").casefold()
@@ -927,7 +940,7 @@ class ManusPool:
             cited_sources = set().union(*fact_sources.values()) if fact_sources else set()
             substantive_publishers = set()
             for source_id in cited_sources:
-                source = sources[source_id - 1]
+                source = evidence_sources[source_id - 1]
                 if len(str(source.get("article_text") or "").strip()) < MIN_SUBSTANTIVE_SOURCE_CHARS:
                     continue
                 host = urllib.parse.urlparse(str(source.get("url") or "")).netloc.casefold()
@@ -1021,7 +1034,7 @@ class ManusPool:
         # Give the long-form writer six compact source excerpts plus bounded summaries,
         # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
         writer_sources = []
-        for index, source in enumerate(sources[:8], 1):
+        for index, source in enumerate(evidence_sources[:8], 1):
             excerpt = _clip(source.get("article_text") or source.get("summary") or "", 300)
             writer_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 50)} | "
@@ -1031,7 +1044,7 @@ class ManusPool:
             )
         writer_evidence = "\n\n".join(writer_sources)[:3900]
         review_sources = []
-        for index, source in enumerate(sources[:6], 1):
+        for index, source in enumerate(evidence_sources[:6], 1):
             review_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 38)} | "
                 f"{_clip(source.get('title'), 75)} | "
@@ -1039,7 +1052,7 @@ class ManusPool:
             )
         review_evidence = "\n".join(review_sources)[:1800]
         revision_sources = []
-        for index, source in enumerate(sources[:4], 1):
+        for index, source in enumerate(evidence_sources[:4], 1):
             revision_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 32)} | "
                 f"{_clip(source.get('article_text') or source.get('summary') or '', 75)}"
