@@ -697,6 +697,7 @@ class FootageBriefTests(unittest.TestCase):
                 patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
                 patch.object(generate_video, "_search_cache", None),
                 patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
                 patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
                 patch.object(generate_video.requests, "get", side_effect=[RateLimited(), Success()]) as request_get,
             ):
