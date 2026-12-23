@@ -1,4 +1,4 @@
-"""End-to-end 8–15-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
+"""End-to-end 5–10-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
 from __future__ import annotations
 import argparse, email.utils, hashlib, html, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
