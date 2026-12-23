@@ -18,6 +18,8 @@ from manus_pool import (
     ManusTaskWaiting,
     MAX_MANUS_PROMPT_CHARS,
     PROFILE,
+    build_outline_from_source_audit,
+    _is_inline_source_visibility_error,
 )
 
 
@@ -817,6 +819,49 @@ class ManusAccountTests(unittest.TestCase):
             with self.assertRaises(ManusSubmissionUnknown):
                 pool._run_task(*args)
         self.assertEqual(session.created, 1)
+
+
+    def test_source_audit_outline_fallback_builds_five_cited_movements(self):
+        audit = {
+            "core_story_facts": [
+                "Robert Bell, founding member and bassist of The Blue Nile, has died. [S1; S2]",
+                "Bell was 74, according to two independent reports. [S3; S4]",
+                "The reports place his death before publication. [S2]",
+                "Bandmates confirmed the death in a public statement. [S1; S3]",
+                "Tributes describe his influence on the band's early sound. [S4; S5]",
+                "Reports identify his role as bassist and co-founder. [S1; S5]",
+            ],
+            "chronology": ["The death was reported in the latest coverage. [S1]"],
+            "critical_context": ["The exact date and cause of death are not established in the supplied reports."],
+            "conflicts_or_unknowns": [],
+        }
+        outline = build_outline_from_source_audit(audit, "Tributes paid after Robert Bell's death")
+        self.assertEqual(outline["hook"], audit["core_story_facts"][0])
+        self.assertEqual(len(outline["movements"]), 5)
+        self.assertTrue(all("[S" in movement for movement in outline["movements"]))
+        self.assertIn("unknown", outline["payoff"].casefold())
+        self.assertEqual(len(outline["avoid_repeating"]), 3)
+
+    def test_source_audit_outline_fallback_refuses_thin_or_uncited_audits(self):
+        with self.assertRaisesRegex(ManusQualityError, "fewer than six"):
+            build_outline_from_source_audit(
+                {"core_story_facts": ["Only one fact. [S1]"]},
+                "A thin story",
+            )
+        uncited = {"core_story_facts": [f"Uncited fact {i}" for i in range(8)]}
+        with self.assertRaisesRegex(ManusQualityError, "fewer than six"):
+            build_outline_from_source_audit(uncited, "An uncited story")
+
+    def test_inline_source_visibility_error_is_specific(self):
+        self.assertTrue(_is_inline_source_visibility_error(
+            ManusPoolError(
+                "Manus structured output failed: The visible message contains the lead-story "
+                "description but not the source reports themselves."
+            )
+        ))
+        self.assertFalse(_is_inline_source_visibility_error(
+            ManusPoolError("Manus task timed out after 420 seconds")
+        ))
 
     def test_task_create_sends_source_as_explicit_visible_text_part(self):
         session = FakeSession(1, result=sample_results()[1])
