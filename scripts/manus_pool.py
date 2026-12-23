@@ -1193,15 +1193,19 @@ class ManusPool:
             f"VERIFIED SOURCE EXCERPTS:\n{review_evidence}\n\n"
             f"COMPLETE DRAFT NARRATION ({word_count} words):\n{narration}"
         )
-        if "final-review" not in role_accounts:
-            review_candidates = sorted(
-                eligible,
-                key=lambda account: (
-                    -account.available_credits().total,
-                    account.account_number,
-                ),
+        # Refresh live balances after source audit, outline and script drafting.
+        # A short audit can still consume more credits than an account initially
+        # has; never pin the final review to a now-exhausted low-balance account.
+        review_candidates = self._eligible_accounts()
+        writer_account = role_accounts["script-draft"].account_number
+        review_candidates.sort(
+            key=lambda account: (
+                account.account_number == writer_account,
+                -account.available_credits().total,
+                account.account_number,
             )
-            role_accounts["final-review"] = review_candidates[0]
+        )
+        role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
             f"{base}:final-review:v7",
