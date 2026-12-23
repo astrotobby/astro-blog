@@ -82,7 +82,7 @@ class ManusEngagementReviewTests(unittest.TestCase):
         account_number, task_key, title, prompt, schema = pool.calls[0]
         self.assertEqual(account_number, 1)
         self.assertTrue(task_key.endswith(":engagement-review:v1:2"))
-        self.assertIn("revised narration", title.lower())
+        self.assertIn("engagement re-review 2", title.lower())
         self.assertIn("REVISED NARRATION:", prompt)
         self.assertIn("substantive report", prompt)
         self.assertIn("unsupported_claims", schema["required"])
