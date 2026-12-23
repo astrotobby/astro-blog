@@ -1026,7 +1026,7 @@ class TopicTests(unittest.TestCase):
             raise_for_status=lambda: None,
         )
         rpc_response = SimpleNamespace(
-            text=")]}'\\n\\n" + json.dumps(rpc_payload),
+            text=")]}'" + "\n\n" + json.dumps(rpc_payload),
             raise_for_status=lambda: None,
         )
         pipeline._GOOGLE_NEWS_RESOLUTION_CACHE.clear()
