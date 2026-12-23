@@ -665,10 +665,16 @@ class ManusAccountTests(unittest.TestCase):
             review_request = next(
                 call[3] for call in accounts[2].session.calls if call[1].endswith("/task.create")
             )
-            self.assertLess(len(visible_prompt_text(writer_request).split()), 4500)
-            self.assertLess(len(visible_prompt_text(review_request).split()), 4500)
-            self.assertLessEqual(len(visible_prompt_text(writer_request)), MAX_MANUS_PROMPT_CHARS)
-            self.assertLessEqual(len(visible_prompt_text(review_request)), MAX_MANUS_PROMPT_CHARS)
+            writer_text = visible_prompt_text(writer_request)
+            review_text = visible_prompt_text(review_request)
+            self.assertLess(len(writer_text.split()), 3000)
+            self.assertLess(len(review_text.split()), 4500)
+            self.assertLessEqual(len(writer_text), 8_500)
+            self.assertLessEqual(len(review_text), MAX_MANUS_PROMPT_CHARS)
+            # The writer receives all eight distinct source labels despite compact excerpts.
+            for source_number in range(1, 9):
+                self.assertIn(f"S{source_number} |", writer_text)
+            self.assertIn("core_story_facts", writer_text)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(len(state["tasks"]), 4)
             for number, account in enumerate(accounts, 1):
