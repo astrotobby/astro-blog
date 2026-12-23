@@ -1000,12 +1000,14 @@ def discover(channel,used_titles):
                     publisher_domain=_publisher_root_domain(publisher) if "." in publisher else ""
                     host=_publisher_root_domain(row.get("publisher_url") or row["url"])
                     identity=publisher_domain or publisher or host or row["url"]
-                # Syndicated stories often appear under several station subdomains.
-                # Keep one copy of a near-identical headline in the evidence bundle.
+                # Known syndicated subdomains are already collapsed by publisher root.
+                # Only drop a cross-domain row when its normalized headline is an exact
+                # duplicate; similar headlines from different publishers are valuable
+                # independent corroboration and must remain in the evidence bundle.
                 normalized_title=re.sub(r"[^a-z0-9]+"," ",str(row.get("title") or "").casefold()).strip()
                 if not normalized_title or identity in seen:
                     continue
-                if any(similarity(normalized_title, old_title) >= 0.95 for old_title in seen_titles):
+                if normalized_title in seen_titles:
                     continue
                 seen.add(identity)
                 seen_titles.append(normalized_title)
