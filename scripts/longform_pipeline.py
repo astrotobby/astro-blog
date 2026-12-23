@@ -1246,7 +1246,6 @@ FREE_OPENCODE_MODEL_IDS = frozenset({
     # Big Pickle is free but its model ID does not carry a "-free" suffix.
     "opencode/big-pickle",
     "opencode/muse-ember-1.1-free",
-    "opencode/tidepool-alpha-free",
     "opencode/iceman-free",
     "opencode/deepseek-v4.1-flash-free",
     "opencode/flint-v1.1-free",
@@ -1288,7 +1287,7 @@ def _generate_with_free_opencode(prompt, system=""):
         return ""
     configured_models=_free_opencode_model_ids(env(
         "OPENCODE_FALLBACK_MODELS",
-        "opencode/deepseek-v4.1-flash-free,opencode/hy4-flash-free,opencode/big-pickle,opencode/mimo-v2.6-flash-free,opencode/tidepool-alpha-free,opencode/muse-ember-1.1-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free,opencode/subq-savant-1.4-free,opencode/iceman-free,opencode/flint-v1.1-free",
+        "opencode/deepseek-v4.1-flash-free,opencode/muse-ember-1.1-free,opencode/hy4-flash-free,opencode/big-pickle,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free,opencode/subq-savant-1.4-free,opencode/iceman-free,opencode/flint-v1.1-free",
     ))
     preferred=env("OPENCODE_PRODUCTION_MODEL","").strip()
     models=[]
