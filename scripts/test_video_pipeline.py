@@ -1271,17 +1271,31 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 "source_url": "https://coverr.co/static-specific",
                 "query": "robotics assembly",
             }]
-            broader_pool = [{
-                "id": "coverr:moving-general",
-                "provider": "Coverr",
-                "creator": "Creator B",
-                "score": 0.95,
-                "url": "https://example.test/moving-general.mp4",
-                "source_url": "https://coverr.co/moving-general",
-                "query": "robotics",
-            }]
+            broader_pool = [
+                {
+                    "id": "coverr:static-specific",
+                    "provider": "Coverr",
+                    "creator": "Creator A",
+                    "score": 1.0,
+                    "url": "https://example.test/static-specific.mp4",
+                    "source_url": "https://coverr.co/static-specific",
+                    "query": "robotics",
+                },
+                {
+                    "id": "coverr:moving-general",
+                    "provider": "Coverr",
+                    "creator": "Creator B",
+                    "score": 0.95,
+                    "url": "https://example.test/moving-general.mp4",
+                    "source_url": "https://coverr.co/moving-general",
+                    "query": "robotics",
+                },
+            ]
+
+            downloaded_ids = []
 
             def download(candidate, destination, timeout_seconds=None):
+                downloaded_ids.append(candidate["id"])
                 Path(destination).write_bytes(b"x" * 12_000)
                 return True
 
@@ -1319,6 +1333,11 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertEqual(source["motion_score"], 3.4)
             self.assertTrue(Path(asset).is_file())
             self.assertIn("coverr:static-specific", used_clips)
+            # The same Coverr ID appeared twice across variants, but was only
+            # downloaded and motion-scored once.
+            self.assertEqual(downloaded_ids, [
+                "coverr:static-specific", "coverr:moving-general",
+            ])
 
     def test_stock_video_search_never_relaxes_global_history_blocklist(self):
         from pathlib import Path
