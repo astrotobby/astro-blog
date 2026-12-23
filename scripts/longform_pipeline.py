@@ -1266,7 +1266,7 @@ def _free_opencode_model_ids(configured: str) -> list[str]:
         candidate = raw.strip()
         if not candidate:
             continue
-        if candidate.casefold() in FREE_OPENCODE_MODEL_IDS:
+        if candidate in FREE_OPENCODE_MODEL_IDS:
             if candidate not in accepted:
                 accepted.append(candidate)
         else:
@@ -1292,7 +1292,7 @@ def _generate_with_free_opencode(prompt, system=""):
     ))
     preferred=env("OPENCODE_PRODUCTION_MODEL","").strip()
     models=[]
-    if preferred and preferred.casefold() in FREE_OPENCODE_MODEL_IDS:
+    if preferred and preferred in FREE_OPENCODE_MODEL_IDS:
         models.append(preferred)
     models.extend(model for model in configured_models if model not in models)
     max_models=max(1,min(int(env("OPENCODE_MAX_FREE_MODEL_ATTEMPTS","3")),5))
