@@ -835,10 +835,11 @@ class ManusPool:
 
         supported_facts, distinct_facts = _count_distinct_supported_facts(source_audit)
         if len(distinct_facts) < 5:
-            log(
+            print(
                 "Manus source audit returned only "
                 f"{len(distinct_facts)} distinct facts; retrying once with the expanded "
-                "publisher evidence bundle on a second idle Manus account."
+                "publisher evidence bundle using an idle Manus account.",
+                flush=True,
             )
             recovery_prompt = (
                 "ROLE: SOURCE AUDIT RECOVERY EDITOR\n"
