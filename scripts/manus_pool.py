@@ -1233,27 +1233,31 @@ class ManusPool:
                 f"Evidence excerpt: {excerpt}"
             )
         writer_evidence = "\n\n".join(writer_sources)[:3900]
+        # Review and rewrite models need enough verbatim reporting to distinguish
+        # supported production facts from speculation. The previous 110/75-character
+        # excerpts hid key details and caused repeated false-positive weaknesses.
         review_sources = []
-        for index, source in enumerate(evidence_sources[:6], 1):
+        for index, source in enumerate(evidence_sources[:8], 1):
             review_sources.append(
-                f"S{index} | {_clip(source.get('publisher'), 38)} | "
-                f"{_clip(source.get('title'), 75)} | "
-                f"{_clip(source.get('article_text') or source.get('summary') or '', 110)}"
+                f"S{index} | {_clip(source.get('publisher'), 40)} | "
+                f"{_clip(source.get('title'), 90)} | "
+                f"{_clip(source.get('article_text') or source.get('summary') or '', 220)}"
             )
-        review_evidence = "\n".join(review_sources)[:1800]
+        review_evidence = "\n".join(review_sources)[:3200]
         revision_sources = []
-        for index, source in enumerate(evidence_sources[:4], 1):
+        for index, source in enumerate(evidence_sources[:8], 1):
             revision_sources.append(
-                f"S{index} | {_clip(source.get('publisher'), 32)} | "
-                f"{_clip(source.get('article_text') or source.get('summary') or '', 75)}"
+                f"S{index} | {_clip(source.get('publisher'), 34)} | "
+                f"{_clip(source.get('title'), 72)} | "
+                f"{_clip(source.get('article_text') or source.get('summary') or '', 180)}"
             )
-        revision_evidence = "\n".join(revision_sources)[:520]
+        revision_evidence = "\n".join(revision_sources)[:2600]
         compact_audit = {
-            "supported_facts": [_clip(x, 180) for x in source_audit.get("supported_facts", [])[:8]],
-            "core_story_facts": [_clip(x, 180) for x in source_audit.get("core_story_facts", [])[:8]],
-            "chronology": [_clip(x, 145) for x in source_audit.get("chronology", [])[:5]],
+            "supported_facts": [_clip(x, 175) for x in source_audit.get("supported_facts", [])[:8]],
+            "core_story_facts": [_clip(x, 190) for x in source_audit.get("core_story_facts", [])[:8]],
+            "chronology": [_clip(x, 150) for x in source_audit.get("chronology", [])[:6]],
             "conflicts_or_unknowns": [_clip(x, 145) for x in source_audit.get("conflicts_or_unknowns", [])[:4]],
-            "critical_context": [_clip(x, 135) for x in source_audit.get("critical_context", [])[:4]],
+            "critical_context": [_clip(x, 140) for x in source_audit.get("critical_context", [])[:4]],
         }
         compact_outline = {
             "hook": _clip(outline.get("hook"), 180),
@@ -1452,7 +1456,7 @@ class ManusPool:
 
         # Manus owns the full edit/re-review loop; do not fall back to OpenCode
         # simply because the first independent review found story-quality defects.
-        for revision_number in range(1, 3):
+        for revision_number in range(1, 5):
             if _review_passes(review):
                 break
             revision_feedback = [
@@ -1481,7 +1485,7 @@ class ManusPool:
             )
             revised = self._run_task(
                 role_accounts["script-draft"].account_number,
-                f"{base}:engagement-revision:v7:{revision_number}",
+                f"{base}:engagement-revision:v8:{revision_number}",
                 f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
                 revision_prompt,
                 revision_schema,
@@ -1526,7 +1530,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:engagement-expansion:v7:{revision_number}:{continuation_number}",
+                    f"{base}:engagement-expansion:v8:{revision_number}:{continuation_number}",
                     f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1577,17 +1581,26 @@ class ManusPool:
             )
             review = self._run_task(
                 role_accounts["final-review"].account_number,
-                f"{base}:engagement-review:v7:{revision_number}",
+                f"{base}:engagement-review:v8:{revision_number}",
                 f"Independent engagement re-review {revision_number} | {lead.get('title')}",
                 next_review_prompt,
                 review_schema,
             )
             review = _normalise_review(review)
+            log(
+                f"Manus independent re-review {revision_number}: "
+                + ", ".join(
+                    f"{key}={review[key]:.1f}/10"
+                    for key in ("hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity", "overall")
+                )
+                + f"; unresolved items={len(review.get('weaknesses') or [])}"
+            )
 
         if not _review_passes(review):
             raise ManusQualityError(
-                "Manus draft did not pass its independent retention/fact gate after two "
+                "Manus draft did not pass its independent retention/fact gate after four "
                 f"revisions (overall={review.get('overall')}; "
+                f"scorecard={{{', '.join(f'{key}={review.get(key)}' for key in ('hook','story_arc','retention','pacing','specificity','payoff','clarity'))}}}; "
                 f"weaknesses={len(review.get('weaknesses') or [])})."
             )
         metadata = {
