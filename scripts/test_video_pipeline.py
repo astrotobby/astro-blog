@@ -483,6 +483,13 @@ class FootageBriefTests(unittest.TestCase):
             "developer laptop",
         )
 
+    def test_coverr_search_variants_broaden_without_combining_primary_and_fallback(self):
+        variants = generate_video._coverr_search_variants(
+            "ftc sues roblox allegedly misleading software developer laptop dramatic close-up, fast movement",
+            "ftc sues roblox allegedly misleading technology office team dramatic close-up, fast movement",
+        )
+        self.assertEqual(variants, ["developer laptop", "laptop", "technology"])
+
     def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
         class FakeResponse:
             status_code = 200
