@@ -1055,9 +1055,14 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     destination = OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
+    # Reserve time for the keyless licensed Commons last-resort search. Without
+    # this reserve, multiple stock searches/download attempts can consume the
+    # entire scene budget before Commons gets a chance to run.
+    commons_reserve = WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 2
+    stock_deadline = deadline - commons_reserve
     queries = [query for query in (meta.get("broll"), meta.get("fallback")) if query]
     for query_index, query in enumerate(dict.fromkeys(queries)):  # preserve order, remove duplicate fallback
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stock_deadline:
             break
         candidates = []
         # Coverr query variants are bounded and cached; fetch enough distinct
@@ -1068,7 +1073,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             # subject term and one category-safe term. Search results (including
             # empty sets) are cached, so the broad fallbacks are reused across scenes.
             for coverr_query in _coverr_search_variants(meta.get("broll"), meta.get("fallback")):
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= stock_deadline:
                     break
                 coverr_candidates = _coverr_video_search(
                     coverr_query, target_w, target_h,
@@ -1087,19 +1092,19 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 # are available for the downstream motion and history filters.
                 if len(fresh_coverr_ids) >= FOOTAGE_MIN_UNIQUE_CANDIDATES:
                     break
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stock_deadline:
             break
         candidates.extend(_pexels_video_search(query, target_w, target_h))
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stock_deadline:
             break
         candidates.extend(_pixabay_video_search(query, target_w, target_h))
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stock_deadline:
             break
         if len(candidates) < FOOTAGE_MIN_UNIQUE_CANDIDATES:
             candidates.extend(_wikimedia_commons_video_search(
                 query, target_w, target_h, excluded_ids=used_clips | recent_ids
             ))
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stock_deadline:
             break
         # The same clip commonly appears in several overlapping Coverr query
         # variants. Deduplicate by provider ID before spending download/motion
@@ -1137,7 +1142,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                    and candidate.get("id") not in recent_ids]
         ordered = fresh + [item for item in relaxed if item not in fresh]
         for position, candidate in enumerate(ordered[:FOOTAGE_MAX_DOWNLOAD_ATTEMPTS]):
-            remaining = deadline - time.monotonic()
+            remaining = stock_deadline - time.monotonic()
             if remaining < 1.0:
                 break
             if _download_candidate(candidate, destination, remaining):
@@ -1189,7 +1194,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 for alt in ordered[position + 1:position + 1 + FOOTAGE_MAX_ALTERNATE_ATTEMPTS]:
                     if alt["id"] in used_clips:
                         continue
-                    remaining = deadline - time.monotonic()
+                    remaining = stock_deadline - time.monotonic()
                     if remaining < 1.0:
                         break
                     if _download_candidate(alt, alt_destination, remaining):
