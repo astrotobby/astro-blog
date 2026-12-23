@@ -701,7 +701,10 @@ class ManusAccountTests(unittest.TestCase):
         short_draft = dict(results[3])
         short_draft["narration"] = " ".join(["verified"] * 612)
         continuation = {"continuation": " ".join(["additional"] * 250)}
-        revised_draft = {"narration": " ".join(["improved"] * 650)}
+        revised_draft = {
+            "narration": " ".join(["improved"] * 650),
+            "title": "An evidence-led story with a corrected headline",
+        }
         revision_continuation = {"continuation": " ".join(["supported"] * 200)}
         sessions = {
             1: FakeSession(1, result_sequence=[
@@ -733,6 +736,7 @@ class ManusAccountTests(unittest.TestCase):
             )
         self.assertEqual(package["word_count"], 850)
         self.assertEqual(package["narration"].split()[0], "improved")
+        self.assertEqual(package["title"], "An evidence-led story with a corrected headline")
         self.assertEqual(package["review"]["overall"], 8.0)
         self.assertEqual(package["manus"]["engagement_revisions"], 1)
         self.assertEqual(package["manus"]["engagement_expansions"], 1)
