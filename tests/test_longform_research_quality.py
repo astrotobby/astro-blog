@@ -102,6 +102,29 @@ class LongformResearchQualityTests(unittest.TestCase):
         self.assertTrue(longform_pipeline._matches_used_topic(previous, [previous]))
         self.assertFalse(longform_pipeline._matches_used_topic(variant, ["A different story about a film director"]))
 
+    def test_rejected_person_story_excludes_related_headline_variants(self):
+        previous = "Clint Eastwood Was the Rare Hollywood Bipartisan — Until He Wasn't"
+        related = [
+            "Donald Trump Pays Tribute to Clint Eastwood By Resharing His Infamous Empty Chair Speech",
+            "Clint Eastwood, who went from leading man to Oscar-winning director, dies at 96",
+            "Dirty Harry to Million Dollar Baby: Watch the highlights of Clint Eastwood's Hollywood career",
+        ]
+        for candidate in related:
+            with self.subTest(candidate=candidate):
+                self.assertTrue(longform_pipeline._matches_used_topic(candidate, [previous]))
+        self.assertFalse(
+            longform_pipeline._matches_used_topic(
+                "Major Xbox outage resolved after gamers were unable to log in and play games",
+                [previous],
+            )
+        )
+        self.assertFalse(
+            longform_pipeline._matches_used_topic(
+                "Bollywood Star Govinda Confirmed for Alliance Season 2",
+                [previous],
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
