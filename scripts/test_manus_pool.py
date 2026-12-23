@@ -46,6 +46,7 @@ class FakeSession:
         self.post_timeout = post_timeout
         self.waiting = waiting
         self.reject_create_once = False
+        self.unexpected_server_errors = 0
         self.structured_error_once = False
         self.headers = {}
         self.calls = []
@@ -74,6 +75,12 @@ class FakeSession:
                 self.reject_create_once = False
                 return FakeResponse(
                     {"error": {"message": "message content must be at most 5000 estimated tokens"}},
+                    status_code=400,
+                )
+            if self.unexpected_server_errors > 0:
+                self.unexpected_server_errors -= 1
+                return FakeResponse(
+                    {"error": {"message": "unexpected error from node server"}},
                     status_code=400,
                 )
             return FakeResponse({"ok": True, "task_id": f"task-{self.account_number}-{self.created}"})
@@ -220,6 +227,53 @@ def sample_results():
             "repeated_ideas": [],
         },
     }
+
+
+class ManusTaskCreateRetryTests(unittest.TestCase):
+    def test_retries_explicit_node_server_400_then_creates_once(self):
+        session = FakeSession(1)
+        session.unexpected_server_errors = 1
+        delays = []
+        account = ManusAccount(
+            1,
+            "private-test-key",
+            session=session,
+            sleep=delays.append,
+            monotonic=lambda: 0,
+        )
+        task_id = account.create_task(
+            "A test narration task",
+            "Write a short source-grounded narration.",
+            {
+                "type": "object",
+                "properties": {"narration": {"type": "string"}},
+                "required": ["narration"],
+                "additionalProperties": False,
+            },
+        )
+        self.assertEqual(task_id, "task-1-2")
+        self.assertEqual(session.created, 2)
+        self.assertEqual(delays, [2])
+
+    def test_does_not_retry_definitive_prompt_size_rejection(self):
+        session = FakeSession(1)
+        session.reject_create_once = True
+        delays = []
+        account = ManusAccount(
+            1,
+            "private-test-key",
+            session=session,
+            sleep=delays.append,
+            monotonic=lambda: 0,
+        )
+        with self.assertRaisesRegex(ManusTaskRejected, "5000 estimated tokens"):
+            account.create_task(
+                "A test narration task",
+                "An oversized request",
+                {"type": "object"},
+            )
+        self.assertEqual(session.created, 1)
+        self.assertEqual(delays, [])
 
 
 class ManusStructuredOutputRecoveryTests(unittest.TestCase):
