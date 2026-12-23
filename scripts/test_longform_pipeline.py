@@ -1008,6 +1008,60 @@ class TopicTests(unittest.TestCase):
             0.2,
         )
 
+
+    def test_gdelt_feed_maps_only_article_metadata_not_snippets(self):
+        payload = {
+            "articles": [{
+                "url": "https://www.bbc.co.uk/news/entertainment-arts-123",
+                "title": "A verified entertainment development",
+                "domain": "www.bbc.co.uk",
+                "seendate": "20261222T181500Z",
+            }],
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: payload,
+        )
+        with patch.object(pipeline.requests, "get", return_value=response) as get:
+            rows = pipeline.gdelt_feed(
+                '(film OR entertainment) sourcelang:english',
+                timespan="3d",
+                max_records=10,
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["publisher"], "bbc.co.uk")
+        self.assertEqual(rows[0]["published_at"], "2026-12-22T18:15:00+00:00")
+        self.assertEqual(rows[0]["article_text"], "")
+        self.assertEqual(rows[0]["summary"], "")
+        self.assertEqual(rows[0]["source_provider"], "gdelt-doc")
+        self.assertEqual(get.call_args.args[0], "https://api.gdeltproject.org/api/v2/doc/doc")
+        self.assertEqual(get.call_args.kwargs["params"]["mode"], "ArtList")
+        self.assertEqual(get.call_args.kwargs["params"]["timespan"], "3d")
+
+    def test_gdelt_feed_fails_open_when_free_index_is_unavailable(self):
+        with patch.object(pipeline.requests, "get", side_effect=RuntimeError("rate limited")):
+            self.assertEqual(pipeline.gdelt_feed("entertainment", timespan="3d"), [])
+
+    def test_person_name_only_overlap_does_not_join_unrelated_story_clusters(self):
+        lead = "Clint Eastwood Was the Rare Hollywood Bipartisan"
+        obituary = "Clint Eastwood dies at 96 after a long Hollywood career"
+        political_profile = "Clint Eastwood's rare bipartisan political career"
+        self.assertFalse(pipeline._is_strong_topic_match(lead, obituary))
+        self.assertTrue(pipeline._is_strong_topic_match(lead, political_profile))
+
+        rows = [
+            {
+                "title": obituary,
+                "article_text": substantive_test_report("Clint Eastwood death and Hollywood career retrospective"),
+            },
+            {
+                "title": political_profile,
+                "article_text": substantive_test_report("Clint Eastwood rare bipartisan political career and Republican convention history"),
+            },
+        ]
+        self.assertFalse(pipeline._source_matches_lead_topic(lead, rows[0], rows))
+        self.assertTrue(pipeline._source_matches_lead_topic(lead, rows[1], rows))
+
     def test_article_parser_extracts_visible_paragraphs_and_ignores_scripts(self):
         parser = pipeline.ArticleText()
         parser.feed(
@@ -1045,6 +1099,32 @@ class TopicTests(unittest.TestCase):
         self.assertFalse(pipeline._is_substantive_article_text(repeated))
         distinct = substantive_test_report("Clint Eastwood bipartisan political history")
         self.assertTrue(pipeline._is_substantive_article_text(distinct))
+
+    def test_normalized_generic_announcement_verb_does_not_hide_shared_topic_terms(self):
+        lead_title = "Daniel Radcliffe announces major new fantasy film"
+        rows = [
+            {
+                "title": lead_title,
+                "publisher": "CNN",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by CNN"),
+            },
+            {
+                "title": "Daniel Radcliffe reveals details of a major new fantasy film",
+                "publisher": "Associated Press",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by Associated Press"),
+            },
+            {
+                "title": "Daniel Radcliffe confirms new fantasy film announcement",
+                "publisher": "BBC",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by BBC"),
+            },
+        ]
+        self.assertIn("announc", pipeline._topic_tokens(lead_title))
+        self.assertIn("announc", pipeline.TOPIC_GENERIC_TERMS)
+        self.assertTrue(all(
+            pipeline._source_matches_lead_topic(lead_title, row, rows)
+            for row in rows
+        ))
 
     def test_same_person_overlap_does_not_count_as_topic_relevance(self):
         lead_title = "Donald Trump pays tribute to Clint Eastwood by resharing his infamous empty chair speech"
@@ -1291,21 +1371,21 @@ class SourceDiscoveryTests(unittest.TestCase):
     def test_targeted_headline_search_finds_second_independent_report(self):
         now = datetime.now(timezone.utc).isoformat()
         lead = {
-            "title": "Famous actor announces major new film",
+            "title": "Daniel Radcliffe announces major new fantasy film",
             "url": "https://cnn.example/story",
             "summary": "A" * 400,
             "publisher": "CNN",
             "published_at": now,
         }
         corroborating = {
-            "title": "Major new film announced by famous actor",
+            "title": "Daniel Radcliffe reveals details of a major new fantasy film",
             "url": "https://ap.example/story",
             "summary": "B" * 400,
             "publisher": "Associated Press",
             "published_at": now,
         }
         third_report = {
-            "title": "Famous actor reveals major new film details",
+            "title": "Daniel Radcliffe confirms new fantasy film announcement",
             "url": "https://bbc.example/story",
             "summary": "C" * 400,
             "publisher": "BBC",
@@ -1313,7 +1393,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         }
 
         def fake_feed(query):
-            if '"Famous actor announces major new film"' in query:
+            if '"Daniel Radcliffe announces major new fantasy film"' in query:
                 return [dict(corroborating), dict(third_report)]
             if "entertainment OR film" in query:
                 return [dict(lead)]
@@ -1322,7 +1402,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         def fake_enrich(row):
             result = dict(row)
             result["article_text"] = substantive_test_report(
-                "Famous actor major new film announced independently by " + row.get("publisher", "")
+                "Daniel Radcliffe fantasy film project announced independently by " + row.get("publisher", "")
             )
             return result
 
@@ -1331,7 +1411,8 @@ class SourceDiscoveryTests(unittest.TestCase):
                 with patch.object(pipeline, "youtube_channel_uploads_feed", return_value=[]):
                     with patch.object(pipeline, "feed", side_effect=fake_feed):
                         with patch.object(pipeline, "enrich", side_effect=fake_enrich):
-                            selected_lead, sources = pipeline.discover("astrotobby", [])
+                            with patch.object(pipeline, "gdelt_feed", return_value=[]):
+                                selected_lead, sources = pipeline.discover("astrotobby", [])
 
         self.assertEqual(selected_lead["title"], lead["title"])
         self.assertGreaterEqual(len(sources), 3)
