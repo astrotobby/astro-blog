@@ -3070,8 +3070,9 @@ def _source_credits(sources):
             creator_url = source.get("creator_url") or ""
             creator_credit = f"{creator} ({creator_url})" if creator_url else creator
             media_label = "video" if is_video else "image"
+            provider_label = "Wikimedia Commons" if is_video else provider
             credits.append(
-                f"{provider} {media_label}: {title} - {creator_credit}; source: {source_url}; "
+                f"{provider_label} {media_label}: {title} - {creator_credit}; source: {source_url}; "
                 f"license: {license_label} {license_url}".strip()
             )
         else:
