@@ -340,6 +340,58 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
+    def test_manus_engagement_revision_gets_explicit_repetition_cleanup_instructions(self):
+        narration = " ".join(["A complete supported sentence."] * 1800)
+        revised = " ".join(["A sharper supported sentence."] * 1800)
+        calls = []
+        class FakePool:
+            def _eligible_accounts(self):
+                return [SimpleNamespace(account_number=2, label="account-2")]
+            def _run_task(self, account_number, task_key, title, prompt, schema):
+                calls.append((account_number, task_key, title, prompt, schema))
+                return {"narration": revised}
+        review = {
+            "hook": 8.0, "story_arc": 7.5, "retention": 7.5, "pacing": 6.5,
+            "specificity": 8.0, "payoff": 7.5, "clarity": 8.0, "overall": 7.0,
+            "weaknesses": [
+                "Delete repeated restatements of the Seattle arena readiness versus Las Vegas site uncertainty contrast."
+            ],
+        }
+        result = pipeline.revise_narrative_with_manus(
+            FakePool(),
+            "astrotobby",
+            {"title": "A sourced NBA expansion story", "url": "https://example.com/lead"},
+            [{
+                "title": "League reports arena and expansion timeline",
+                "publisher": "Example Publisher",
+                "url": "https://example.com/report",
+                "article_text": "The league confirmed the next expansion milestone and described the arena review process. " * 40,
+            }],
+            narration,
+            review,
+            1,
+        )
+        self.assertEqual(result, revised)
+        self.assertEqual(len(calls), 1)
+        account_number, task_key, _title, prompt, schema = calls[0]
+        self.assertEqual(account_number, 2)
+        self.assertTrue(task_key.endswith(":engagement-revision:1"))
+        self.assertIn("MANDATORY REPETITION CONTROL", prompt)
+        self.assertIn("keep one complete explanation", prompt)
+        self.assertIn("DELETE every redundant restatement", prompt)
+        self.assertIn("Seattle arena readiness versus Las Vegas site uncertainty", prompt)
+        self.assertEqual(schema["required"], ["narration"])
+        self.assertLess(len(prompt.split()), 4500)
+
+    def test_manus_engagement_revision_returns_none_when_no_account_is_eligible(self):
+        class EmptyPool:
+            def _eligible_accounts(self):
+                return []
+        self.assertIsNone(pipeline.revise_narrative_with_manus(
+            EmptyPool(), "astrotobby", {"title": "A story", "url": "https://example.com"},
+            [], "narration", {"weaknesses": []}, 1
+        ))
+
     def test_later_revision_rebuilds_story_and_normalizes_whitespace(self):
         generated = ("spoken " * 1800).replace(" ", "\n  ", 35)
         review = {
