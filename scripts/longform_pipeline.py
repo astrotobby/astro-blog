@@ -2813,7 +2813,7 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             raise RuntimeError(f"Visual integrity gate: scene asset {index} has no stable ID or visual fingerprint")
         provider = str(asset.get("provider") or "").strip().casefold()
         media_type = str(asset.get("media_type") or "").strip().casefold()
-        if require_motion and (provider not in {"coverr", "pexels", "pixabay"} or media_type != "video"):
+        if require_motion and (provider not in {"coverr", "pexels", "pixabay", "wikimedia commons video"} or media_type != "video"):
             raise RuntimeError(
                 "Motion-quality gate: every scene must be unique real moving stock footage; "
                 "AI-generated scenes, static images and motion-graphic substitutes are forbidden. "
