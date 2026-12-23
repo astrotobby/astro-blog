@@ -735,6 +735,54 @@ class ManusAccountTests(unittest.TestCase):
                 )
         self.assertEqual(session.created, 0)
 
+    def test_stale_running_task_list_row_is_reconciled_against_stopped_task_detail(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "task-1-1", "status": "running",
+                     "has_running_background_jobs": False}],
+        )
+        account = ManusAccount(1, "secret", session=session)
+        # FakeSession.task.detail returns stopped with no background work.
+        # The stale task.list row must not block a new sequential editorial role.
+        self.assertEqual(account.active_tasks(), [])
+        self.assertEqual(
+            sum(1 for call in session.calls if call[1].endswith("/task.detail")),
+            1,
+        )
+        self.assertEqual(session.created, 0)
+
+    def test_active_task_detail_still_blocks_a_concurrent_submission(self):
+        session = FakeSession(
+            1,
+            result=sample_results()[1],
+            active=[{"id": "manual-task", "status": "running",
+                     "has_running_background_jobs": False}],
+        )
+        original_request = session.request
+
+        def request_with_running_detail(method, url, params=None, json=None, timeout=None):
+            if url.endswith("/task.detail"):
+                session.calls.append((method, url, params, json, timeout))
+                return FakeResponse({
+                    "ok": True,
+                    "task": {
+                        "id": "manual-task",
+                        "status": "running",
+                        "has_running_background_jobs": False,
+                        "credit_usage": 0,
+                    },
+                })
+            return original_request(method, url, params=params, json=json, timeout=timeout)
+
+        session.request = request_with_running_detail
+        account = ManusAccount(1, "secret", session=session)
+        active = account.active_tasks()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["id"], "manual-task")
+        self.assertEqual(active[0]["status"], "running")
+        self.assertEqual(session.created, 0)
+
     def test_waiting_task_without_background_work_does_not_consume_active_slot(self):
         session = FakeSession(
             1,
