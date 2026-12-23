@@ -719,7 +719,7 @@ class ManusPool:
 
         # The recovery pass is deliberately a different, genuinely expanded
         # evidence pack. The prior implementation accidentally reused the same
-        # 420-character excerpts, so a thin first audit saw no new reporting.
+        # 520-character excerpts, so a thin first audit saw no new reporting.
         # Give recovery up to 850 characters per publisher while retaining source
         # identity and keeping the entire Manus task below its local input ceiling.
         recovery_rows = []
@@ -730,9 +730,9 @@ class ManusPool:
             ).strip()[:850]
             recovery_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:48]} | "
-                f"Published: {str(source.get('published_at') or 'Unknown')[:24]}\\n"
-                f"Headline: {str(source.get('title') or 'Untitled')[:110]}\\n"
-                f"URL: {str(source.get('url') or 'Unknown')[:135]}\\n"
+                f"Published: {str(source.get('published_at') or 'Unknown')[:24]}\n"
+                f"Headline: {str(source.get('title') or 'Untitled')[:110]}\n"
+                f"URL: {str(source.get('url') or 'Unknown')[:135]}\n"
                 f"Expanded report excerpt: {recovery_text}"
             )
         recovery_evidence = "\n\n".join(recovery_rows)[:10_400]
