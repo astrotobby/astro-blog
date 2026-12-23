@@ -775,6 +775,64 @@ class FootageBriefTests(unittest.TestCase):
             credited["description"],
         )
 
+    def test_commons_cc_by_video_attribution_is_added_to_longform_description_once(self):
+        source = {
+            "id": "wikimedia-commons-video:ccby-42",
+            "provider": "Wikimedia Commons Video",
+            "title": "Server room maintenance.webm",
+            "creator": "Camera Operator",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Server_room_maintenance.webm",
+            "license": "by",
+            "license_version": "CC BY 4.0",
+            "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        }
+        package = {"title": "Test", "description": "A concise video description."}
+        credited = longform_pipeline.add_coverr_attribution(package, [source])
+        description = credited["description"]
+        self.assertIn("Video attribution (CC BY):", description)
+        self.assertIn("Server room maintenance.webm", description)
+        self.assertIn("Camera Operator", description)
+        self.assertIn(source["source_url"], description)
+        self.assertIn("CC BY 4.0", description)
+        self.assertIn(source["license_url"], description)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(credited, [source])["description"],
+            description,
+        )
+
+    def test_commons_cc0_video_does_not_add_unnecessary_attribution_block(self):
+        source = {
+            "id": "wikimedia-commons-video:cc0-43",
+            "provider": "Wikimedia Commons Video",
+            "title": "Public domain server room.webm",
+            "creator": "Creator A",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Public_domain_server_room.webm",
+            "license": "cc0",
+            "license_version": "CC0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        }
+        package = {"title": "Test", "description": "A concise video description."}
+        result = longform_pipeline.add_coverr_attribution(package, [source])
+        self.assertEqual(result["description"], package["description"])
+
+    def test_commons_cc_by_video_without_required_source_links_fails_closed(self):
+        source = {
+            "id": "wikimedia-commons-video:missing-credit-links",
+            "provider": "Wikimedia Commons Video",
+            "title": "Unattributed footage.webm",
+            "creator": "Unknown creator",
+            "license": "by",
+            "license_version": "CC BY 4.0",
+            "license_url": "",
+            "source_url": "",
+        }
+        with self.assertRaisesRegex(RuntimeError, "missing its source or license URL"):
+            longform_pipeline.add_coverr_attribution(
+                {"title": "Test", "description": "Description."},
+                [source],
+            )
+
     def test_pexels_results_prefer_target_aspect_ratio(self):
         class FakeResponse:
             status_code = 200
