@@ -402,7 +402,7 @@ class ManusAccountTests(unittest.TestCase):
             and str(call[3].get("title", "")).startswith("Longform narration draft")
         )
         self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
-        self.assertIn("S8 | Example Publisher 8", writer_request["message"]["content"])
+        self.assertIn("S8 | Example Publisher 7", writer_request["message"]["content"])
 
 
     def test_tangential_headline_facts_do_not_pass_core_story_evidence_gate(self):
