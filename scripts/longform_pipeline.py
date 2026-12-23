@@ -1357,6 +1357,22 @@ def _generate_with_free_opencode(prompt, system=""):
     return ""
 
 
+FREE_GEMINI_MODEL_IDS = frozenset({
+    # Google AI Studio Free Tier text models supported by the Interactions API.
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+})
+
+
+def _free_gemini_model_ids(configured: str) -> list[str]:
+    """Return only exact Gemini models approved for the zero-cost Free Tier route."""
+    accepted = []
+    for raw in (configured or "").split(","):
+        candidate = raw.strip()
+        if candidate in FREE_GEMINI_MODEL_IDS and candidate not in accepted:
+            accepted.append(candidate)
+    return accepted
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
@@ -1365,17 +1381,17 @@ def _generate_text(prompt,system,model):
     """
     gemini_api_enabled=env("ALLOW_GEMINI_API","false").strip().lower()=="true"
     gemini_key=env("GEMINI_API_KEY") if gemini_api_enabled else ""
+    primary=env("GEMINI_MODEL","gemini-3.5-flash-lite").strip()
+    if gemini_key and primary not in FREE_GEMINI_MODEL_IDS:
+        log(f"Skipping non-Free-Tier Gemini model {primary}; only approved Flash-Lite models are allowed")
+        gemini_key=""
     if gemini_key:
-        primary=env("GEMINI_MODEL","gemini-3.8-flash")
-        fallback_config=env("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.7-flash")
-        fallback_models=[]
-        for candidate in fallback_config.split(","):
-            candidate=candidate.strip()
-            if candidate and candidate!=primary and candidate not in fallback_models:
+        fallback_config=env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
+        fallback_models=[candidate for candidate in _free_gemini_model_ids(fallback_config) if candidate!=primary]
+        legacy_fallback=_free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", ""))
+        for candidate in legacy_fallback:
+            if candidate!=primary and candidate not in fallback_models:
                 fallback_models.append(candidate)
-        legacy_fallback=env("GEMINI_FALLBACK_MODEL", "")
-        if legacy_fallback and legacy_fallback!=primary and legacy_fallback not in fallback_models:
-            fallback_models.append(legacy_fallback)
         headers={"x-goog-api-key":gemini_key,"Content-Type":"application/json"}
 
         def call_gemini(model_id, attempts=GEMINI_MAX_ATTEMPTS):
