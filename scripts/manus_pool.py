@@ -940,7 +940,7 @@ class ManusPool:
             cited_sources = set().union(*fact_sources.values()) if fact_sources else set()
             substantive_publishers = set()
             for source_id in cited_sources:
-                source = sources[source_id - 1]
+                source = evidence_sources[source_id - 1]
                 if len(str(source.get("article_text") or "").strip()) < MIN_SUBSTANTIVE_SOURCE_CHARS:
                     continue
                 host = urllib.parse.urlparse(str(source.get("url") or "")).netloc.casefold()
