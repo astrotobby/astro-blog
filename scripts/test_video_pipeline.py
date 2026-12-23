@@ -613,6 +613,60 @@ class FootageBriefTests(unittest.TestCase):
             for call in request_get.call_args_list
         ))
 
+    def test_coverr_search_pages_past_assets_blocked_by_global_history(self):
+        class PageResponse:
+            status_code = 200
+
+            def __init__(self, page):
+                self.page = page
+
+            def json(self):
+                if self.page == 0:
+                    hits = [{
+                        "id": f"used-{index}",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 10,
+                        "urls": {"mp4_download": f"https://cdn.coverr.test/used-{index}.mp4"},
+                    } for index in range(8)]
+                else:
+                    hits = [{
+                        "id": "unused-second-page",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 10,
+                        "urls": {"mp4_download": "https://cdn.coverr.test/unused-second-page.mp4"},
+                    }]
+                return {"page": self.page, "pages": 2, "hits": hits}
+
+        excluded = {f"coverr:used-{index}" for index in range(8)}
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "env", return_value="coverr-history-key"),
+                patch.object(
+                    generate_video.requests, "get",
+                    side_effect=[PageResponse(0), PageResponse(1)],
+                ) as request_get,
+            ):
+                candidates = generate_video._coverr_video_search(
+                    "industrial automation", 1920, 1080, excluded_ids=excluded
+                )
+
+        self.assertEqual(
+            [item["id"] for item in candidates],
+            [f"coverr:used-{index}" for index in range(8)] + ["coverr:unused-second-page"],
+        )
+        self.assertEqual(
+            [call.kwargs["params"]["page"] for call in request_get.call_args_list],
+            [0, 1],
+        )
+
     def test_coverr_rotates_to_second_account_when_first_is_rate_limited(self):
         class RateLimited:
             status_code = 429
