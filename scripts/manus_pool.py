@@ -498,6 +498,24 @@ class ManusPool:
                 )
             active = account.active_tasks()
             if active:
+                # Manus may briefly keep a just-completed task marked running in
+                # both task.list and task.detail. The local ledger is authoritative
+                # for tasks whose structured result was already received and saved.
+                # Ignore only those exact, same-account task IDs; unknown/external
+                # running tasks still block submission.
+                with self._state_lock:
+                    completed_task_ids = {
+                        str(item.get("task_id") or "")
+                        for item in self._state.setdefault("tasks", {}).values()
+                        if int(item.get("account") or 0) == account_number
+                        and str(item.get("status") or "").casefold() == "completed"
+                        and str(item.get("task_id") or "").strip()
+                    }
+                active = [
+                    item for item in active
+                    if str(item.get("id") or "").strip() not in completed_task_ids
+                ]
+            if active:
                 raise ManusPoolError(
                     f"{account.label}: free account already has an active Manus task; "
                     "the one-task concurrency limit is being respected"
