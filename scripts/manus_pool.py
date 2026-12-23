@@ -59,6 +59,89 @@ class ManusQualityError(ManusPoolError):
     """The Manus-authored script did not pass its independent editorial gate."""
 
 
+def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: str) -> dict[str, Any]:
+    """Build a five-movement outline only from six distinct, cited audit facts."""
+    def compact(value: Any) -> str:
+        return re.sub(r"\s+", " ", str(value or "")).strip()
+
+    core_facts: list[str] = []
+    seen: set[str] = set()
+    for item in source_audit.get("core_story_facts") or []:
+        fact = compact(item)
+        key = re.sub(r"[^a-z0-9]+", " ", fact.casefold()).strip()
+        # An audit assertion is only usable here when it carries an explicit
+        # source reference; unreferenced context cannot become a story beat.
+        if not fact or not re.search(r"\[S\d+", fact) or not key or key in seen:
+            continue
+        seen.add(key)
+        core_facts.append(fact)
+    if len(core_facts) < 6:
+        raise ManusQualityError(
+            "Cannot derive a source-audit outline: fewer than six distinct cited core-story facts."
+        )
+
+    unknowns = [
+        compact(item)
+        for item in (
+            list(source_audit.get("critical_context") or [])
+            + list(source_audit.get("conflicts_or_unknowns") or [])
+        )
+        if compact(item)
+    ]
+    evidence_boundary = " ".join(unknowns[:2]).strip()
+    if not evidence_boundary:
+        evidence_boundary = (
+            "The supplied reports do not establish further material details; "
+            "do not speculate beyond the cited facts."
+        )
+
+    movements = [
+        f"Open with the confirmed central development: {core_facts[0]}",
+        f"Establish the next documented detail and chronology: {core_facts[1]}",
+        f"Explain the key events and mechanism: {core_facts[2]} {core_facts[3]}",
+        f"Show the documented consequences and responses: {core_facts[4]}",
+        (
+            "Close with the final cited detail and the limits of the reporting: "
+            f"{core_facts[5]} {evidence_boundary}"
+        ),
+    ]
+    title = compact(lead_title)
+    payoff = (
+        "Separate the final cited detail from what the available reports do not establish: "
+        f"{core_facts[5]} {evidence_boundary}"
+    )
+    return {
+        "hook": core_facts[0],
+        "central_question": (
+            f"What happened in {title}, which consequences are documented, "
+            "and what do the available reports establish?"
+        ),
+        "movements": movements,
+        "payoff": payoff,
+        "avoid_repeating": [
+            "Do not repeat the opening fact verbatim after the hook.",
+            "Each movement must advance a different cited fact or consequence.",
+            "Do not forecast beyond the source audit.",
+        ],
+    }
+
+
+def _is_inline_source_visibility_error(error: BaseException) -> bool:
+    """Only permit local outline fallback for a specific visible-source refusal."""
+    message = str(error).casefold()
+    markers = (
+        "visible message",
+        "source reports are not visible",
+        "reports are not visible",
+        "not visible in the message body",
+        "cannot see the source",
+        "cannot read the source",
+        "attachment",
+        "file access",
+    )
+    return "structured output failed" in message and any(marker in message for marker in markers)
+
+
 @dataclass(frozen=True)
 class CreditBalance:
     total: int
@@ -852,13 +935,24 @@ class ManusPool:
                 audit_prompt,
                 source_audit_schema,
             )
-            outline = _run_inline_editorial_role(
-                role_accounts["story-outline"].account_number,
-                f"{base}:story-outline:v7",
-                f"Longform story outline | {lead.get('title')}",
-                outline_prompt,
-                outline_schema,
-            )
+            try:
+                outline = _run_inline_editorial_role(
+                    role_accounts["story-outline"].account_number,
+                    f"{base}:story-outline:v8",
+                    f"Longform story outline | {lead.get('title')}",
+                    outline_prompt,
+                    outline_schema,
+                )
+                outline_provider = "manus"
+            except ManusPoolError as exc:
+                if not _is_inline_source_visibility_error(exc):
+                    raise
+                outline = build_outline_from_source_audit(source_audit, str(lead.get("title") or ""))
+                outline_provider = "validated-source-audit"
+                log(
+                    "Manus story-outline refused visible source text; "
+                    "using deterministic outline from six cited source-audit facts."
+                )
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
                 audit_future = executor.submit(
@@ -872,13 +966,24 @@ class ManusPool:
                 outline_future = executor.submit(
                     _run_inline_editorial_role,
                     role_accounts["story-outline"].account_number,
-                    f"{base}:story-outline:v7",
+                    f"{base}:story-outline:v8",
                     f"Longform story outline | {lead.get('title')}",
                     outline_prompt,
                     outline_schema,
                 )
                 source_audit = audit_future.result()
-                outline = outline_future.result()
+                try:
+                    outline = outline_future.result()
+                    outline_provider = "manus"
+                except ManusPoolError as exc:
+                    if not _is_inline_source_visibility_error(exc):
+                        raise
+                    outline = build_outline_from_source_audit(source_audit, str(lead.get("title") or ""))
+                    outline_provider = "validated-source-audit"
+                    log(
+                        "Manus story-outline refused visible source text; "
+                        "using deterministic outline from six cited source-audit facts."
+                    )
 
         def _count_distinct_supported_facts(
             audit: dict[str, Any], field: str = "supported_facts"
@@ -1097,7 +1202,7 @@ class ManusPool:
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft:v7",
+            f"{base}:script-draft:v8",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -1133,7 +1238,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:script-expansion:v7:{continuation_number}",
+                    f"{base}:script-expansion:v8:{continuation_number}",
                     f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1204,7 +1309,7 @@ class ManusPool:
             role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
-            f"{base}:final-review:v7",
+            f"{base}:final-review:v8",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
             review_schema,
@@ -1284,7 +1389,7 @@ class ManusPool:
             )
             revised = self._run_task(
                 role_accounts["script-draft"].account_number,
-                f"{base}:engagement-revision:v7:{revision_number}",
+                f"{base}:engagement-revision:v8:{revision_number}",
                 f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
                 revision_prompt,
                 revision_schema,
@@ -1329,7 +1434,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:engagement-expansion:v7:{revision_number}:{continuation_number}",
+                    f"{base}:engagement-expansion:v8:{revision_number}:{continuation_number}",
                     f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1380,7 +1485,7 @@ class ManusPool:
             )
             review = self._run_task(
                 role_accounts["final-review"].account_number,
-                f"{base}:engagement-review:v7:{revision_number}",
+                f"{base}:engagement-review:v8:{revision_number}",
                 f"Independent engagement re-review {revision_number} | {lead.get('title')}",
                 next_review_prompt,
                 review_schema,
@@ -1411,6 +1516,7 @@ class ManusPool:
             },
             "engagement_revisions": engagement_revisions,
             "engagement_expansions": engagement_expansions,
+            "outline_provider": outline_provider,
             "tasks": {
                 role: value.get("task_id")
                 for role, value in self._state.get("tasks", {}).items()
