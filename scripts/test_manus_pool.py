@@ -12,6 +12,7 @@ from manus_pool import (
     ManusAccount,
     ManusPool,
     ManusPoolError,
+    ManusQualityError,
     ManusSubmissionUnknown,
     ManusTaskRejected,
     ManusTaskWaiting,
