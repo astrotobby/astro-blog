@@ -508,7 +508,13 @@ class ManusAccountTests(unittest.TestCase):
             outline_request = next(
                 call[3] for call in accounts[1].session.calls if call[1].endswith("/task.create")
             )
-            self.assertLessEqual(len(visible_prompt_text(outline_request)), MAX_MANUS_PROMPT_CHARS)
+            outline_prompt = visible_prompt_text(outline_request)
+            self.assertIn("INLINE SOURCE TEXT BEGINS", outline_prompt)
+            self.assertIn("Headline: A sourced report", outline_prompt)
+            self.assertIn("https://example.com/source", outline_prompt)
+            self.assertIn("The board approved the change at its meeting.", outline_prompt)
+            self.assertLessEqual(len(outline_prompt), MAX_MANUS_PROMPT_CHARS)
+            self.assertIn(":story-outline:v7", state_file.read_text(encoding="utf-8"))
             writer_request = next(
                 call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
@@ -658,7 +664,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("VERIFIED SOURCE EXCERPTS:", visible_prompt_text(revision_request))
         self.assertIn("Example Publisher", visible_prompt_text(revision_request))
         self.assertTrue(any(
-            key.endswith(":script-expansion:v6:1")
+            key.endswith(":script-expansion:v7:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
