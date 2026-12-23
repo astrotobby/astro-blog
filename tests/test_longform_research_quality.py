@@ -143,6 +143,44 @@ class LongformResearchQualityTests(unittest.TestCase):
         self.assertEqual(row["article_text"], "")
         self.assertFalse(longform_pipeline._is_substantive_article_text(row["article_text"]))
 
+    def test_publisher_page_without_own_title_is_rejected_closed(self):
+        html = (
+            "<html><head><meta name='description' content='An unrelated long article'></head>"
+            "<body><p>" + ("Long publisher report with detailed background and context. " * 80) +
+            "</p></body></html>"
+        )
+        self.assertEqual(longform_pipeline._publisher_page_title(html), "")
+        self.assertFalse(
+            longform_pipeline._publisher_page_title_matches_source(
+                "12 International Series to Binge-Watch Over the Holidays", ""
+            )
+        )
+
+    def test_unrelated_long_article_with_one_incidental_topic_word_is_not_corroboration(self):
+        lead = "12 International Series to Binge-Watch Over the Holidays"
+        unrelated = {
+            "title": "Clint Eastwood dies at 96",
+            "article_text": (
+                "Clint Eastwood's film career is one of the longest in Hollywood. "
+                "The international movie business has changed during his lifetime. "
+                + ("This report covers his movies, awards, and directing career in detail. " * 60)
+            ),
+        }
+        self.assertFalse(
+            longform_pipeline._source_matches_lead_topic(lead, unrelated, [unrelated])
+        )
+        relevant = {
+            "title": "12 International Series to Binge-Watch Over the Holidays",
+            "article_text": (
+                "The international series list includes Portobello and Riot Police. "
+                "These international series are available to stream during the holidays. "
+                + ("Each series has a distinct story, cast, and release schedule. " * 60)
+            ),
+        }
+        self.assertTrue(
+            longform_pipeline._source_matches_lead_topic(lead, relevant, [relevant])
+        )
+
     def test_manus_missing_source_details_is_candidate_quality_refusal(self):
         error = RuntimeError(
             "Manus structured output failed: The message contains the lead headline but not the "
