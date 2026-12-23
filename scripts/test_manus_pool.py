@@ -278,8 +278,8 @@ class ManusAccountTests(unittest.TestCase):
             call[3]["message"]["content"] for call in sessions[4].calls
             if call[1].endswith("/task.create")
         )
-        self.assertIn("SOURCE S1 | Publisher: Fulltext Publisher A", audit_prompt)
-        self.assertIn("SOURCE S2 | Publisher: Fulltext Publisher B", audit_prompt)
+        self.assertIn("SOURCE S1 | Publisher: Fulltext Publisher B", audit_prompt)
+        self.assertIn("SOURCE S2 | Publisher: Fulltext Publisher A", audit_prompt)
         self.assertIn("Fulltext Publisher A", writer_prompt)
         self.assertEqual(package["manus"]["core_story_evidence"]["unique_facts"], 6)
         self.assertEqual(
