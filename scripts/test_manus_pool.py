@@ -127,6 +127,20 @@ class FakeSession:
         raise AssertionError(f"Unexpected API call: {method} {url}")
 
 
+def visible_prompt_text(request):
+    """Extract visible text from either Manus' string or ContentPart-array format."""
+    content = request["message"]["content"]
+    if isinstance(content, str):
+        return content
+    return "\n".join(
+        str(part.get("text") or "")
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and part.get("visibility", "visible") == "visible"
+    )
+
+
 def sample_sources():
     """Three independent, substantive source reports for positive package tests."""
     rows = [
@@ -271,11 +285,11 @@ class ManusAccountTests(unittest.TestCase):
             )
 
         audit_prompt = next(
-            call[3]["message"]["content"] for call in sessions[1].calls
+            visible_prompt_text(call[3]) for call in sessions[1].calls
             if call[1].endswith("/task.create")
         )
         writer_prompt = next(
-            call[3]["message"]["content"] for call in sessions[4].calls
+            visible_prompt_text(call[3]) for call in sessions[4].calls
             if call[1].endswith("/task.create")
         )
         self.assertIn("SOURCE S1 | Publisher: Fulltext Publisher B", audit_prompt)
@@ -380,17 +394,17 @@ class ManusAccountTests(unittest.TestCase):
             if call[1].endswith("/task.create")
             and str(call[3].get("title", "")).startswith("Longform source-audit recovery")
         )
-        self.assertIn("Re-examine the expanded inline source excerpts", recovery_request["message"]["content"])
-        self.assertIn("core_story_facts", recovery_request["message"]["content"])
-        self.assertIn("SOURCE S10", recovery_request["message"]["content"])
-        self.assertLessEqual(len(recovery_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
+        self.assertIn("Re-examine the expanded inline source excerpts", visible_prompt_text(recovery_request))
+        self.assertIn("core_story_facts", visible_prompt_text(recovery_request))
+        self.assertIn("SOURCE S10", visible_prompt_text(recovery_request))
+        self.assertLessEqual(len(visible_prompt_text(recovery_request)), MAX_MANUS_PROMPT_CHARS)
         audit_request = next(
             call[3] for call in sessions[1].calls
             if call[1].endswith("/task.create")
             and str(call[3].get("title", "")).startswith("Longform source audit")
         )
-        audit_body = audit_request["message"]["content"]
-        recovery_body = recovery_request["message"]["content"]
+        audit_body = visible_prompt_text(audit_request)
+        recovery_body = visible_prompt_text(recovery_request)
         self.assertIn("Additional verified detail beyond the initial source excerpt", recovery_body)
         self.assertNotIn("Additional verified detail beyond the initial source excerpt", audit_body)
         self.assertGreater(len(recovery_body), len(audit_body))
@@ -401,8 +415,8 @@ class ManusAccountTests(unittest.TestCase):
             if call[1].endswith("/task.create")
             and str(call[3].get("title", "")).startswith("Longform narration draft")
         )
-        self.assertIn("SOURCE AUDIT:", writer_request["message"]["content"])
-        self.assertIn("S8 | Example Publisher 7", writer_request["message"]["content"])
+        self.assertIn("SOURCE AUDIT:", visible_prompt_text(writer_request))
+        self.assertIn("S8 | Example Publisher 7", visible_prompt_text(writer_request))
 
 
     def test_tangential_headline_facts_do_not_pass_core_story_evidence_gate(self):
@@ -484,7 +498,7 @@ class ManusAccountTests(unittest.TestCase):
             audit_request = next(
                 call[3] for call in accounts[0].session.calls if call[1].endswith("/task.create")
             )
-            audit_prompt = audit_request["message"]["content"]
+            audit_prompt = visible_prompt_text(audit_request)
             self.assertIn("INLINE SOURCE TEXT BEGINS", audit_prompt)
             self.assertIn("Headline: A sourced report", audit_prompt)
             self.assertIn("https://example.com/source", audit_prompt)
@@ -494,17 +508,17 @@ class ManusAccountTests(unittest.TestCase):
             outline_request = next(
                 call[3] for call in accounts[1].session.calls if call[1].endswith("/task.create")
             )
-            self.assertLessEqual(len(outline_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
+            self.assertLessEqual(len(visible_prompt_text(outline_request)), MAX_MANUS_PROMPT_CHARS)
             writer_request = next(
                 call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
             review_request = next(
                 call[3] for call in accounts[2].session.calls if call[1].endswith("/task.create")
             )
-            self.assertLess(len(writer_request["message"]["content"].split()), 4500)
-            self.assertLess(len(review_request["message"]["content"].split()), 4500)
-            self.assertLessEqual(len(writer_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
-            self.assertLessEqual(len(review_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
+            self.assertLess(len(visible_prompt_text(writer_request).split()), 4500)
+            self.assertLess(len(visible_prompt_text(review_request).split()), 4500)
+            self.assertLessEqual(len(visible_prompt_text(writer_request)), MAX_MANUS_PROMPT_CHARS)
+            self.assertLessEqual(len(visible_prompt_text(review_request)), MAX_MANUS_PROMPT_CHARS)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(len(state["tasks"]), 4)
             for number, account in enumerate(accounts, 1):
@@ -566,9 +580,9 @@ class ManusAccountTests(unittest.TestCase):
             and call[3]["title"].endswith("(inline-text retry)")
         ]
         self.assertEqual(len(audit_retry_calls), 1)
-        self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
+        self.assertIn("not an attachment", visible_prompt_text(audit_retry_calls[0][3]).casefold())
         self.assertTrue(any(
-            key.endswith(":source-audit:v5:inline-evidence-retry")
+            key.endswith(":source-audit:v6:inline-evidence-retry")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
@@ -639,16 +653,16 @@ class ManusAccountTests(unittest.TestCase):
             if call[1].endswith("/task.create")
             and str(call[3].get("title", "")).startswith("Longform engagement rewrite")
         )
-        self.assertLess(len(revision_request["message"]["content"].split()), 4500)
-        self.assertIn("COMPLETE PREVIOUS NARRATION", revision_request["message"]["content"])
-        self.assertIn("VERIFIED SOURCE EXCERPTS:", revision_request["message"]["content"])
-        self.assertIn("Example Publisher", revision_request["message"]["content"])
+        self.assertLess(len(visible_prompt_text(revision_request).split()), 4500)
+        self.assertIn("COMPLETE PREVIOUS NARRATION", visible_prompt_text(revision_request))
+        self.assertIn("VERIFIED SOURCE EXCERPTS:", visible_prompt_text(revision_request))
+        self.assertIn("Example Publisher", visible_prompt_text(revision_request))
         self.assertTrue(any(
-            key.endswith(":script-expansion:v4:1")
+            key.endswith(":script-expansion:v6:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:v4:1:1")
+            key.endswith(":engagement-expansion:v6:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
@@ -797,6 +811,33 @@ class ManusAccountTests(unittest.TestCase):
             with self.assertRaises(ManusSubmissionUnknown):
                 pool._run_task(*args)
         self.assertEqual(session.created, 1)
+
+    def test_task_create_sends_source_as_explicit_visible_text_part(self):
+        session = FakeSession(1, result=sample_results()[1])
+        account = ManusAccount(1, "secret", session=session)
+        prompt = (
+            "ROLE: SOURCE AUDITOR\\n"
+            "INLINE SOURCE TEXT BEGINS\\n"
+            "SOURCE S1 | Publisher: Example | Evidence excerpt: Visible reporting detail.\\n"
+            "INLINE SOURCE TEXT ENDS"
+        )
+        schema = {
+            "type": "object",
+            "properties": {"accepted": {"type": "boolean"}},
+            "required": ["accepted"],
+            "additionalProperties": False,
+        }
+        account.create_task("Visible source test", prompt, schema)
+        request = next(
+            call[3] for call in session.calls if call[1].endswith("/task.create")
+        )
+        parts = request["message"]["content"]
+        self.assertIsInstance(parts, list)
+        self.assertEqual(len(parts), 1)
+        self.assertEqual(parts[0]["type"], "text")
+        self.assertEqual(parts[0]["visibility"], "visible")
+        self.assertEqual(parts[0]["text"], prompt)
+        self.assertIn("SOURCE S1 | Publisher: Example", visible_prompt_text(request))
 
     def test_oversized_prompt_is_rejected_before_manus_api_call(self):
         session = FakeSession(1, result=sample_results()[1])
