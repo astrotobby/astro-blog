@@ -818,7 +818,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("VERIFIED SOURCE EXCERPTS:", visible_prompt_text(revision_request))
         self.assertIn("Example Publisher", visible_prompt_text(revision_request))
         self.assertTrue(any(
-            key.endswith(":script-expansion:v7:1")
+            key.endswith(":script-expansion:v8:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
