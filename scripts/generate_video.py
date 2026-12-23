@@ -1224,6 +1224,74 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         meta["alt"], meta["alt_source"] = alt_destination, alt_prov
                         break
                 return destination, provenance
+
+    # True last-resort fallback: stock APIs can return plenty of results that are
+    # nevertheless static, historically used, or near-duplicates. In that case,
+    # a high raw candidate count must not suppress the licensed Commons video
+    # search. Run it only after the stock candidates fail their download/motion
+    # checks, and only when the scene budget leaves time for a bounded search.
+    for commons_query in dict.fromkeys(queries):
+        if deadline - time.monotonic() < WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 1:
+            break
+        commons_candidates = _wikimedia_commons_video_search(
+            commons_query, target_w, target_h,
+            excluded_ids=used_clips | recent_ids,
+        )
+        for candidate in commons_candidates[:FOOTAGE_MAX_DOWNLOAD_ATTEMPTS]:
+            clip_id = str(candidate.get("id") or "").strip()
+            if not clip_id or clip_id in used_clips or clip_id in recent_ids:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining < 1.0:
+                break
+            if not _download_candidate(candidate, destination, remaining):
+                continue
+
+            motion_score = None
+            if _longform_motion_required():
+                try:
+                    motion_score = _video_motion_score(destination)
+                except Exception as exc:
+                    log(
+                        f"scene {index} [{variant}] rejected Commons footage {clip_id}: "
+                        f"motion analysis failed ({type(exc).__name__}: {str(exc)[:140]})"
+                    )
+                    used_clips.add(clip_id)
+                    destination.unlink(missing_ok=True)
+                    continue
+                if motion_score < MIN_VISIBLE_MOTION_SCORE:
+                    log(
+                        f"scene {index} [{variant}] rejected Commons footage {clip_id}: "
+                        f"motion score {motion_score:.2f} is below "
+                        f"{MIN_VISIBLE_MOTION_SCORE:.2f}"
+                    )
+                    used_clips.add(clip_id)
+                    destination.unlink(missing_ok=True)
+                    continue
+
+            used_clips.add(clip_id)
+            creator = candidate.get("creator")
+            if creator:
+                used_creators.add(creator)
+            provenance = {
+                key: candidate.get(key)
+                for key in (
+                    "id", "provider", "creator", "source_url", "query",
+                    "title", "license", "license_version", "license_url", "attribution",
+                )
+                if candidate.get(key) is not None
+            }
+            provenance["scene"] = index
+            provenance["variant"] = variant
+            provenance["media_type"] = "video"
+            if motion_score is not None:
+                provenance["motion_score"] = motion_score
+            log(
+                f"scene {index} [{variant}] -> licensed Wikimedia Commons Video "
+                f"last-resort footage for {commons_query!r}"
+            )
+            return destination, provenance
+
     log(f"scene {index}: no suitable unique stock-video clip for {queries!r}; returning to the long-form motion fallback policy")
     return None, None
 
