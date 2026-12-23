@@ -2185,7 +2185,19 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             review = initial_manus_review
             log("Using Manus account 4's independent retention and source-support review")
         else:
-            review = review_narrative_engagement(narration, lead["title"], model, system)
+            if manus_client is not None:
+                review = review_narrative_with_manus(
+                    manus_client,
+                    channel,
+                    lead,
+                    sources,
+                    narration,
+                    revision,
+                )
+            else:
+                review = review_narrative_engagement(
+                    narration, lead["title"], model, system
+                )
         weak_dimensions = [
             key for key in ENGAGEMENT_DIMENSIONS
             if review[key] < 7.0
