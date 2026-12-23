@@ -14,6 +14,7 @@ import re
 import time
 import threading
 import tempfile
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,10 @@ PROFILE = "lite"
 DEFAULT_TIMEOUT_SECONDS = 420
 DEFAULT_POLL_SECONDS = 6
 DEFAULT_RESERVE_CREDITS = 25
+MIN_CORE_STORY_FACTS = 6
+MIN_CORE_STORY_PUBLISHERS = 3
+MIN_SUBSTANTIVE_CORE_PUBLISHERS = 2
+MIN_SUBSTANTIVE_SOURCE_CHARS = 1500
 
 
 class ManusPoolError(RuntimeError):
@@ -627,11 +632,12 @@ class ManusPool:
             "type": "object",
             "properties": {
                 "supported_facts": {"type": "array", "items": {"type": "string"}},
+                "core_story_facts": {"type": "array", "items": {"type": "string"}},
                 "chronology": {"type": "array", "items": {"type": "string"}},
                 "conflicts_or_unknowns": {"type": "array", "items": {"type": "string"}},
                 "critical_context": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["supported_facts", "chronology", "conflicts_or_unknowns", "critical_context"],
+            "required": ["supported_facts", "core_story_facts", "chronology", "conflicts_or_unknowns", "critical_context"],
             "additionalProperties": False,
         }
         outline_schema = {
@@ -705,15 +711,21 @@ class ManusPool:
             "Audit the inline plain-text reports below for a long-form episode. Extract concrete facts, "
             "chronology, source disagreements, what is unknown, and context needed to avoid misleading narration. "
             "Every item must be traceable to a source label, headline, URL, or report excerpt. "
-            "Extract 5–12 distinct supported facts when the supplied reports contain them. A fact "
-            "is one concrete proposition (a confirmed event, person, decision, date, figure, action, "
-            "consequence, or documented response), not a reworded headline or a vague theme. "
-            "Attach the supporting source label such as [S1] to each fact. Merge duplicate claims "
-            "across publishers instead of counting them twice. Inspect each inline report excerpt "
-            "individually before deciding that the evidence is thin. If fewer than five facts are "
-            "genuinely supported, return only those facts and explain the missing evidence; never invent. "
-            "Do not write the episode. The source text is already in this message; there is no attachment "
-            "to open or read.\n\n"
+            "Return both supported_facts and core_story_facts. supported_facts may include useful "
+            "background, but core_story_facts must contain only facts that directly advance the lead "
+            "story or test its central claim: the specific event or decision, principal participants, "
+            "mechanism, chronology, material consequences, documented responses, measurable outcomes, "
+            "or a concrete next development. Do NOT classify merely related headlines, generic career "
+            "biography, unrelated box-office totals, broad franchise context, repeated coverage of the "
+            "same event, or facts that only say a source made a claim as separate core facts. "
+            "Extract at least six distinct core-story facts from at least three independent publishers "
+            "when the source bundle genuinely supports them. Every core_story_fact must end with its "
+            "source label, such as [S1] or [S1; S3]. A publisher's substantive article text must support "
+            "the fact; a headline or feed summary alone is not a substantive source. Merge duplicate claims "
+            "across publishers instead of counting them twice. Keep contextual facts in supported_facts "
+            "but out of core_story_facts. If the evidence cannot meet that standard, return the real "
+            "core facts and explain the gap; never pad or infer. Do not write the episode. The source text "
+            "is already in this message; there is no attachment to open or read.\n\n"
             f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
             f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
         )
@@ -787,14 +799,14 @@ class ManusPool:
         if role_accounts["source-audit"].account_number == role_accounts["story-outline"].account_number:
             source_audit = _run_inline_editorial_role(
                 role_accounts["source-audit"].account_number,
-                f"{base}:source-audit:v2",
+                f"{base}:source-audit:v3",
                 f"Longform source audit | {lead.get('title')}",
                 audit_prompt,
                 source_audit_schema,
             )
             outline = _run_inline_editorial_role(
                 role_accounts["story-outline"].account_number,
-                f"{base}:story-outline",
+                f"{base}:story-outline:v2",
                 f"Longform story outline | {lead.get('title')}",
                 outline_prompt,
                 outline_schema,
@@ -820,17 +832,16 @@ class ManusPool:
                 source_audit = audit_future.result()
                 outline = outline_future.result()
 
-        def _count_distinct_supported_facts(audit: dict[str, Any]) -> tuple[list[str], set[str]]:
+        def _count_distinct_supported_facts(
+            audit: dict[str, Any], field: str = "supported_facts"
+        ) -> tuple[list[str], set[str]]:
             facts = [
                 re.sub(r"\s+", " ", str(item or "")).strip()
-                for item in (audit.get("supported_facts") or [])
+                for item in (audit.get(field) or [])
                 if str(item or "").strip()
             ]
             distinct = set()
             for fact in facts:
-                # Source labels are provenance, not part of the factual claim.
-                # Strip them before deduplication so the same fact cited to S1
-                # and S2 cannot satisfy the five-fact minimum twice.
                 claim = re.sub(
                     r"\s*\[(?:S|SOURCE)\s*\d+(?:\s*[,;&]\s*(?:S|SOURCE)\s*\d+)*\]\s*$",
                     "",
@@ -843,43 +854,114 @@ class ManusPool:
             distinct.discard("")
             return facts, distinct
 
+        def _core_story_evidence_profile(facts: list[str]) -> dict[str, Any]:
+            """Count unique core facts and the independent publishers that substantiate them."""
+            fact_publishers: dict[str, set[str]] = {}
+            fact_sources: dict[str, set[int]] = {}
+            for fact in facts:
+                claim = re.sub(
+                    r"\s*\[(?:S|SOURCE)\s*\d+(?:\s*[,;&]\s*(?:S|SOURCE)\s*\d+)*\]\s*$",
+                    "",
+                    fact,
+                    flags=re.IGNORECASE,
+                )
+                normalized = re.sub(r"[^a-z0-9]+", " ", claim.casefold()).strip()
+                if not normalized:
+                    continue
+                source_ids = set()
+                for bracket in re.findall(r"\[([^\]]+)\]", fact):
+                    source_ids.update(
+                        int(value)
+                        for value in re.findall(
+                            r"(?:S|SOURCE)\s*(\d+)", bracket, flags=re.IGNORECASE
+                        )
+                    )
+                for source_id in source_ids:
+                    if not 1 <= source_id <= min(10, len(sources)):
+                        continue
+                    source = sources[source_id - 1]
+                    host = urllib.parse.urlparse(str(source.get("url") or "")).netloc.casefold()
+                    publisher = re.sub(
+                        r"[^a-z0-9]+", " ", str(source.get("publisher") or "").casefold()
+                    ).strip()
+                    identity = publisher or host.removeprefix("www.")
+                    if not identity or any(
+                        marker in identity for marker in ("google news", "bing news", "yahoo news")
+                    ):
+                        continue
+                    fact_publishers.setdefault(normalized, set()).add(identity)
+                    fact_sources.setdefault(normalized, set()).add(source_id)
+
+            publishers = set().union(*fact_publishers.values()) if fact_publishers else set()
+            cited_sources = set().union(*fact_sources.values()) if fact_sources else set()
+            substantive_publishers = set()
+            for source_id in cited_sources:
+                source = sources[source_id - 1]
+                if len(str(source.get("article_text") or "").strip()) < MIN_SUBSTANTIVE_SOURCE_CHARS:
+                    continue
+                host = urllib.parse.urlparse(str(source.get("url") or "")).netloc.casefold()
+                publisher = re.sub(
+                    r"[^a-z0-9]+", " ", str(source.get("publisher") or "").casefold()
+                ).strip()
+                identity = publisher or host.removeprefix("www.")
+                if identity:
+                    substantive_publishers.add(identity)
+
+            return {
+                "unique_facts": len(fact_publishers),
+                "publishers": publishers,
+                "substantive_publishers": substantive_publishers,
+            }
+
+        def _core_evidence_passes(profile: dict[str, Any]) -> bool:
+            return (
+                profile["unique_facts"] >= MIN_CORE_STORY_FACTS
+                and len(profile["publishers"]) >= MIN_CORE_STORY_PUBLISHERS
+                and len(profile["substantive_publishers"]) >= MIN_SUBSTANTIVE_CORE_PUBLISHERS
+            )
+
         supported_facts, distinct_facts = _count_distinct_supported_facts(source_audit)
-        if len(distinct_facts) < 5:
+        core_story_facts, distinct_core_facts = _count_distinct_supported_facts(
+            source_audit, "core_story_facts"
+        )
+        core_profile = _core_story_evidence_profile(core_story_facts)
+
+        if len(distinct_facts) < 5 or not _core_evidence_passes(core_profile):
             print(
-                "Manus source audit returned only "
-                f"{len(distinct_facts)} distinct facts; retrying once with the expanded "
-                "publisher evidence bundle using an idle Manus account.",
+                "Manus source audit did not establish enough distinct facts or core-story coverage; "
+                "retrying once with the expanded publisher evidence bundle using an idle Manus account.",
                 flush=True,
             )
             recovery_prompt = (
                 "ROLE: SOURCE AUDIT RECOVERY EDITOR\n"
-                "A first-pass audit extracted too few distinct facts. Re-examine the expanded "
-                "inline source excerpts below, source by source. The previous count is not a reason "
-                "to stop early: inspect the report excerpts carefully and identify all concrete "
-                "facts that are actually supported. Extract 5–12 distinct facts if the evidence "
-                "contains them. Each item must state one independently meaningful proposition and "
-                "end with its source label, for example [S2] or [S2; S5]. Do not count repeated "
-                "headlines, duplicate reports, or paraphrases of the same event as separate facts. "
-                "Facts may describe separate details from the same report, but each must be specific "
-                "and traceable. Include dates, figures, named parties, decisions, chronology, "
-                "measurable consequences, and confirmed responses only when stated in the text. "
-                "If the source bundle truly supports fewer than five facts, return only the facts "
-                "that are there and explain what is missing. Never guess, infer unsupported details, "
-                "or pad the audit. Return the exact required JSON schema only.\n\n"
+                "The first audit may have found too few distinct facts or too few facts that directly "
+                "advance the lead story. Re-examine the expanded inline source excerpts below, source "
+                "by source. Return supported_facts for valid context and a separate core_story_facts "
+                "array containing only details that directly test or develop the lead story. Aim for "
+                "at least six distinct core facts from at least three publishers, including at least "
+                "two publishers whose article_text contains substantive reporting (not just a headline "
+                "or feed summary). Every core fact must end with a source label such as [S2] or "
+                "[S2; S5]. Do not count tangential coverage, repeated headlines, duplicate reports, "
+                "or paraphrases as distinct facts. If the reports do not support the threshold, say so "
+                "and return only the facts genuinely present. Never guess or pad. Return the exact "
+                "required JSON schema only.\n\n"
                 f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
                 f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
             )
-            # The key version invalidates an older cached thin audit. The recovery
-            # task has its own idempotency key, so an interrupted run resumes safely.
+            # v3 invalidates earlier audits that did not distinguish core facts from context.
             recovery_account = role_accounts["script-draft"].account_number
             source_audit = _run_inline_editorial_role(
                 recovery_account,
-                f"{base}:source-audit:v2:fact-recovery",
+                f"{base}:source-audit:v3:fact-recovery",
                 f"Longform source-audit recovery | {lead.get('title')}",
                 recovery_prompt,
                 source_audit_schema,
             )
             supported_facts, distinct_facts = _count_distinct_supported_facts(source_audit)
+            core_story_facts, distinct_core_facts = _count_distinct_supported_facts(
+                source_audit, "core_story_facts"
+            )
+            core_profile = _core_story_evidence_profile(core_story_facts)
 
         if len(distinct_facts) < 5:
             raise ManusQualityError(
@@ -887,6 +969,18 @@ class ManusPool:
                 f"{len(distinct_facts)} distinct supportable fact(s); at least five "
                 "are required before a 10–15 minute narration can be drafted. "
                 "The story was rejected rather than padding or inventing details."
+            )
+
+        if not _core_evidence_passes(core_profile):
+            raise ManusQualityError(
+                "Long-form topic evidence gate rejected this candidate before script drafting: "
+                f"found {core_profile['unique_facts']} distinct core-story facts from "
+                f"{len(core_profile['publishers'])} independent publishers, with only "
+                f"{len(core_profile['substantive_publishers'])} substantive full-text publishers; "
+                f"requires at least {MIN_CORE_STORY_FACTS} core facts, "
+                f"{MIN_CORE_STORY_PUBLISHERS} publishers, and "
+                f"{MIN_SUBSTANTIVE_CORE_PUBLISHERS} full-text publishers. "
+                "The candidate was rejected rather than expanding tangential headlines into filler."
             )
 
         def _clip(value: Any, limit: int) -> str:
@@ -907,6 +1001,7 @@ class ManusPool:
         writer_evidence = "\n\n".join(writer_sources)[:6800]
         compact_audit = {
             "supported_facts": [_clip(x, 180) for x in source_audit.get("supported_facts", [])[:8]],
+            "core_story_facts": [_clip(x, 180) for x in source_audit.get("core_story_facts", [])[:8]],
             "chronology": [_clip(x, 145) for x in source_audit.get("chronology", [])[:5]],
             "conflicts_or_unknowns": [_clip(x, 145) for x in source_audit.get("conflicts_or_unknowns", [])[:4]],
             "critical_context": [_clip(x, 135) for x in source_audit.get("critical_context", [])[:4]],
@@ -1244,6 +1339,11 @@ class ManusPool:
             },
             "episode_key": episode,
             "word_count": word_count,
+            "core_story_evidence": {
+                "unique_facts": core_profile["unique_facts"],
+                "independent_publishers": sorted(core_profile["publishers"]),
+                "substantive_full_text_publishers": sorted(core_profile["substantive_publishers"]),
+            },
             "engagement_revisions": engagement_revisions,
             "engagement_expansions": engagement_expansions,
             "tasks": {
