@@ -1001,8 +1001,8 @@ class ManusPool:
         # Give the long-form writer six compact source excerpts plus bounded summaries,
         # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
         writer_sources = []
-        for index, source in enumerate(sources[:6], 1):
-            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 380)
+        for index, source in enumerate(sources[:8], 1):
+            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 300)
             writer_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 50)} | "
                 f"{_clip(source.get('published_at'), 24)} | "
