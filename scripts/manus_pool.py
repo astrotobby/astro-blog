@@ -72,9 +72,9 @@ def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: st
         if fact and key and key not in seen:
             seen.add(key)
             core_facts.append(fact)
-    if len(core_facts) < 4:
+    if len(core_facts) < 6:
         raise ManusQualityError(
-            "Cannot derive a source-audit outline: fewer than four distinct cited core-story facts."
+            "Cannot derive a source-audit outline: fewer than six distinct cited core-story facts."
         )
 
     chronology = [compact(item) for item in source_audit.get("chronology") or [] if compact(item)]
@@ -90,17 +90,21 @@ def build_outline_from_source_audit(source_audit: dict[str, Any], lead_title: st
     def grouped(items: list[str], fallback: str) -> str:
         return " ".join(items).strip() if items else fallback
 
+    evidence_boundary = grouped(
+        unknowns[:2],
+        "State clearly which material details the supplied reports do not establish, and do not speculate.",
+    )
     movements = [
         f"Open with the confirmed central development: {core_facts[0]}",
         f"Establish the chronology and principal participants: {grouped(chronology[:2] + core_facts[1:2], core_facts[1])}",
         f"Explain the key events and how the story unfolded: {grouped(core_facts[2:4], core_facts[2])}",
-        f"Show the documented consequences and responses: {grouped(core_facts[4:6], core_facts[-1])}",
-        f"Close with what the reports establish and what remains unknown: {grouped(unknowns[:2], core_facts[-1])}",
+        f"Show the documented consequences and responses: {grouped(core_facts[4:6], core_facts[5])}",
+        f"Close with what the reports establish and what remains unknown: {evidence_boundary}",
     ]
     title = compact(lead_title)
     payoff = (
-        "End by separating confirmed reporting from the stated unknowns: "
-        + grouped(unknowns[:2], core_facts[-1])
+        "End by separating confirmed reporting from the evidence boundary: "
+        + evidence_boundary
     )
     return {
         "hook": core_facts[0],
