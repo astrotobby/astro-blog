@@ -1587,7 +1587,7 @@ class ManusPool:
                 review_schema,
             )
             review = _normalise_review(review)
-            log(
+            print(
                 f"Manus independent re-review {revision_number}: "
                 + ", ".join(
                     f"{key}={review[key]:.1f}/10"
