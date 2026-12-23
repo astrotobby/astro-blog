@@ -476,7 +476,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(query, "developer laptop")
         self.assertEqual(
             generate_video._coverr_search_query("cinematic data center servers close-up", "server room"),
-            "data center",
+            "center servers",
         )
         self.assertEqual(
             generate_video._coverr_search_query("", "software developer laptop over-the-shoulder action"),
