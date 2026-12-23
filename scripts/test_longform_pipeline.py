@@ -1100,6 +1100,32 @@ class TopicTests(unittest.TestCase):
         distinct = substantive_test_report("Clint Eastwood bipartisan political history")
         self.assertTrue(pipeline._is_substantive_article_text(distinct))
 
+    def test_normalized_generic_announcement_verb_does_not_hide_shared_topic_terms(self):
+        lead_title = "Daniel Radcliffe announces major new fantasy film"
+        rows = [
+            {
+                "title": lead_title,
+                "publisher": "CNN",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by CNN"),
+            },
+            {
+                "title": "Daniel Radcliffe reveals details of a major new fantasy film",
+                "publisher": "Associated Press",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by Associated Press"),
+            },
+            {
+                "title": "Daniel Radcliffe confirms new fantasy film announcement",
+                "publisher": "BBC",
+                "article_text": substantive_test_report("Daniel Radcliffe fantasy film project announced by BBC"),
+            },
+        ]
+        self.assertIn("announc", pipeline._topic_tokens(lead_title))
+        self.assertIn("announc", pipeline.TOPIC_GENERIC_TERMS)
+        self.assertTrue(all(
+            pipeline._source_matches_lead_topic(lead_title, row, rows)
+            for row in rows
+        ))
+
     def test_same_person_overlap_does_not_count_as_topic_relevance(self):
         lead_title = "Donald Trump pays tribute to Clint Eastwood by resharing his infamous empty chair speech"
         death_report = {
