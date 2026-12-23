@@ -26,20 +26,19 @@ from common import load_config  # noqa: E402
 
 
 class LongformDurationGateTests(unittest.TestCase):
+    def test_exactly_five_minutes_passes(self):
+        self.assertEqual(longform_pipeline.validate_longform_duration(300), 300)
+
+    def test_under_five_minutes_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, r"300s \(5 minutes\) minimum required"):
+            longform_pipeline.validate_longform_duration(299.9)
+
     def test_exactly_ten_minutes_passes(self):
         self.assertEqual(longform_pipeline.validate_longform_duration(600), 600)
 
-    def test_under_ten_minutes_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, r"600s \(10 minutes\) minimum required"):
-            longform_pipeline.validate_longform_duration(599.9)
-
-    def test_exactly_fifteen_minutes_passes(self):
-        self.assertEqual(longform_pipeline.validate_longform_duration(900), 900)
-
-    def test_over_fifteen_minutes_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, r"900s \(15 minutes\) maximum allowed"):
-            longform_pipeline.validate_longform_duration(900.1)
-
+    def test_over_ten_minutes_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, r"600s \(10 minutes\) maximum allowed"):
+            longform_pipeline.validate_longform_duration(600.1)
 
 class FootageBriefTests(unittest.TestCase):
     def setUp(self):
