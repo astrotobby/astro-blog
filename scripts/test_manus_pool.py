@@ -193,7 +193,13 @@ class ManusAccountTests(unittest.TestCase):
     def test_thin_source_audit_is_rejected_before_writer_or_reviewer_tasks(self):
         results = sample_results()
         results[1] = {
-            "supported_facts": ["The supplied headline identifies a single source."],
+            "supported_facts": [
+                "The supplied headline identifies a single source. [S1]",
+                "The supplied headline identifies a single source. [S2]",
+                "The supplied headline identifies a single source. [S3]",
+                "The supplied headline identifies a single source. [S4]",
+                "The supplied headline identifies a single source. [S5]",
+            ],
             "chronology": [],
             "conflicts_or_unknowns": ["No article body is available."],
             "critical_context": ["The headline alone cannot support a long-form episode."],
