@@ -896,27 +896,27 @@ class ManusPool:
         # Give the long-form writer six compact source excerpts plus bounded summaries,
         # keeping Manus Lite's request comfortably below the 5,000-token input ceiling.
         writer_sources = []
-        for index, source in enumerate(sources[:6], 1):
-            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 350)
+        for index, source in enumerate(sources[:8], 1):
+            excerpt = _clip(source.get("article_text") or source.get("summary") or "", 520)
             writer_sources.append(
                 f"S{index} | {_clip(source.get('publisher'), 60)} | "
                 f"{_clip(source.get('published_at'), 28)} | "
                 f"{_clip(source.get('title'), 125)} | {source.get('url', '')}\n"
                 f"Evidence excerpt: {excerpt}"
             )
-        writer_evidence = "\n\n".join(writer_sources)[:4800]
+        writer_evidence = "\n\n".join(writer_sources)[:6800]
         compact_audit = {
-            "supported_facts": [_clip(x, 135) for x in source_audit.get("supported_facts", [])[:5]],
-            "chronology": [_clip(x, 95) for x in source_audit.get("chronology", [])[:3]],
-            "conflicts_or_unknowns": [_clip(x, 115) for x in source_audit.get("conflicts_or_unknowns", [])[:3]],
-            "critical_context": [_clip(x, 110) for x in source_audit.get("critical_context", [])[:3]],
+            "supported_facts": [_clip(x, 180) for x in source_audit.get("supported_facts", [])[:8]],
+            "chronology": [_clip(x, 145) for x in source_audit.get("chronology", [])[:5]],
+            "conflicts_or_unknowns": [_clip(x, 145) for x in source_audit.get("conflicts_or_unknowns", [])[:4]],
+            "critical_context": [_clip(x, 135) for x in source_audit.get("critical_context", [])[:4]],
         }
         compact_outline = {
-            "hook": _clip(outline.get("hook"), 145),
-            "central_question": _clip(outline.get("central_question"), 145),
-            "movements": [_clip(x, 125) for x in outline.get("movements", [])[:6]],
-            "payoff": _clip(outline.get("payoff"), 170),
-            "avoid_repeating": [_clip(x, 85) for x in outline.get("avoid_repeating", [])[:3]],
+            "hook": _clip(outline.get("hook"), 180),
+            "central_question": _clip(outline.get("central_question"), 180),
+            "movements": [_clip(x, 165) for x in outline.get("movements", [])[:6]],
+            "payoff": _clip(outline.get("payoff"), 205),
+            "avoid_repeating": [_clip(x, 105) for x in outline.get("avoid_repeating", [])[:4]],
         }
         audit_text = json.dumps(compact_audit, ensure_ascii=False)
         outline_text = json.dumps(compact_outline, ensure_ascii=False)
@@ -939,7 +939,7 @@ class ManusPool:
         )
         draft = self._run_task(
             role_accounts["script-draft"].account_number,
-            f"{base}:script-draft",
+            f"{base}:script-draft:v2",
             f"Longform narration draft | {lead.get('title')}",
             writer_prompt,
             script_schema,
@@ -975,7 +975,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:script-expansion:{continuation_number}",
+                    f"{base}:script-expansion:v2:{continuation_number}",
                     f"Longform sourced continuation {continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1013,9 +1013,9 @@ class ManusPool:
             raise ManusPoolError("Manus writer returned fewer than eight usable tags")
 
         review_audit = {
-            "supported_facts": [_clip(x, 105) for x in source_audit.get("supported_facts", [])[:4]],
-            "conflicts_or_unknowns": [_clip(x, 105) for x in source_audit.get("conflicts_or_unknowns", [])[:3]],
-            "critical_context": [_clip(x, 95) for x in source_audit.get("critical_context", [])[:3]],
+            "supported_facts": [_clip(x, 165) for x in source_audit.get("supported_facts", [])[:8]],
+            "conflicts_or_unknowns": [_clip(x, 145) for x in source_audit.get("conflicts_or_unknowns", [])[:4]],
+            "critical_context": [_clip(x, 125) for x in source_audit.get("critical_context", [])[:4]],
         }
         review_outline = {
             "central_question": _clip(outline.get("central_question"), 120),
@@ -1032,6 +1032,7 @@ class ManusPool:
             f"COMPACT SOURCE AUDIT:\n{json.dumps(review_audit, ensure_ascii=False)}\n\n"
             f"STORY STRUCTURE:\n{json.dumps(review_outline, ensure_ascii=False)}\n\n"
             f"DRAFT TITLE: {_clip(draft.get('title'), 130)}\n"
+            f"VERIFIED SOURCE EXCERPTS:\n{writer_evidence}\n\n"
             f"COMPLETE DRAFT NARRATION ({word_count} words):\n{narration}"
         )
         if "final-review" not in role_accounts:
@@ -1045,7 +1046,7 @@ class ManusPool:
             role_accounts["final-review"] = review_candidates[0]
         review = self._run_task(
             role_accounts["final-review"].account_number,
-            f"{base}:final-review",
+            f"{base}:final-review:v2",
             f"Longform fact and retention review | {lead.get('title')}",
             review_prompt,
             review_schema,
@@ -1118,12 +1119,13 @@ class ManusPool:
                 "URLs, channel identity, branding or sign-off.\n\n"
                 f"SCORECARD: {json.dumps({k: review.get(k) for k in ('hook','story_arc','retention','pacing','specificity','payoff','clarity','overall')}, ensure_ascii=False)}\n"
                 f"TOP REQUIRED FIXES: {json.dumps(revision_feedback, ensure_ascii=False)}\n"
-                f"FACT AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n\n"
+                f"FACT AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
+                f"VERIFIED SOURCE EXCERPTS:\n{writer_evidence}\n\n"
                 f"COMPLETE PREVIOUS NARRATION ({word_count} words):\n{narration}"
             )
             revised = self._run_task(
                 role_accounts["script-draft"].account_number,
-                f"{base}:engagement-revision:{revision_number}",
+                f"{base}:engagement-revision:v2:{revision_number}",
                 f"Longform engagement rewrite {revision_number} | {lead.get('title')}",
                 revision_prompt,
                 revision_schema,
@@ -1167,7 +1169,7 @@ class ManusPool:
                 )
                 expansion = self._run_task(
                     role_accounts["script-draft"].account_number,
-                    f"{base}:engagement-expansion:{revision_number}:{continuation_number}",
+                    f"{base}:engagement-expansion:v2:{revision_number}:{continuation_number}",
                     f"Longform revised-script continuation {revision_number}.{continuation_number} | {lead.get('title')}",
                     continuation_prompt,
                     continuation_schema,
@@ -1213,11 +1215,12 @@ class ManusPool:
                 f"COMPACT SOURCE AUDIT:\n{json.dumps(review_audit, ensure_ascii=False)}\n\n"
                 f"STORY STRUCTURE:\n{json.dumps(review_outline, ensure_ascii=False)}\n\n"
                 f"DRAFT TITLE: {_clip(draft.get('title'), 130)}\n"
+                f"VERIFIED SOURCE EXCERPTS:\n{writer_evidence}\n\n"
                 f"COMPLETE REVISED NARRATION ({word_count} words):\n{narration}"
             )
             review = self._run_task(
                 role_accounts["final-review"].account_number,
-                f"{base}:engagement-review:{revision_number}",
+                f"{base}:engagement-review:v2:{revision_number}",
                 f"Independent engagement re-review {revision_number} | {lead.get('title')}",
                 next_review_prompt,
                 review_schema,
