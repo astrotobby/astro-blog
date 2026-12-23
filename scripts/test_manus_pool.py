@@ -445,13 +445,7 @@ class ManusAccountTests(unittest.TestCase):
             package = pool.generate_longform_package(
                 "astrotobby",
                 {"title": "A verified story", "url": "https://example.com/one-account-lead"},
-                [{
-                    "publisher": "Example Publisher",
-                    "published_at": "2026-12-20T00:00:00Z",
-                    "title": "A sourced report",
-                    "url": "https://example.com/source",
-                    "article_text": "The board approved the change. It will take effect next month.",
-                }],
+                sample_sources(),
             )
         self.assertEqual(package["word_count"], 1800)
         self.assertEqual(package["review"]["overall"], 8.0)
@@ -526,13 +520,7 @@ class ManusAccountTests(unittest.TestCase):
             package = pool.generate_longform_package(
                 "astrotobby",
                 {"title": "A verified story requiring stronger retention", "url": "https://example.com/lead"},
-                [{
-                    "publisher": "Example Publisher",
-                    "published_at": "2026-12-20T00:00:00Z",
-                    "title": "A sourced report",
-                    "url": "https://example.com/source",
-                    "article_text": "The board approved the change. It will take effect next month.",
-                }],
+                sample_sources(),
             )
         self.assertEqual(package["word_count"], 1750)
         self.assertEqual(package["narration"].split()[0], "improved")
@@ -589,13 +577,7 @@ class ManusAccountTests(unittest.TestCase):
             package = pool.generate_longform_package(
                 "digital_nomad",
                 {"title": "A verified technology decision", "url": "https://example.com/lead"},
-                [{
-                    "publisher": "Example Publisher",
-                    "published_at": "2026-12-20T00:00:00Z",
-                    "title": "A sourced report",
-                    "url": "https://example.com/source",
-                    "article_text": "The board approved the change. It will take effect next month.",
-                }],
+                sample_sources(),
             )
             self.assertEqual(package["word_count"], 1800)
             self.assertEqual(package["manus"]["accounts"], ["account-2", "account-3", "account-4"])
