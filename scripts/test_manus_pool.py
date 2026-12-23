@@ -479,7 +479,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(len(audit_retry_calls), 1)
         self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
         self.assertTrue(any(
-            key.endswith(":source-audit:v3:inline-evidence-retry")
+            key.endswith(":source-audit:v4:inline-evidence-retry")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
@@ -555,11 +555,11 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("VERIFIED SOURCE EXCERPTS:", revision_request["message"]["content"])
         self.assertIn("Example Publisher", revision_request["message"]["content"])
         self.assertTrue(any(
-            key.endswith(":script-expansion:v3:1")
+            key.endswith(":script-expansion:v4:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:v3:1:1")
+            key.endswith(":engagement-expansion:v4:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
