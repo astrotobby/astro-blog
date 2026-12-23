@@ -1259,6 +1259,67 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertEqual(motion.call_count, 2)
             self.assertFalse((output_dir / "scene_00_horizontal.mp4").read_bytes() == b"")
 
+    def test_coverr_broadens_query_after_one_unused_clip_is_found(self):
+        with TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            first_page_pool = [{
+                "id": "coverr:static-specific",
+                "provider": "Coverr",
+                "creator": "Creator A",
+                "score": 1.0,
+                "url": "https://example.test/static-specific.mp4",
+                "source_url": "https://coverr.co/static-specific",
+                "query": "robotics assembly",
+            }]
+            broader_pool = [{
+                "id": "coverr:moving-general",
+                "provider": "Coverr",
+                "creator": "Creator B",
+                "score": 0.95,
+                "url": "https://example.test/moving-general.mp4",
+                "source_url": "https://coverr.co/moving-general",
+                "query": "robotics",
+            }]
+
+            def download(candidate, destination, timeout_seconds=None):
+                Path(destination).write_bytes(b"x" * 12_000)
+                return True
+
+            used_clips = set()
+            with (
+                patch.object(generate_video, "OUT", output_dir),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "_coverr_search_variants",
+                    return_value=["robotics assembly", "robotics"],
+                ),
+                patch.object(
+                    generate_video, "_coverr_video_search",
+                    side_effect=[first_page_pool, broader_pool],
+                ) as coverr_search,
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_download_candidate", side_effect=download),
+                patch.object(generate_video, "_video_motion_score", side_effect=[0.3, 3.4]),
+                patch.object(generate_video, "FOOTAGE_MAX_ALTERNATE_ATTEMPTS", 0),
+            ):
+                asset, source = generate_video._fetch_video_asset(
+                    0,
+                    {"broll": "robotics assembly", "fallback": ""},
+                    1920,
+                    1080,
+                    used_clips,
+                    set(),
+                    set(),
+                    "horizontal",
+                )
+
+            self.assertEqual(coverr_search.call_count, 2)
+            self.assertEqual(source["id"], "coverr:moving-general")
+            self.assertEqual(source["motion_score"], 3.4)
+            self.assertTrue(Path(asset).is_file())
+            self.assertIn("coverr:static-specific", used_clips)
+
     def test_stock_video_search_never_relaxes_global_history_blocklist(self):
         from pathlib import Path
         from unittest.mock import patch
