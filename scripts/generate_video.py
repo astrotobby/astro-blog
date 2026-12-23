@@ -60,6 +60,7 @@ FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
 COVERR_SPARSE_RESULT_THRESHOLD = 8
+FOOTAGE_MIN_UNIQUE_CANDIDATES = 8
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 1
 POLLINATIONS_TIMEOUT_SECONDS = 12
 POLLINATIONS_ATTEMPTS = 2
@@ -1061,10 +1062,17 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                     excluded_ids=used_clips | recent_ids,
                 )
                 candidates.extend(coverr_candidates)
-                if any(
-                    item.get("id") not in used_clips and item.get("id") not in recent_ids
-                    for item in coverr_candidates
-                ):
+                fresh_coverr_ids = {
+                    item.get("id")
+                    for item in candidates
+                    if item.get("id")
+                    and item.get("id") not in used_clips
+                    and item.get("id") not in recent_ids
+                }
+                # One unused clip is not a sufficient pool: it may be static
+                # or a near-duplicate. Keep broadening until several options
+                # are available for the downstream motion and history filters.
+                if len(fresh_coverr_ids) >= FOOTAGE_MIN_UNIQUE_CANDIDATES:
                     break
         if time.monotonic() >= deadline:
             break
