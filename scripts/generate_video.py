@@ -123,7 +123,7 @@ def _coverr_search_query(primary, fallback=""):
     # less useful when the primary and category fallback are concatenated: its
     # token matching can turn six otherwise relevant terms into an empty result.
     # The caller tries the fallback as a second, separately cached query.
-    selected = primary_terms[-3:] if len(primary_terms) >= 2 else fallback_terms[-3:]
+    selected = primary_terms[-2:] if len(primary_terms) >= 2 else fallback_terms[-2:]
     return " ".join(selected) or "computer work"
 
 
