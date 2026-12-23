@@ -1009,6 +1009,86 @@ class TopicTests(unittest.TestCase):
         )
 
 
+
+    def test_google_news_rss_url_resolves_to_real_publisher_article(self):
+        original = "https://news.google.com/rss/articles/CBMiTESTTOKEN?oc=5"
+        publisher_url = "https://www.reuters.com/world/test-story/"
+        page_html = (
+            '<html><div data-n-a-id="CBMiTESTTOKEN" '
+            'data-n-a-ts="1766430000" data-n-a-sg="test-signature"></div></html>'
+        )
+        rpc_payload = [
+            ["wrb.fr", "Fbv4je", json.dumps(["garturlres", publisher_url, 1]), None, None, None]
+        ]
+        page_response = SimpleNamespace(
+            text=page_html,
+            url="https://news.google.com/rss/articles/CBMiTESTTOKEN",
+            raise_for_status=lambda: None,
+        )
+        rpc_response = SimpleNamespace(
+            text=")]}'" + "\n\n" + json.dumps(rpc_payload),
+            raise_for_status=lambda: None,
+        )
+        pipeline._GOOGLE_NEWS_RESOLUTION_CACHE.clear()
+        with patch.object(pipeline.requests, "get", return_value=page_response) as get, patch.object(
+            pipeline.requests, "post", return_value=rpc_response
+        ) as post:
+            resolved = pipeline.resolve_google_news_url(original)
+            cached = pipeline.resolve_google_news_url(original)
+        self.assertEqual(resolved, publisher_url)
+        self.assertEqual(cached, publisher_url)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("CONSENT=YES+cb", get.call_args.kwargs["headers"]["Cookie"])
+        form = post.call_args.kwargs["data"]
+        self.assertIn("Fbv4je", form["f.req"])
+
+    def test_google_news_resolution_fails_closed_without_signature(self):
+        original = "https://news.google.com/rss/articles/BADTOKEN"
+        response = SimpleNamespace(
+            text="<html><title>Google News</title></html>",
+            url=original,
+            raise_for_status=lambda: None,
+        )
+        pipeline._GOOGLE_NEWS_RESOLUTION_CACHE.clear()
+        with patch.object(pipeline.requests, "get", return_value=response) as get, patch.object(
+            pipeline.requests, "post"
+        ) as post:
+            self.assertEqual(pipeline.resolve_google_news_url(original), "")
+        self.assertEqual(get.call_count, 1)
+        post.assert_not_called()
+
+    def test_enrich_resolves_google_news_before_fetching_article_text(self):
+        publisher_url = "https://www.reuters.com/world/test-story/"
+        page_html = (
+            '<html><head><title>Daniel Radcliffe fantasy film announcement</title></head>'
+            '<body><h1>Daniel Radcliffe announces fantasy film project</h1>'
+            + "".join(
+                f"<p>Daniel Radcliffe fantasy film project detail {i} adds verified article context and reporting.</p>"
+                for i in range(80)
+            )
+            + "</body></html>"
+        )
+        response = SimpleNamespace(
+            url=publisher_url,
+            ok=True,
+            headers={"content-type": "text/html"},
+            text=page_html,
+        )
+        with patch.object(pipeline, "resolve_google_news_url", return_value=publisher_url), patch.object(
+            pipeline.requests, "get", return_value=response
+        ) as get:
+            row = pipeline.enrich({
+                "title": "Daniel Radcliffe announces fantasy film project",
+                "url": "https://news.google.com/rss/articles/CBMiTESTTOKEN",
+                "publisher": "Reuters",
+                "summary": "Short RSS teaser only.",
+            })
+        self.assertEqual(get.call_args.args[0], publisher_url)
+        self.assertEqual(row["url"], publisher_url)
+        self.assertTrue(row.get("article_title_match"))
+        self.assertGreater(len(row["article_text"]), 1500)
+
     def test_gdelt_feed_maps_only_article_metadata_not_snippets(self):
         payload = {
             "articles": [{
