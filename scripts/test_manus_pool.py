@@ -277,7 +277,7 @@ class ManusAccountTests(unittest.TestCase):
             if call[1].endswith("/task.create")
             and str(call[3].get("title", "")).startswith("Longform source-audit recovery")
         )
-        self.assertIn("re-examine the complete", recovery_request["message"]["content"])
+        self.assertIn("re-examine the expanded inline source excerpts", recovery_request["message"]["content"])
         self.assertIn("SOURCE S10", recovery_request["message"]["content"])
         writer_request = next(
             call[3] for call in sessions[4].calls
