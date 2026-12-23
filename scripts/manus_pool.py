@@ -832,7 +832,7 @@ class ManusPool:
                 # Strip them before deduplication so the same fact cited to S1
                 # and S2 cannot satisfy the five-fact minimum twice.
                 claim = re.sub(
-                    r"\\s*\\[(?:S|SOURCE)\\s*\\d+(?:\\s*[,;&]\\s*(?:S|SOURCE)\\s*\\d+)*\\]\\s*$",
+                    r"\s*\[(?:S|SOURCE)\s*\d+(?:\s*[,;&]\s*(?:S|SOURCE)\s*\d+)*\]\s*$",
                     "",
                     fact,
                     flags=re.IGNORECASE,
