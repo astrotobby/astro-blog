@@ -16,6 +16,7 @@ from manus_pool import (
     ManusSubmissionUnknown,
     ManusTaskRejected,
     ManusTaskWaiting,
+    MAX_MANUS_PROMPT_CHARS,
     PROFILE,
 )
 
@@ -305,6 +306,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("Re-examine the expanded inline source excerpts", recovery_request["message"]["content"])
         self.assertIn("core_story_facts", recovery_request["message"]["content"])
         self.assertIn("SOURCE S10", recovery_request["message"]["content"])
+        self.assertLessEqual(len(recovery_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
         writer_request = next(
             call[3] for call in sessions[4].calls
             if call[1].endswith("/task.create")
@@ -399,6 +401,11 @@ class ManusAccountTests(unittest.TestCase):
             self.assertIn("https://example.com/source", audit_prompt)
             self.assertIn("The board approved the change", audit_prompt)
             self.assertLess(len(audit_prompt.split()), 2500)
+            self.assertLessEqual(len(audit_prompt), MAX_MANUS_PROMPT_CHARS)
+            outline_request = next(
+                call[3] for call in accounts[1].session.calls if call[1].endswith("/task.create")
+            )
+            self.assertLessEqual(len(outline_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
             writer_request = next(
                 call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
@@ -407,6 +414,8 @@ class ManusAccountTests(unittest.TestCase):
             )
             self.assertLess(len(writer_request["message"]["content"].split()), 4500)
             self.assertLess(len(review_request["message"]["content"].split()), 4500)
+            self.assertLessEqual(len(writer_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
+            self.assertLessEqual(len(review_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(len(state["tasks"]), 4)
             for number, account in enumerate(accounts, 1):
@@ -699,6 +708,18 @@ class ManusAccountTests(unittest.TestCase):
             with self.assertRaises(ManusSubmissionUnknown):
                 pool._run_task(*args)
         self.assertEqual(session.created, 1)
+
+    def test_oversized_prompt_is_rejected_before_manus_api_call(self):
+        session = FakeSession(1, result=sample_results()[1])
+        account = ManusAccount(1, "secret", session=session)
+        with self.assertRaisesRegex(ManusTaskRejected, "local safety ceiling"):
+            account.create_task(
+                "Oversized prompt",
+                "x" * (MAX_MANUS_PROMPT_CHARS + 1),
+                {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            )
+        self.assertEqual(session.created, 0)
+        self.assertFalse(any(call[1].endswith("/task.create") for call in session.calls))
 
     def test_waiting_task_is_not_auto_confirmed(self):
         session = FakeSession(1, waiting=True)
