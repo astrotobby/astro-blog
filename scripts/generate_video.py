@@ -86,6 +86,56 @@ def _coverr_api_keys():
             seen.add(value)
     return values
 
+_COVERR_QUERY_NOISE = {
+    "cinematic", "dramatic", "close", "up", "closeup", "wide", "medium",
+    "macro", "shot", "camera", "angle", "fast", "slow", "movement",
+    "motion", "action", "visible", "crisp", "clean", "premium", "editorial",
+    "photorealistic", "realistic", "footage", "video", "scene", "hands",
+    "interacting", "environment", "high", "energy", "deliberate", "confident",
+    "the", "and", "for", "with", "from", "into", "that", "this", "about",
+    "after", "before", "amid", "following", "allegedly", "reportedly",
+    "says", "said", "claim", "claims", "according", "announces", "announced",
+    "sue", "sues", "sued", "faces", "facing", "major", "new", "latest",
+}
+
+
+def _coverr_search_query(primary, fallback=""):
+    """Turn verbose visual prompts into a concise, searchable real-footage query.
+
+    Story headlines often add named entities and newsroom verbs ahead of the
+    actual B-roll brief. Coverr performs better with the concrete subject/action
+    at the end of each brief, not a 12-word editorial prompt containing camera
+    directions. Blend the tail of the primary and category-safe fallback while
+    retaining the story's actual visual subject.
+    """
+    def core_terms(value):
+        terms = []
+        for token in re.findall(r"[a-z0-9]+", str(value or "").casefold()):
+            if len(token) < 3 or token in _COVERR_QUERY_NOISE:
+                continue
+            if token not in terms:
+                terms.append(token)
+        return terms
+
+    primary_terms = core_terms(primary)
+    fallback_terms = core_terms(fallback)
+    selected = []
+    # B-roll terms are appended after story context and shot modifiers. Taking
+    # the final concrete terms avoids searching for long headline fragments.
+    for token in primary_terms[-4:]:
+        if token not in selected:
+            selected.append(token)
+    for token in fallback_terms[-4:]:
+        if token not in selected:
+            selected.append(token)
+    if len(selected) < 3:
+        for token in (primary_terms + fallback_terms):
+            if token not in selected:
+                selected.append(token)
+            if len(selected) >= 5:
+                break
+    return " ".join(selected[:6]) or "technology workplace computer"
+
 
 
 def _load_search_cache():
@@ -935,7 +985,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
         # One Coverr API request at most per scene keeps the free Demo tier
         # inside its 50-requests/hour allowance; Pexels/Pixabay can try both briefs.
         if query_index == 0:
-            candidates.extend(_coverr_video_search(query, target_w, target_h))
+            coverr_query = _coverr_search_query(meta.get("broll"), meta.get("fallback"))
+            candidates.extend(_coverr_video_search(coverr_query, target_w, target_h))
         if time.monotonic() >= deadline:
             break
         candidates.extend(_pexels_video_search(query, target_w, target_h))
