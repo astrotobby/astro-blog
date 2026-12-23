@@ -727,8 +727,8 @@ def resolve_google_news_url(url: str) -> str:
         )
         page.raise_for_status()
         page_html = page.text or ""
-        signature_match = re.search(r'data-n-a-sg=["\\']([^"\\']+)["\\']', page_html)
-        timestamp_match = re.search(r'data-n-a-ts=["\\'](\\d+)["\\']', page_html)
+        signature_match = re.search(r"""data-n-a-sg=["']([^"']+)["']""", page_html)
+        timestamp_match = re.search(r"""data-n-a-ts=["'](\d+)["']""", page_html)
         if not signature_match or not timestamp_match:
             raise ValueError("Google News article page did not expose a resolver signature")
         signature = html.unescape(signature_match.group(1))
@@ -753,10 +753,10 @@ def resolve_google_news_url(url: str) -> str:
         )
         rpc.raise_for_status()
         raw = (rpc.text or "").strip()
-        if "\\n\\n" in raw:
-            raw = raw.split("\\n\\n", 1)[1].strip()
+        if "\n\n" in raw:
+            raw = raw.split("\n\n", 1)[1].strip()
         elif raw.startswith(")]}'"):
-            raw = raw.split("\\n", 1)[-1].strip()
+            raw = raw.split("\n", 1)[-1].strip()
 
         decoded = json.loads(raw)
 
