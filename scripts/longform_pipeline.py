@@ -500,6 +500,42 @@ def _is_strong_topic_match(lead_title, candidate_title):
 
 
 
+def _promote_fulltext_related_lead(lead, sources, min_chars=1500):
+    """Use a matching publisher article as the lead when an RSS wrapper is only a headline.
+
+    A promoted source must be independently hosted, contain substantive extracted
+    article text, and match the original lead's specific topic. Aggregator pages are
+    never eligible, and the surrounding evidence bundle must still pass its normal
+    independent-source threshold.
+    """
+    title = str((lead or {}).get("title") or "")
+    if not title:
+        return None
+    candidates = []
+    for source in sources or []:
+        article_text = str(source.get("article_text") or "").strip()
+        source_title = str(source.get("title") or "")
+        source_url = str(source.get("url") or "")
+        publisher = str(source.get("publisher") or "")
+        if _is_news_aggregator(source_url, publisher):
+            continue
+        if len(article_text) < max(1500, int(min_chars)):
+            continue
+        if not _is_strong_topic_match(title, source_title):
+            continue
+        candidates.append(source)
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda item: (
+            len(str(item.get("article_text") or "")),
+            str(item.get("publisher") or "").casefold(),
+            str(item.get("url") or ""),
+        ),
+    )
+
+
 def discover(channel,used_titles):
     profile=CHANNELS[channel]
     candidates={}
@@ -600,6 +636,17 @@ def discover(channel,used_titles):
                 sources=collect_independent_sources(pool)
 
         lead_full_text = _lead_has_substantive_article_text(lead, enriched_cache)
+        if not lead_full_text and str(lead.get("source_type") or "news").casefold() != "commentary":
+            promoted = _promote_fulltext_related_lead(lead, sources)
+            if promoted:
+                original_title = str(lead.get("title") or "")
+                lead = dict(promoted)
+                lead["source_type"] = "news"
+                lead_full_text = True
+                log(
+                    "Promoted matching full-text publisher report to episode lead: "
+                    f"{lead.get('title')} (matched original candidate: {original_title[:100]})"
+                )
         evidence_chars=sum(len(x.get("article_text") or x.get("summary") or "") for x in sources)
         diagnostics.append(
             f"{lead['title'][:70]}: {len(sources)} independent reports, "
