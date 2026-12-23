@@ -1,6 +1,7 @@
 """Regression tests for the long-form zero-cost provider policy."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -117,6 +118,11 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         self.assertIn("System instructions:", args[-1])
         self.assertIn("system", args[-1])
         self.assertIn("prompt", args[-1])
+        self.assertIn("--agent", args)
+        self.assertIn("script-only", args)
+        config = json.loads(run.call_args.kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(config["agent"]["script-only"]["permission"]["*"], "deny")
+        self.assertIn("Do not call tools", args[-1])
         http_post.assert_not_called()
 
     def test_gemini_enabled_flag_is_required_even_when_key_is_present(self):

@@ -9,8 +9,8 @@ The four roles are:
 | Account secret | Role | Output |
 |---|---|---|
 | `MANUS_API_KEY_1` | Source auditor | Supported facts, chronology, conflicts, unknowns and context |
-| `MANUS_API_KEY_2` | Story architect | Hook, central question, 5–7 narrative movements, payoff and repetition risks |
-| `MANUS_API_KEY_3` | Scriptwriter | Title, short description, tags and 1,700–2,000-word spoken narration |
+| `MANUS_API_KEY_2` | Story architect | Hook, central question, 4-6 narrative movements, payoff and repetition risks |
+| `MANUS_API_KEY_3` | Scriptwriter | Title, short description, tags and 800-1,300-word spoken narration (5-10 minutes) |
 | `MANUS_API_KEY_4` | Independent editor | Hook, story arc, retention, pacing, specificity, payoff and clarity scores; unsupported claims and repeated ideas |
 
 Accounts 1 and 2 run in parallel. Account 3 writes from both outputs. Account 4 independently scores the script against the original evidence. The existing long-form quality gate then decides whether to accept or revise the narration.
