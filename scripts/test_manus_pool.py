@@ -751,6 +751,55 @@ class ManusAccountTests(unittest.TestCase):
         ), "task-1-1")
         self.assertEqual(session.created, 1)
 
+    def test_final_review_moves_to_remaining_account_after_low_credit_audit_is_exhausted(self):
+        results = sample_results()
+        sessions = {
+            1: FakeSession(1, result=results[1]),
+            2: FakeSession(2, result_sequence=[results[3], results[4]]),
+            3: FakeSession(3, result=results[2]),
+            4: FakeSession(4, result=results[4]),
+        }
+        sessions[1].balance = 3
+        sessions[2].balance = 5
+        sessions[3].balance = 3
+        sessions[4].balance = -3
+        accounts = [
+            ManusAccount(
+                number, f"secret-{number}", session=sessions[number],
+                reserve_credits=1, sleep=lambda _: None, monotonic=lambda: 0,
+            )
+            for number in range(1, 5)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            pool = ManusPool(accounts, state_file=Path(directory) / "manus_tasks.json")
+            original_run_task = pool._run_task
+
+            def record_live_spend(account_number, task_key, title, prompt, schema):
+                result = original_run_task(account_number, task_key, title, prompt, schema)
+                if title.startswith("Longform source audit") :
+                    sessions[1].balance = -2
+                elif title.startswith("Longform story outline") :
+                    sessions[3].balance = 1
+                elif title.startswith("Longform narration draft") :
+                    sessions[2].balance = 3
+                return result
+
+            pool._run_task = record_live_spend
+            package = pool.generate_longform_package(
+                "astrotobby",
+                {"title": "A verified story", "url": "https://example.com/credit-rotation"},
+                sample_sources(),
+            )
+        self.assertEqual(package["word_count"], 1000)
+        self.assertEqual(package["review"]["overall"], 8.0)
+        self.assertEqual(package["manus"]["role_accounts"]["source-audit"], "account-1")
+        self.assertEqual(package["manus"]["role_accounts"]["story-outline"], "account-3")
+        self.assertEqual(package["manus"]["role_accounts"]["script-draft"], "account-2")
+        self.assertEqual(package["manus"]["role_accounts"]["final-review"], "account-2")
+        self.assertEqual(sessions[1].created, 1)
+        self.assertEqual(sessions[2].created, 2)
+        self.assertEqual(sessions[3].created, 1)
+        self.assertEqual(sessions[4].created, 0)
     def test_accounts_are_credit_ordered_so_the_writer_gets_the_largest_balance(self):
         sessions = [FakeSession(i, result=sample_results()[i]) for i in range(1, 5)]
         sessions[0].balance = 78
