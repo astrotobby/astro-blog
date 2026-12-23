@@ -129,7 +129,7 @@ class FakeSession:
 
 def visible_prompt_text(request):
     """Extract visible text from either Manus' string or ContentPart-array format."""
-    content = visible_prompt_text(request)
+    content = request["message"]["content"]
     if isinstance(content, str):
         return content
     return "\n".join(
@@ -580,7 +580,7 @@ class ManusAccountTests(unittest.TestCase):
             and call[3]["title"].endswith("(inline-text retry)")
         ]
         self.assertEqual(len(audit_retry_calls), 1)
-        self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
+        self.assertIn("not an attachment", visible_prompt_text(audit_retry_calls[0][3]).casefold())
         self.assertTrue(any(
             key.endswith(":source-audit:v6:inline-evidence-retry")
             for key in package["manus"]["tasks"]
