@@ -437,6 +437,25 @@ class ManusPool:
                 if temporary_path is not None:
                     temporary_path.unlink(missing_ok=True)
 
+    def _active_tasks_for_submission(self, account_number: int) -> list[dict[str, Any]]:
+        """Ignore only remote active rows already confirmed complete in this local ledger."""
+        account = self.accounts[account_number - 1]
+        active = account.active_tasks()
+        if not active:
+            return []
+        with self._state_lock:
+            completed_task_ids = {
+                str(item.get("task_id") or "")
+                for item in self._state.setdefault("tasks", {}).values()
+                if int(item.get("account") or 0) == account_number
+                and str(item.get("status") or "").casefold() == "completed"
+                and str(item.get("task_id") or "").strip()
+            }
+        return [
+            item for item in active
+            if str(item.get("id") or "").strip() not in completed_task_ids
+        ]
+
     def _run_task(
         self,
         account_number: int,
@@ -496,25 +515,7 @@ class ManusPool:
                     f"{account.label}: only {balance.total} spendable credits remain; "
                     f"keeping a {account.reserve_credits}-credit reserve"
                 )
-            active = account.active_tasks()
-            if active:
-                # Manus may briefly keep a just-completed task marked running in
-                # both task.list and task.detail. The local ledger is authoritative
-                # for tasks whose structured result was already received and saved.
-                # Ignore only those exact, same-account task IDs; unknown/external
-                # running tasks still block submission.
-                with self._state_lock:
-                    completed_task_ids = {
-                        str(item.get("task_id") or "")
-                        for item in self._state.setdefault("tasks", {}).values()
-                        if int(item.get("account") or 0) == account_number
-                        and str(item.get("status") or "").casefold() == "completed"
-                        and str(item.get("task_id") or "").strip()
-                    }
-                active = [
-                    item for item in active
-                    if str(item.get("id") or "").strip() not in completed_task_ids
-                ]
+            active = self._active_tasks_for_submission(account_number)
             if active:
                 raise ManusPoolError(
                     f"{account.label}: free account already has an active Manus task; "
@@ -640,7 +641,7 @@ class ManusPool:
                         f"{account.label}: {balance.total} credits at/below reserve"
                     )
                     continue
-                active = account.active_tasks()
+                active = self._active_tasks_for_submission(account.account_number)
                 if active:
                     statuses = ",".join(sorted({str(item.get("status") or "unknown") for item in active}))
                     unavailable.append(f"{account.label}: live tasks still running ({statuses})")
