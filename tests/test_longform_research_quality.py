@@ -92,6 +92,69 @@ class LongformResearchQualityTests(unittest.TestCase):
         self.assertFalse(longform_pipeline._is_strong_topic_match(lead, unrelated))
         self.assertTrue(longform_pipeline._is_strong_topic_match(lead, related))
 
+
+    def test_publisher_page_title_exposes_redirect_mismatch(self):
+        html = (
+            '<html><head><meta property="og:title" content="Clint Eastwood dies at 96">'
+            '<title>Clint Eastwood dies at 96 - Example Publisher</title></head>'
+            '<body><h1>Clint Eastwood dies at 96</h1>'
+            '<p>The report discusses his film career and public legacy in detail.</p></body></html>'
+        )
+        page_title = longform_pipeline._publisher_page_title(html)
+        self.assertEqual(page_title, "Clint Eastwood dies at 96")
+        self.assertFalse(
+            longform_pipeline._publisher_page_title_matches_source(
+                "12 International Series to Binge-Watch Over the Holidays",
+                page_title,
+            )
+        )
+        self.assertTrue(
+            longform_pipeline._publisher_page_title_matches_source(
+                "12 International Series to Binge-Watch Over the Holidays",
+                "12 International Series to Binge-Watch Over the Holidays | The Hollywood Reporter",
+            )
+        )
+
+    def test_mismatched_publisher_page_is_discarded_before_fulltext_counting(self):
+        class FakeResponse:
+            url = "https://example.com/clint-eastwood-dies"
+            status_code = 200
+            ok = True
+            headers = {"content-type": "text/html; charset=utf-8"}
+            text = (
+                '<html><head><meta property="og:title" content="Clint Eastwood dies at 96"></head>'
+                '<body><h1>Clint Eastwood dies at 96</h1>'
+                + "<p>Clint Eastwood film career and Hollywood legacy. </p>" * 220
+                + "</body></html>"
+            )
+            def raise_for_status(self):
+                return None
+
+        from unittest.mock import patch
+        item = {
+            "title": "12 International Series to Binge-Watch Over the Holidays",
+            "url": "https://example.com/12-international-series-holiday-list",
+            "publisher": "Example Publisher",
+            "summary": "A guide to twelve international streaming series.",
+        }
+        with patch.object(longform_pipeline.requests, "get", return_value=FakeResponse()):
+            row = longform_pipeline.enrich(item)
+        self.assertFalse(row["article_title_match"])
+        self.assertEqual(row["article_text"], "")
+        self.assertFalse(longform_pipeline._is_substantive_article_text(row["article_text"]))
+
+    def test_manus_missing_source_details_is_candidate_quality_refusal(self):
+        error = RuntimeError(
+            "Manus structured output failed: The message contains the lead headline but not the "
+            "promised source reports or series details. An evidence-led outline cannot be completed."
+        )
+        self.assertTrue(longform_pipeline._is_manus_source_evidence_refusal(error))
+        self.assertFalse(
+            longform_pipeline._is_manus_source_evidence_refusal(
+                RuntimeError("Manus structured output failed: malformed JSON response")
+            )
+        )
+
     def test_publisher_date_metadata_overrides_recent_feed_timestamp(self):
         html = '<meta property="article:published_time" content="2026-11-30T09:30:00Z">'
         parser = longform_pipeline.ArticleText()
