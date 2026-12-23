@@ -1153,6 +1153,120 @@ Return the complete revised narration only. Do not describe your plan or editori
         )
     return revised, words
 
+def revise_narrative_with_manus(
+    pool,
+    channel,
+    lead,
+    sources,
+    narration,
+    review,
+    revision,
+):
+    """Use an idle Manus Lite account for a source-grounded, targeted story rewrite."""
+    if pool is None:
+        return None
+    try:
+        eligible = pool._eligible_accounts()
+    except manus_pool.ManusPoolError as exc:
+        log(f"Manus engagement revision unavailable; using the existing free revision route: {str(exc)[:180]}")
+        return None
+    if not eligible:
+        return None
+
+    # Rebuild the exact deterministic episode key used by ManusPool so completed
+    # revision tasks resume rather than charging for another copy.
+    evidence_rows = []
+    for index, source in enumerate(sources, 1):
+        text_value = str(source.get("article_text") or source.get("summary") or "")
+        evidence_rows.append(
+            f"SOURCE {index}\nPublisher: {source.get('publisher') or 'Unknown'}\n"
+            f"Published at: {source.get('published_at') or 'Unknown'}\n"
+            f"Headline: {source.get('title') or 'Untitled'}\n"
+            f"URL: {source.get('url') or 'Unknown'}\n"
+            f"Evidence text: {text_value[:5000]}"
+        )
+    evidence = "\n\n".join(evidence_rows)[:14500]
+    episode = manus_pool.ManusPool.episode_key(
+        channel, str(lead.get("url") or ""), evidence
+    )
+    task_key = f"{channel}:{episode}:engagement-revision:{int(revision)}"
+
+    compact_sources = []
+    for index, source in enumerate(sources[:5], 1):
+        excerpt = re.sub(
+            r"\s+", " ",
+            str(source.get("article_text") or source.get("summary") or ""),
+        ).strip()[:260]
+        compact_sources.append(
+            f"S{index} | {str(source.get('publisher') or 'Unknown')[:60]} | "
+            f"{str(source.get('title') or '')[:115]} | "
+            f"{str(source.get('url') or '')[:190]}\n{excerpt}"
+        )
+    score_summary = ", ".join(
+        f"{key}={float(review[key]):.1f}/10"
+        for key in (*ENGAGEMENT_DIMENSIONS, "overall")
+        if key in review
+    )
+    weaknesses = [
+        re.sub(r"\s+", " ", str(item)).strip()[:240]
+        for item in (review.get("weaknesses") or [])[:6]
+        if str(item).strip()
+    ]
+    weakness_text = "\n".join(f"- {item}" for item in weaknesses) or "- Remove redundant thesis restatements and improve narrative progression."
+    prompt = (
+        "ROLE: SENIOR DOCUMENTARY SCRIPT EDITOR. Rewrite the complete narration below. "
+        "The last independent review found these specific weaknesses:\n"
+        f"{weakness_text}\n\n"
+        f"Scorecard: {score_summary}\n\n"
+        "MANDATORY REPETITION CONTROL:\n"
+        "- If the editor identifies a repeated thesis or repeated claim, keep one complete explanation "
+        "at its strongest point and DELETE every redundant restatement elsewhere.\n"
+        "- Do not paraphrase the same claim three ways. A later reference is allowed only when it adds "
+        "a new fact, consequence, cost, timeline, decision-maker or perspective not already explained.\n"
+        "- Give every story movement a distinct job. Before returning, check adjacent paragraphs for "
+        "the same contrast or central argument appearing more than once.\n"
+        "- Replace removed repetition only with supported, genuinely new details from different sources; "
+        "if no new evidence exists, shorten the script rather than padding.\n\n"
+        "Keep all factual claims traceable to the sources below. Do not invent names, numbers, dates, "
+        "quotes, motives or causal connections. Preserve uncertainty and competing accounts.\n"
+        "Start with the sharpest verified consequence, move through a clear story arc, and finish with "
+        "a specific payoff and what happens next. Use varied sentence rhythm and natural transitions.\n"
+        f"Produce {MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} spoken words. Keep the same factual story.\n"
+        "Return ONLY JSON with one property: narration. The narration must contain no headings, "
+        "lists, markdown, URLs, stage directions, channel identity, branding, greeting or sign-off.\n\n"
+        f"STORY: {lead.get('title')}\n\n"
+        f"COMPACT VERIFIED SOURCES:\n{chr(10).join(compact_sources)[:2200]}\n\n"
+        f"COMPLETE NARRATION TO REVISE:\n{narration}"
+    )
+    schema = {
+        "type": "object",
+        "properties": {"narration": {"type": "string"}},
+        "required": ["narration"],
+        "additionalProperties": False,
+    }
+    account = eligible[-1]
+    result = pool._run_task(
+        account.account_number,
+        task_key,
+        f"Manus targeted engagement revision {revision} | {str(lead.get('title') or '')}",
+        prompt,
+        schema,
+    )
+    revised = strip_video_brand_names(str(result.get("narration") or ""))
+    revised = re.sub(r"\s+", " ", revised).strip()
+    words = narration_word_count(revised)
+    if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
+        raise manus_pool.ManusPoolError(
+            f"Manus targeted revision returned {words} words; expected "
+            f"{MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS}"
+        )
+    log(
+        f"Manus targeted engagement revision {revision} completed on {account.label}: "
+        f"{words} words; repeated-claim cleanup enforced."
+    )
+    return revised
+
+
 def create_package(channel,lead,sources):
     if not (
         env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
@@ -1215,9 +1329,11 @@ Use multiple sources. Clearly distinguish facts from analysis. Do not invent inf
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 """
     manus_result = None
+    manus_client = None
     if manus_pool.ManusPool.is_configured():
         try:
             pool = manus_pool.ManusPool.from_env()
+            manus_client = pool
             if pool is None:
                 raise manus_pool.ManusPoolError("Four Manus API keys were not all loaded")
             manus_result = pool.generate_longform_package(
@@ -1330,10 +1446,31 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             f"{key} scored {review[key]:.1f}/10; raise this dimension to at least 7/10."
             for key in weak_dimensions
         )
-        narration, words = improve_narrative_engagement(
-            narration, lead["title"], sources, editorial_feedback, model, system,
-            review=review, revision=revision + 1,
-        )
+        manus_revised = None
+        if manus_client is not None:
+            try:
+                manus_revised = revise_narrative_with_manus(
+                    manus_client,
+                    channel,
+                    lead,
+                    sources,
+                    narration,
+                    review,
+                    revision + 1,
+                )
+            except manus_pool.ManusPoolError as exc:
+                log(
+                    f"Manus targeted engagement revision {revision + 1} unavailable "
+                    f"({type(exc).__name__}: {str(exc)[:180]}); using the existing free revision route."
+                )
+        if manus_revised:
+            narration = manus_revised
+            words = narration_word_count(narration)
+        else:
+            narration, words = improve_narrative_engagement(
+                narration, lead["title"], sources, editorial_feedback, model, system,
+                review=review, revision=revision + 1,
+            )
     else:
         raise RuntimeError("Narration engagement review ended without a pass result")
     log(
