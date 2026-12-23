@@ -66,6 +66,42 @@ class LongformResearchQualityTests(unittest.TestCase):
         self.assertFalse(longform_pipeline._is_strong_topic_match(lead, unrelated))
         self.assertTrue(longform_pipeline._is_strong_topic_match(lead, related))
 
+    def test_publisher_date_metadata_overrides_recent_feed_timestamp(self):
+        html = '<meta property="article:published_time" content="2026-11-30T09:30:00Z">'
+        parser = longform_pipeline.ArticleText()
+        parser.feed(html)
+        self.assertEqual(parser.published_at, "2026-11-30T09:30:00+00:00")
+
+    def test_recently_republished_cyber_monday_deal_roundup_is_rejected(self):
+        item = {
+            "title": "Looking for streaming deals this Cyber Monday? Here's a list",
+            "summary": "Discounts and offers for shoppers.",
+            "published_at": "2026-12-23T05:00:00+00:00",
+        }
+        now = longform_pipeline.datetime(2026, 12, 23, 5, 0, tzinfo=longform_pipeline.timezone.utc)
+        self.assertTrue(longform_pipeline._is_expired_promotional_event(item, now))
+
+    def test_black_friday_retro_analysis_is_not_misclassified_as_a_deal_roundup(self):
+        item = {
+            "title": "What Black Friday spending results reveal about retailers",
+            "summary": "A retrospective analysis of consumer spending.",
+        }
+        now = longform_pipeline.datetime(2026, 12, 23, 5, 0, tzinfo=longform_pipeline.timezone.utc)
+        self.assertFalse(longform_pipeline._is_expired_promotional_event(item, now))
+
+    def test_recent_entertainment_story_is_not_treated_as_an_expired_sale_event(self):
+        item = {
+            "title": "Charli XCX responds to songwriting claims over a new single",
+            "summary": "The singer addressed the dispute in a recent interview.",
+        }
+        self.assertFalse(longform_pipeline._is_expired_promotional_event(item))
+
+    def test_previously_attempted_story_title_is_detected_after_lead_promotion(self):
+        previous = "Looking for streaming deals this Cyber Monday? Here's a list"
+        variant = "Looking for streaming deals this Cyber Monday? Here's a list"
+        self.assertTrue(longform_pipeline._matches_used_topic(previous, [previous]))
+        self.assertFalse(longform_pipeline._matches_used_topic(variant, ["A different story about a film director"]))
+
 
 if __name__ == "__main__":
     unittest.main()

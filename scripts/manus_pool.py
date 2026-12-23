@@ -684,11 +684,11 @@ class ManusPool:
         # publisher reports in one message can be silently omitted from the visible
         # context by Manus Lite; retain headlines, publishers, URLs and traceable facts.
         audit_rows = []
-        for index, source in enumerate(sources[:6], 1):
+        for index, source in enumerate(sources[:8], 1):
             compact_text = re.sub(
                 r"\s+", " ",
                 str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:520]
+            ).strip()[:700]
             audit_rows.append(
                 f"SOURCE {index} | Publisher: {str(source.get('publisher') or 'Unknown')[:70]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:32]}\n"
@@ -696,7 +696,7 @@ class ManusPool:
                 f"URL: {str(source.get('url') or 'Unknown')[:240]}\n"
                 f"Report excerpt: {compact_text}"
             )
-        audit_evidence = "\n\n".join(audit_rows)[:6500]
+        audit_evidence = "\n\n".join(audit_rows)[:7800]
 
         audit_prompt = (
             "ROLE: SOURCE AUDITOR\n"

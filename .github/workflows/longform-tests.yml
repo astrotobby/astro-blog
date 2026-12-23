@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "scripts/longform_pipeline.py"
+      - "tests/test_longform_research_quality.py"
       - "scripts/manus_pool.py"
       - "scripts/test_manus_pool.py"
       - "scripts/manus_pool.py"
@@ -32,6 +33,8 @@ on:
   pull_request:
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/manus_pool.py"
+      - "tests/test_longform_research_quality.py"
       - "scripts/generate_video.py"
       - "scripts/test_nvidia_riva_tts.py"
       - "scripts/tts_nvidia_riva.py"
@@ -104,6 +107,9 @@ jobs:
 
       - name: Long-form engagement quality tests
         run: python -m unittest discover -s tests -p "test_longform_engagement.py" -v
+
+      - name: Long-form research evidence and freshness tests
+        run: python -m unittest discover -s tests -p "test_longform_research_quality.py" -v
 
       - name: Zero-cost narration and provider policy tests
         run: python tests/test_longform_free_provider_policy.py
