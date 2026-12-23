@@ -89,12 +89,15 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         self.assertFalse(configured["influencer"]["require_lipsync"])
         self.assertEqual(configured["influencer"]["lipsync_backend"], "disabled")
         self.assertFalse(configured["influencer"]["ltx"])
-    def test_opencode_allowlist_keeps_only_explicit_free_models(self):
+    def test_opencode_allowlist_keeps_only_catalogue_verified_free_chat_models(self):
         raw = (
             "opencode/nemotron-3.5-lightning-free,"
             "opencode/deepseek-v4.1-flash-free,"
             "opencode/big-pickle,"
-            "opencode/subq-savant-1.4-free"
+            "opencode/subq-savant-1.4-free,"
+            "opencode/jev-1.13-free,"
+            "opencode/gpt-5.4-mini,"
+            "opencode/Big-Pickle"
         )
         with patch("longform_pipeline.log"):
             self.assertEqual(
@@ -102,6 +105,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
                 [
                     "opencode/nemotron-3.5-lightning-free",
                     "opencode/deepseek-v4.1-flash-free",
+                    "opencode/big-pickle",
                     "opencode/subq-savant-1.4-free",
                 ],
             )
