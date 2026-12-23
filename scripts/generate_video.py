@@ -91,7 +91,7 @@ _COVERR_QUERY_NOISE = {
     "macro", "shot", "camera", "angle", "fast", "slow", "movement",
     "motion", "action", "visible", "crisp", "clean", "premium", "editorial",
     "photorealistic", "realistic", "footage", "video", "scene", "hands",
-    "interacting", "environment", "high", "energy", "deliberate", "confident",
+    "interacting", "environment", "high", "energy", "deliberate", "confident", "over", "shoulder",
     "the", "and", "for", "with", "from", "into", "that", "this", "about",
     "after", "before", "amid", "following", "allegedly", "reportedly",
     "says", "said", "claim", "claims", "according", "announces", "announced",
