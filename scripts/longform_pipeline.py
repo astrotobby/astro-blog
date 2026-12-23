@@ -1241,21 +1241,38 @@ def discover(channel,used_titles):
         "Last checks: "+"; ".join(diagnostics[-8:])
     )
 
+FREE_OPENCODE_MODEL_IDS = frozenset({
+    # Explicitly free chat models in the OpenCode Console catalogue (2026-12-23).
+    # Big Pickle is free but its model ID does not carry a "-free" suffix.
+    "opencode/big-pickle",
+    "opencode/muse-ember-1.1-free",
+    "opencode/tidepool-alpha-free",
+    "opencode/iceman-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/flint-v1.1-free",
+    "opencode/hy4-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/subq-savant-1.4-free",
+})
+
+
 def _free_opencode_model_ids(configured: str) -> list[str]:
-    """Allow only explicitly free OpenCode model IDs; never infer a free tier."""
+    """Allow only exact, catalogue-verified free OpenCode chat model IDs."""
     accepted = []
     skipped = []
     for raw in (configured or "").split(","):
         candidate = raw.strip()
         if not candidate:
             continue
-        if candidate.casefold().endswith("-free"):
+        if candidate.casefold() in FREE_OPENCODE_MODEL_IDS:
             if candidate not in accepted:
                 accepted.append(candidate)
         else:
             skipped.append(candidate)
     if skipped:
-        log("Skipping non-free OpenCode fallback model(s) to enforce the zero-cost policy")
+        log("Skipping non-free or unverified OpenCode model(s) to enforce the zero-cost policy")
     return accepted
 
 
@@ -1271,11 +1288,11 @@ def _generate_with_free_opencode(prompt, system=""):
         return ""
     configured_models=_free_opencode_model_ids(env(
         "OPENCODE_FALLBACK_MODELS",
-        "opencode/hy4-flash-free,opencode/subq-savant-1.4-free,opencode/iceman-free,opencode/flint-v1.1-free,opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free",
+        "opencode/deepseek-v4.1-flash-free,opencode/hy4-flash-free,opencode/big-pickle,opencode/mimo-v2.6-flash-free,opencode/tidepool-alpha-free,opencode/muse-ember-1.1-free,opencode/nemotron-3.5-lightning-free,opencode/nemotron-3.5-super-vl-free,opencode/subq-savant-1.4-free,opencode/iceman-free,opencode/flint-v1.1-free",
     ))
     preferred=env("OPENCODE_PRODUCTION_MODEL","").strip()
     models=[]
-    if preferred and preferred.casefold().endswith("-free"):
+    if preferred and preferred.casefold() in FREE_OPENCODE_MODEL_IDS:
         models.append(preferred)
     models.extend(model for model in configured_models if model not in models)
     max_models=max(1,min(int(env("OPENCODE_MAX_FREE_MODEL_ATTEMPTS","3")),5))
