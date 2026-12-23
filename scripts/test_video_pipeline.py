@@ -468,6 +468,17 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(meta["fallback"], "business analytics dashboard")
         self.assertEqual(meta["stat"], "Revenue increased by 42 percent")
 
+    def test_coverr_search_query_drops_headline_fluff_and_keeps_concrete_broll(self):
+        query = generate_video._coverr_search_query(
+            "ftc sues roblox allegedly misleading software developer laptop dramatic close-up, fast movement",
+            "ftc sues roblox allegedly misleading technology office team dramatic close-up, fast movement",
+        )
+        self.assertEqual(query, "software developer laptop technology office team")
+        self.assertEqual(
+            generate_video._coverr_search_query("cinematic data center servers close-up", "server room"),
+            "data center servers server room",
+        )
+
     def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
         class FakeResponse:
             status_code = 200
