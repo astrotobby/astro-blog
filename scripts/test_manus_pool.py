@@ -286,10 +286,16 @@ class ManusAccountTests(unittest.TestCase):
                     "title": f"A detailed sourced report {index}",
                     "url": f"https://example.com/detailed-report-{index}",
                     "article_text": (
-                        f"Report {index}: The board approved the change. The decision takes effect "
-                        "in January. The public notice names three affected agencies. The regulator "
-                        "published the implementation schedule. A review meeting is set for February. "
-                    ) * 8,
+                        (
+                            f"Report {index}: The board approved the change. The decision takes effect "
+                            "in January. The public notice names three affected agencies. The regulator "
+                            "published the implementation schedule. A review meeting is set for February. "
+                        ) * 3
+                        + "Additional verified detail beyond the initial source excerpt: the regulator "
+                        "identified a responsible implementation team, published a staged rollout, and "
+                        "listed a review milestone for affected agencies. "
+                        + ("Supporting report detail and documented procedural context. " * 18)
+                    ),
                 } for index in range(1, 11)],
             )
         self.assertEqual(package["word_count"], 1000)
@@ -307,6 +313,18 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("core_story_facts", recovery_request["message"]["content"])
         self.assertIn("SOURCE S10", recovery_request["message"]["content"])
         self.assertLessEqual(len(recovery_request["message"]["content"]), MAX_MANUS_PROMPT_CHARS)
+        audit_request = next(
+            call[3] for call in sessions[1].calls
+            if call[1].endswith("/task.create")
+            and str(call[3].get("title", "")).startswith("Longform source audit")
+        )
+        audit_body = audit_request["message"]["content"]
+        recovery_body = recovery_request["message"]["content"]
+        self.assertIn("Additional verified detail beyond the initial source excerpt", recovery_body)
+        self.assertNotIn("Additional verified detail beyond the initial source excerpt", audit_body)
+        self.assertGreater(len(recovery_body), len(audit_body))
+        self.assertLessEqual(len(audit_body), MAX_MANUS_PROMPT_CHARS)
+        self.assertLessEqual(len(recovery_body), MAX_MANUS_PROMPT_CHARS)
         writer_request = next(
             call[3] for call in sessions[4].calls
             if call[1].endswith("/task.create")
@@ -479,7 +497,7 @@ class ManusAccountTests(unittest.TestCase):
         self.assertEqual(len(audit_retry_calls), 1)
         self.assertIn("not an attachment", audit_retry_calls[0][3]["message"]["content"].casefold())
         self.assertTrue(any(
-            key.endswith(":source-audit:v4:inline-evidence-retry")
+            key.endswith(":source-audit:v5:inline-evidence-retry")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
