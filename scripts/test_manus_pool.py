@@ -516,7 +516,7 @@ class ManusAccountTests(unittest.TestCase):
             self.assertIn("https://example.com/source", outline_prompt)
             self.assertIn("The board approved the change at its meeting.", outline_prompt)
             self.assertLessEqual(len(outline_prompt), MAX_MANUS_PROMPT_CHARS)
-            self.assertIn(":story-outline:v7", state_file.read_text(encoding="utf-8"))
+            self.assertIn(":story-outline:v8", state_file.read_text(encoding="utf-8"))
             writer_request = next(
                 call[3] for call in accounts[3].session.calls if call[1].endswith("/task.create")
             )
@@ -666,11 +666,11 @@ class ManusAccountTests(unittest.TestCase):
         self.assertIn("VERIFIED SOURCE EXCERPTS:", visible_prompt_text(revision_request))
         self.assertIn("Example Publisher", visible_prompt_text(revision_request))
         self.assertTrue(any(
-            key.endswith(":script-expansion:v7:1")
+            key.endswith(":script-expansion:v8:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertTrue(any(
-            key.endswith(":engagement-expansion:v7:1:1")
+            key.endswith(":engagement-expansion:v8:1:1")
             for key in package["manus"]["tasks"]
         ))
         self.assertEqual(sessions[3].created, 0)
