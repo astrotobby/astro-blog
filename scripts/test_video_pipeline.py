@@ -1380,6 +1380,68 @@ class VisualDuplicateGuardTests(unittest.TestCase):
         self.assertEqual(provenance["media_type"], "video")
         commons.assert_called_once()
         Path(asset).unlink(missing_ok=True)
+    def test_commons_is_tried_after_stock_candidates_all_fail_motion(self):
+        stock_candidates = [
+            {
+                "id": f"coverr:low-motion-{index}",
+                "provider": "Coverr",
+                "url": f"https://coverr.test/low-motion-{index}.mp4",
+                "score": 1.0,
+                "creator": f"Creator {index}",
+                "source_url": f"https://coverr.co/low-motion-{index}",
+                "query": "server room maintenance",
+            }
+            for index in range(generate_video.FOOTAGE_MIN_UNIQUE_CANDIDATES)
+        ]
+        commons_candidate = {
+            "id": "wikimedia-commons-video:last-resort-1",
+            "provider": "Wikimedia Commons Video",
+            "url": "https://upload.wikimedia.test/server-room.webm",
+            "score": 0.72,
+            "creator": "Camera Operator",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Server_room.webm",
+            "query": "server room maintenance",
+            "title": "Server room maintenance.webm",
+            "license": "cc0",
+            "license_version": "CC0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        }
+
+        def fake_download(_candidate, destination, _remaining):
+            Path(destination).write_bytes(b"fake video data" * 2048)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            output_dir = Path(temporary_dir)
+            with (
+                patch.object(generate_video, "OUT", output_dir),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["server room maintenance"]),
+                patch.object(generate_video, "_coverr_video_search", return_value=stock_candidates),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[commons_candidate]) as commons,
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(
+                    generate_video, "_video_motion_score",
+                    side_effect=[0.1] * len(stock_candidates) + [3.0],
+                ),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    41,
+                    {"broll": "server room maintenance", "fallback": ""},
+                    1920, 1080, set(), set(), set(), "horizontal",
+                )
+
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], commons_candidate["id"])
+        self.assertEqual(provenance["provider"], "Wikimedia Commons Video")
+        self.assertEqual(provenance["license"], "cc0")
+        self.assertEqual(provenance["media_type"], "video")
+        self.assertEqual(provenance["motion_score"], 3.0)
+        commons.assert_called_once()
+        Path(asset).unlink(missing_ok=True)
+
     def test_coverr_broadens_query_after_one_unused_clip_is_found(self):
         with TemporaryDirectory() as temporary_dir:
             output_dir = Path(temporary_dir)
