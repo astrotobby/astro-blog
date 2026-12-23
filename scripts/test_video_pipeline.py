@@ -561,6 +561,58 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(params["filter"], "is_premium:false,is_ai_generated:false")
         self.assertEqual(params["urls"], "true")
 
+    def test_coverr_search_fetches_a_second_page_when_first_page_is_sparse(self):
+        class PageResponse:
+            status_code = 200
+
+            def __init__(self, page, video_id):
+                self.page = page
+                self.video_id = video_id
+
+            def json(self):
+                return {
+                    "page": self.page,
+                    "pages": 2,
+                    "page_size": 100,
+                    "total": 101,
+                    "hits": [{
+                        "id": self.video_id,
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 10,
+                        "urls": {"mp4_download": f"https://cdn.coverr.test/{self.video_id}.mp4"},
+                    }],
+                }
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "env", return_value="coverr-pagination-key"),
+                patch.object(
+                    generate_video.requests, "get",
+                    side_effect=[PageResponse(0, "page-zero"), PageResponse(1, "page-one")],
+                ) as request_get,
+            ):
+                candidates = generate_video._coverr_video_search(
+                    "industrial robotics", 1920, 1080
+                )
+
+        self.assertEqual(
+            [item["id"] for item in candidates],
+            ["coverr:page-zero", "coverr:page-one"],
+        )
+        self.assertEqual(
+            [call.kwargs["params"]["page"] for call in request_get.call_args_list],
+            [0, 1],
+        )
+        self.assertTrue(all(
+            call.kwargs["params"]["page_size"] == 100
+            for call in request_get.call_args_list
+        ))
+
     def test_coverr_rotates_to_second_account_when_first_is_rate_limited(self):
         class RateLimited:
             status_code = 429
@@ -1106,6 +1158,8 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 patch.object(generate_video, "OUT", Path(temporary_dir)),
                 patch.object(generate_video, "_pexels_video_search", return_value=[old_candidate]),
                 patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                # Isolate this blocklist test from live network-backed providers.
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
                 patch.object(generate_video, "_download_candidate") as download,
             ):
                 asset, source = generate_video._fetch_video_asset(
