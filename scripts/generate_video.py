@@ -122,10 +122,10 @@ def _coverr_search_query(primary, fallback=""):
     selected = []
     # B-roll terms are appended after story context and shot modifiers. Taking
     # the final concrete terms avoids searching for long headline fragments.
-    for token in primary_terms[-4:]:
+    for token in primary_terms[-3:]:
         if token not in selected:
             selected.append(token)
-    for token in fallback_terms[-4:]:
+    for token in fallback_terms[-3:]:
         if token not in selected:
             selected.append(token)
     if len(selected) < 3:
