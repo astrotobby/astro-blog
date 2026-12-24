@@ -57,6 +57,36 @@ class VideoToolRegistryTests(unittest.TestCase):
         self.assertEqual(report["missing_core"], [])
 
 
+    def test_strict_longform_plan_excludes_synthetic_visual_tools(self):
+        with patch.dict("os.environ", {"WHISPERX_ENABLED": "false"}, clear=False):
+            plan = video_toolchain.build_production_plan("strict-longform")
+        selected = {row["id"] for row in plan["selected_tools"]}
+        self.assertTrue(plan["strict_real_footage_only"])
+        self.assertIn("ffmpeg", selected)
+        self.assertIn("faster-whisper", selected)
+        self.assertNotIn("whisperx", selected)
+        for tool_id in {"hyperframes", "remotion", "desktop-kit", "artcraft", "animate", "blender-mcp"}:
+            self.assertNotIn(tool_id, selected)
+        self.assertIn("hyperframes", plan["excluded_synthetic_visual_tools"])
+
+    def test_shortform_plan_routes_optional_motion_tools(self):
+        plan = video_toolchain.build_production_plan("shortform")
+        selected = {row["id"] for row in plan["selected_tools"]}
+        self.assertFalse(plan["strict_real_footage_only"])
+        self.assertIn("ffmpeg", selected)
+        self.assertIn("hyperframes", selected)
+        self.assertIn("remotion", selected)
+        self.assertIn("artcraft", selected)
+
+    def test_whisperx_only_enters_plan_when_explicitly_enabled(self):
+        with patch.dict("os.environ", {"WHISPERX_ENABLED": "true"}, clear=False):
+            plan = video_toolchain.build_production_plan("strict-longform")
+        selected = {row["id"] for row in plan["selected_tools"]}
+        self.assertIn("whisperx", selected)
+        self.assertEqual(plan["word_timing_order"],
+                         ["native_tts_alignment", "whisperx", "faster-whisper"])
+
+
 class WhisperXAdapterTests(unittest.TestCase):
     def test_aligned_words_are_normalized_and_punctuation_is_joined(self):
         fake_model = SimpleNamespace(
