@@ -161,7 +161,9 @@ def select_product(channel: str, topic: str, catalog: dict[str, dict] | None = N
     for slug, spec in PRODUCTS.items():
         score = relevance_score(channel, topic, spec)
         if score:
-            product = (catalog or {}).get(slug) or {"slug": slug, "title": slug.replace("-", " ").title(), "url": spec["url"], "headline": ""}
+            if catalog is not None and slug not in catalog:
+                continue
+            product = catalog[slug] if catalog is not None else {"slug": slug, "title": slug.replace("-", " ").title(), "url": spec["url"], "headline": ""}
             ranked.append((score, slug, product))
     if not ranked:
         return None
@@ -196,10 +198,12 @@ def build_promotion(channel: str, topic: str, client: WhopProductClient | None =
     if not title:
         return None
     url = _safe_url(str(selected.get("url") or PRODUCTS[slug]["url"]), channel, slug)
-    # Do not turn product copy into a guaranteed result or an unsupported feature claim.
-    voiceover = f"If you want to explore {title}, you'll find the product link in the description."
-    description_line = f"Related resource: {title} — {url}"
-    pinned_comment = f"Want to explore {title}? Product details: {url}"
+    # Use the seller-provided API headline when available; do not invent product features or outcomes.
+    headline = re.sub(r"\\s+", " ", str(selected.get("headline") or "").strip())[:180]
+    detail = f" — {headline}" if headline else ""
+    voiceover = f"If you want to explore {title}{detail}, you'll find the product link in the description."
+    description_line = f"Promotional resource: {title}{detail} — {url}"
+    pinned_comment = f"Want to explore {title}{detail}? Product details: {url}"
     return {
         "product_slug": slug,
         "product_id": selected.get("product_id", ""),
