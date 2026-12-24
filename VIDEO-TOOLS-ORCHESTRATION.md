@@ -89,7 +89,7 @@ OpenCode coordinator + .agents/skills/video-production
 
 ## WhisperX integration and controls
 
-Install only when the execution environment has enough resources:
+Install only when the execution environment has enough resources. The optional requirements pin the verified stable WhisperX 3.8.6 release and upgrade faster-whisper to the >=1.2.0 version WhisperX requires; the default pipeline remains on its existing faster-whisper 1.0.3 pin:
 
 ~~~bash
 python -m pip install -r requirements-whisperx.txt
