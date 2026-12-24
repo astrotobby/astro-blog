@@ -1,0 +1,106 @@
+"""Offline tests for the tool registry and optional WhisperX adapter."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import video_toolchain  # noqa: E402
+
+
+EXPECTED_REPOSITORIES = {
+    "heygen-com/hyperframes", "remotion-dev/remotion", "remotion-dev/skills",
+    "Remocn/remocn", "kelano86/desktop-kit", "mirage-hq/Tesseract",
+    "storytold/artcraft", "storytold/craft-anything", "Forward-Future/scarlet",
+    "FFmpeg/FFmpeg", "SYSTRAN/faster-whisper", "m-bain/whisperX",
+    "cth9191/animate", "ahujasid/blender-mcp", "yt-dlp/yt-dlp",
+    "Panniantong/Agent-Reach", "JuneYaooo/rea-video", "morluto/rea",
+    "obsproject/obs-studio", "pingdotgg/t3code", "anomalyco/opencode",
+    "trycua/cua",
+}
+
+
+class VideoToolRegistryTests(unittest.TestCase):
+    def test_every_requested_repository_is_registered_once(self):
+        registry = video_toolchain.load_registry()
+        repositories = [row["repository"] for row in registry["tools"]]
+        self.assertEqual(len(repositories), 22)
+        self.assertEqual(set(repositories), EXPECTED_REPOSITORIES)
+        self.assertEqual(len(repositories), len(set(repositories)))
+
+    def test_ffmpeg_fallback_and_optional_alignment_routes(self):
+        registry = video_toolchain.load_registry()
+        by_id = {row["id"]: row for row in registry["tools"]}
+        self.assertEqual(by_id["ffmpeg"]["route"], "required_core")
+        self.assertEqual(by_id["faster-whisper"]["route"], "required_fallback")
+        self.assertEqual(by_id["whisperx"]["route"], "optional_quality_upgrade")
+
+    def test_strict_longform_rejects_graphic_placeholders(self):
+        registry = video_toolchain.load_registry()
+        by_id = {row["id"]: row for row in registry["tools"]}
+        self.assertEqual(by_id["hyperframes"]["longform_usage"], "prohibited_as_visual_asset")
+        self.assertEqual(by_id["remotion"]["longform_usage"], "only_when_format_explicitly_allows_code_animation")
+        self.assertEqual(by_id["blender-mcp"]["longform_usage"], "synthetic_assets_only_when_explicitly_allowed")
+        self.assertIn("unique, licensed, visibly moving real-world video footage",
+                      registry["policy"]["strict_longform_visuals"])
+
+    def test_core_preflight_requires_ffmpeg_and_ffprobe_only(self):
+        with patch.object(video_toolchain.shutil, "which",
+                           side_effect=lambda name: "C:/tools/" + name if name in {"ffmpeg", "ffprobe"} else None):
+            report = video_toolchain.runtime_report()
+        self.assertTrue(report["core_ready"])
+        self.assertEqual(report["missing_core"], [])
+
+
+class WhisperXAdapterTests(unittest.TestCase):
+    def test_aligned_words_are_normalized_and_punctuation_is_joined(self):
+        fake_model = SimpleNamespace(
+            transcribe=lambda audio, batch_size, language: {
+                "language": "en",
+                "segments": [{"text": "Hello, world."}],
+            }
+        )
+        fake_whisperx = SimpleNamespace(
+            load_audio=lambda path: "audio-data",
+            load_model=lambda name, device, compute_type: fake_model,
+            load_align_model=lambda language_code, device: ("align-model", {"language": language_code}),
+            align=lambda segments, align_model, metadata, audio, device, return_char_alignments: {
+                "segments": [{
+                    "words": [
+                        {"word": "Hello", "start": 0.1, "end": 0.4},
+                        {"word": ",", "start": 0.41, "end": 0.43},
+                        {"word": "world", "start": 0.5, "end": 0.8},
+                        {"word": ".", "start": 0.81, "end": 0.82},
+                        {"word": "bad", "start": None, "end": None},
+                    ]
+                }]
+            },
+        )
+        with patch.dict(sys.modules, {"whisperx": fake_whisperx}):
+            with patch.dict("os.environ", {
+                "WHISPERX_DEVICE": "cpu",
+                "WHISPERX_MODEL": "base",
+                "WHISPERX_LANGUAGE": "en",
+                "WHISPERX_BATCH_SIZE": "2",
+            }, clear=False):
+                words = video_toolchain.transcribe_with_whisperx("voice.wav")
+        self.assertEqual(words, [
+            {"text": "Hello,", "start": 0.1, "end": 0.43},
+            {"text": "world.", "start": 0.5, "end": 0.82},
+        ])
+
+    def test_invalid_batch_size_fails_before_model_loading(self):
+        fake_whisperx = SimpleNamespace()
+        with patch.dict(sys.modules, {"whisperx": fake_whisperx}):
+            with patch.dict("os.environ", {"WHISPERX_BATCH_SIZE": "99"}, clear=False):
+                with self.assertRaisesRegex(ValueError, "between 1 and 32"):
+                    video_toolchain.transcribe_with_whisperx("voice.wav")
+
+
+if __name__ == "__main__":
+    unittest.main()
