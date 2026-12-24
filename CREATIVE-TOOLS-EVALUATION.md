@@ -30,7 +30,7 @@ Wan 2.2 TI2V-5B is the most plausible experimental tier; 14B variants are heavie
 
 ## Engagement and quality loop now available
 
-1. Export video-level YouTube Analytics CSV and audience-retention CSV per channel/cohort.
+1. Export video-level metrics and audience-retention CSV per channel/cohort. The YouTube Analytics API supports average view duration/percentage and per-video audience retention; elapsedVideoTimeRatio is a normalized 0..1 video position and audienceWatchRatio can exceed 1 due to rewatches. CTR/impressions must come from a compatible Studio export or YouTube Reporting API report rather than assuming every Analytics API query exposes them. Analytics data can lag by 48–72 hours.
 2. Run: python scripts/youtube_engagement_feedback.py --videos videos.csv --retention retention.csv --output out/feedback.json
 3. Feed recommendations into editorial planning: opening hook, pacing, visual change at retention dips, and packaging tests.
 4. Build a frame manifest with representative frames per scene, then run optional CLIP semantic QA:
