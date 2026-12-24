@@ -1,0 +1,147 @@
+# Video production tool orchestration
+
+## Objective
+
+Use the 22 supplied repositories as a coordinated production toolset, not as 22 competing renderers. The existing FFmpeg-first pipeline remains the deterministic production engine. Agent tools handle research, planning and specialist work; local desktop apps are optional editorial/capture lanes; additional renderers are selected only when a project genuinely benefits from them.
+
+The implementation registers every supplied repository in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, and adds optional WhisperX forced alignment to scripts/generate_video.py. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
+
+## Production workflow
+
+~~~text
+OpenCode coordinator + .agents/skills/video-production
+          |
+          +--> Research / reference breakdown
+          |      Agent-Reach -> public research and transcripts
+          |      rea-video   -> shot-by-shot reference analysis
+          |      rea         -> app/site inspection only when a demo needs it
+          |
+          +--> Story / scene plan
+          |      Existing longform research, source and narrative QA
+          |      Remotion skills + Remocn -> optional code-composition plan
+          |      Animate -> optional procedural-animation plan
+          |
+          +--> Capture / source acquisition
+          |      Existing licensed stock-footage providers
+          |      OBS -> genuine screen, webcam or live-demo capture
+          |      yt-dlp -> metadata / owner-authorized media only
+          |
+          +--> Build / render
+          |      FFmpeg -> final assembly, audio, captions, encode and probes
+          |      HyperFrames -> existing short-form motion-card lane only
+          |      WhisperX -> optional forced alignment; faster-whisper fallback
+          |      Remotion / Tesseract / Blender / ArtCraft -> explicitly selected
+          |        optional composition or synthetic-asset work
+          |
+          +--> Review / export
+          |      Scarlet / Tesseract -> optional local human editing and review
+          |      CUA -> on-demand desktop UI control
+          |      ffprobe + motion + duplicate + caption + audio gates
+          |
+          +--> Existing publisher / scheduler
+                 Keeps channel routing, idempotency, upload verification and ledgers
+~~~
+
+## Non-negotiable render profiles
+
+### Strict long-form (default for the YouTube long-form pipeline)
+
+- Every scene uses unique, licensed, genuinely moving real-world video footage.
+- Never replace a missing source with a still, slideshow, Ken Burns move, synthetic scene, animated card, motion graphic, frozen frame or loop.
+- The long-form renderer's existing motion-required and no-repeat checks remain authoritative. It already disables motion cards and synthetic placeholders; this integration does not weaken those checks.
+- Male narration and the configured voice policy remain unchanged.
+- Word-level caption timing follows this order: native TTS alignment, optional WhisperX forced alignment, then faster-whisper.
+- Keep the final render in FFmpeg. WhisperX only improves timing; it does not alter the approved narration or add speaker labels.
+
+### Short-form / product explainer
+
+- FFmpeg still assembles and validates the final master.
+- HyperFrames is already integrated via scripts/motion_cards.py; use it for short-form data/key-point motion inserts when allowed by the profile.
+- Remotion/Remocn, Animate, Blender MCP, ArtCraft, Tesseract and Desktop Kit are optional specialist lanes. Use them only when the brief benefits from code animation, procedural animation, 3D or a deliberately simulated product UI.
+- Never represent simulated desktop UI as a real screen capture. Use OBS for genuine application walkthroughs.
+
+## Repository-by-repository decisions
+
+| Repository | Production role | Integration decision |
+|---|---|---|
+| [hyperframes](https://github.com/heygen-com/hyperframes) | HTML/CSS/JS + GSAP deterministic motion renderer | Already wired into motion_cards.py and CI. Keep in short-form motion-card lane; strict long-form explicitly disables it. Apache-2.0. |
+| [remotion](https://github.com/remotion-dev/remotion) | React/TypeScript video compositions and programmatic rendering | Optional renderer for reusable product explainers and custom UI animations. Do not replace the FFmpeg master pipeline. Remotion uses its own license, not an OSI open-source license. |
+| [remotion skills](https://github.com/remotion-dev/skills) | Official agent instructions for Remotion authoring, rendering and captions | Install as a project agent skill only when a Remotion composition is needed. No runtime requirement. |
+| [Remocn](https://github.com/Remocn/remocn) | Remotion storyboard, component catalogue and read-only MCP | Pair with official Remotion skills for faster storyboards and component selection. It does not render or edit footage; Remotion license still applies. |
+| [desktop-kit](https://github.com/kelano86/desktop-kit) | Code-built desktop/app UI sequences using Remotion | Optional for simulated desktop walkthroughs and app promo sequences. Label internally as simulated; not real footage. Remotion licensing applies. |
+| [Tesseract](https://github.com/mirage-hq/Tesseract) | Agent-driven local editing, motion, sound and 3D project CLI | Optional local editing lane; keep out of default CI until tested on Windows. Its custom Terms are not an OSI open-source license. Check business eligibility before commercial use. |
+| [ArtCraft](https://github.com/storytold/artcraft) | Interactive AI image/video/3D scene creation | Optional synthetic scene/previsualization lane. Generated outputs are not real-world footage and are excluded from strict long-form scenes. MIT or Apache-2.0; review NOTICE and model/provider terms. |
+| [craft-anything](https://github.com/storytold/craft-anything) | Website/app/game reverse engineering and reconstruction | Not a video renderer. Use only to build a reproducible demo application when a tutorial needs one. |
+| [Scarlet](https://github.com/Forward-Future/scarlet) | Local AI-assisted video editor, transcript cuts, B-roll and export | Best optional local finishing/review lane for flagship videos. Keep as a local GUI step, not a headless Actions renderer. MIT. |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | Transcode, filter, mix, subtitle, encode and probe media | Required core renderer and final output authority. Build license depends on enabled components (LGPL/GPL). |
+| [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | Efficient Whisper ASR and word timestamps | Keep installed as the stable fallback; CPU INT8 works on ordinary runners. MIT. |
+| [WhisperX](https://github.com/m-bain/whisperX) | Word-level forced phoneme alignment and optional diarization | Integrated as an opt-in alignment adapter. Diarization is not enabled. BSD-2-Clause; larger models can be GPU/memory intensive. |
+| [animate](https://github.com/cth9191/animate) | Agent skill for procedural Canvas/FFmpeg animation | Optional stylized animation lane for briefs that explicitly permit it; not a strict long-form footage source. MIT. |
+| [blender-mcp](https://github.com/ahujasid/mcp-for-blender) | MCP control of Blender for 3D scene creation | Optional local 3D asset work via the maintained `ahujasid/mcp-for-blender` repository (the supplied URL resolves there). Not part of scheduled rendering; generated scenes are excluded from footage-only long-form. GPL-3.0. |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Metadata and media retrieval | Already included in requirements. Use for owner-provided, licensed or otherwise authorized media only; not the general stock-search layer. Unlicense. |
+| [Agent-Reach](https://github.com/Panniantong/Agent-Reach) | Agent research and public-platform discovery/transcript gathering | Optional research lane. Research outputs still pass the existing source verification and freshness gates. MIT. |
+| [rea-video](https://github.com/JuneYaooo/rea-video) | Reference-video breakdown into shot, pacing, caption and audio notes | Use during preproduction on owner-provided/licensed references. Learn general craft patterns; do not copy protected footage or an exact edit. Apache-2.0. |
+| [rea](https://github.com/morluto/rea) | General software/app reverse engineering | Not a video tool. Use only when a tutorial needs analysis of an app or website. MIT. |
+| [OBS Studio](https://github.com/obsproject/obs-studio) | Genuine screen, webcam and live capture | Optional local capture source. Feed recordings into the existing footage provenance, motion and duplicate checks. GPL-2.0-or-later. |
+| [T3 Code](https://github.com/pingdotgg/t3code) | Coding-agent control plane and isolated worktrees | Optional agent dashboard, not a renderer. Do not let multiple agents edit the same working tree concurrently. MIT. |
+| [OpenCode](https://github.com/anomalyco/opencode) | Coding-agent execution and orchestration | Recommended primary coordinator. Load the project skill, use the registry to choose specialist tools, run tests and report failures. MIT. |
+| [CUA](https://github.com/trycua/cua) | Desktop/browser GUI automation | Optional on-demand control for Scarlet, Blender, OBS and other local apps. Keep one browser/session at a time; use visual confirmation for GUI actions. Verify upstream licensing before redistribution. |
+
+## WhisperX integration and controls
+
+Install only when the execution environment has enough resources. The optional requirements pin the verified stable WhisperX 3.8.6 release and upgrade faster-whisper to the >=1.2.0 version WhisperX requires; the default pipeline remains on its existing faster-whisper 1.0.3 pin:
+
+~~~bash
+python -m pip install -r requirements-whisperx.txt
+~~~
+
+Then set:
+
+~~~text
+WHISPERX_ENABLED=true
+WHISPERX_DEVICE=cpu
+WHISPERX_COMPUTE_TYPE=int8
+WHISPERX_MODEL=base
+WHISPERX_LANGUAGE=en
+WHISPERX_BATCH_SIZE=4
+~~~
+
+For a CUDA runner, set WHISPERX_DEVICE=cuda and WHISPERX_COMPUTE_TYPE=float16 if supported by the installed stack. Reduce batch size if memory is constrained. No Hugging Face diarization token is required because this integration only performs forced alignment.
+
+If WhisperX is disabled, absent, incompatible, or cannot align the detected language, the renderer logs the reason and falls back to faster-whisper. Native voice-provider word alignment remains preferred and bypasses ASR when valid.
+
+## Runtime checks
+
+The preflight command reports which tools are installed and requires only FFmpeg/ffprobe for the default pipeline:
+
+~~~bash
+python scripts/video_toolchain.py
+python scripts/video_toolchain.py --json
+python scripts/video_toolchain.py --require-core
+python scripts/video_toolchain.py --plan --profile strict-longform
+python scripts/video_toolchain.py --plan --profile shortform
+python scripts/video_toolchain.py --plan --profile product-demo
+python scripts/video_toolchain.py --plan --profile strict-longform --json
+python -m unittest scripts.test_video_toolchain -v
+~~~
+
+Optional desktop apps and agent skills are reported as human/agent-managed; CI does not silently install them.
+
+The runtime planner maps tools to production stages and enforces profile separation: `strict-longform` excludes synthetic renderers, while `shortform` and `product-demo` can select them only when the brief permits it. Missing optional tools are reported as setup/agent-managed rather than installed automatically.
+
+## License and cost gates
+
+- Remotion's current license is free for individuals and organizations/teams with up to three people, including commercial video creation. Organizations outside that class need the applicable Company License; Remotion for Automators is priced per render with a minimum monthly spend. Re-check the live license before expanding headcount or deploying a paid automation product.
+- Tesseract's custom terms grant commercial use only within its eligibility conditions. A for-profit business whose annual revenue is at least US$1,000,000 is a Covered Business and needs a separate written agreement for commercial use. It is not treated as unrestricted open-source software.
+- ArtCraft, Remotion components, model providers and other apps may have separate output/model terms; repository licenses do not automatically license generated model outputs or third-party assets.
+- Verify the exact FFmpeg build configuration before redistribution, because optional codecs and filters can change LGPL/GPL obligations.
+
+Official current license references: [Remotion license FAQ](https://www.remotion.dev/docs/license/faq), [Remotion terms](https://www.remotion.dev/docs/terms), [Tesseract terms](https://mirage.app/legal/tesseract-terms).
+
+## Acceptance criteria
+
+1. Default workflow passes preflight with only FFmpeg and ffprobe installed.
+2. WhisperX remains off by default and its adapter is unit-tested with a mocked model.
+3. If WhisperX fails, valid faster-whisper fallback remains available.
+4. Existing strict long-form real-footage, unique-clip, motion, audio, narration and caption checks remain unchanged.
+5. No new optional GUI tool becomes a mandatory GitHub Actions dependency.

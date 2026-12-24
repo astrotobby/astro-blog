@@ -69,6 +69,7 @@ jobs:
     env:
       BLOG2VIDEO_SHORTFORM_ONLY: "true"
       BLOG2VIDEO_SDCPP_ENABLED: ${{ vars.BLOG2VIDEO_SDCPP_ENABLED || 'false' }}
+      WHISPERX_ENABLED: ${{ vars.WHISPERX_ENABLED || 'false' }}
       BLOG2VIDEO_SDCPP_BINARY: ${{ vars.BLOG2VIDEO_SDCPP_BINARY }}
       BLOG2VIDEO_SDCPP_MODEL: ${{ vars.BLOG2VIDEO_SDCPP_MODEL }}
       BLOG2VIDEO_SDCPP_MAX_DIMENSION: ${{ vars.BLOG2VIDEO_SDCPP_MAX_DIMENSION || '512' }}
@@ -92,6 +93,15 @@ jobs:
 
       - name: Install Python deps
         run:  pip install -r requirements-blog2video.txt
+
+      # WhisperX is optional and remains disabled unless the repository variable is true.
+      # faster-whisper stays installed as the default/fallback caption aligner.
+      - name: Install optional WhisperX alignment backend
+        if: env.WHISPERX_ENABLED == 'true'
+        run: python -m pip install -r requirements-whisperx.txt
+
+      - name: Verify video toolchain
+        run: python scripts/video_toolchain.py --require-core
 
       - name: Test isolated local image backend (no model download)
         run: |

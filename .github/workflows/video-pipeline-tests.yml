@@ -27,6 +27,12 @@ on:
       - "scripts/test_crosspost_metricool_media.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
+      - "VIDEO-TOOLS-ORCHESTRATION.md"
+      - "video-tools.json"
+      - "requirements-whisperx.txt"
+      - "scripts/video_toolchain.py"
+      - "scripts/test_video_toolchain.py"
+      - ".agents/skills/video-production/SKILL.md"
       - "scripts/motion_cards.py"
       - "scripts/setup_hyperframes.sh"
       - "tests/test_kling_influencer_assets.py"
@@ -57,6 +63,12 @@ on:
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"
+      - "VIDEO-TOOLS-ORCHESTRATION.md"
+      - "video-tools.json"
+      - "requirements-whisperx.txt"
+      - "scripts/video_toolchain.py"
+      - "scripts/test_video_toolchain.py"
+      - ".agents/skills/video-production/SKILL.md"
       - "scripts/motion_cards.py"
       - "scripts/setup_hyperframes.sh"
       - "tests/test_influencer_ltx.py"
@@ -103,6 +115,8 @@ jobs:
           node-version: "22"
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Verify video toolchain core
+        run: python scripts/video_toolchain.py --require-core
       - name: Install and diagnose HyperFrames
         run: bash scripts/setup_hyperframes.sh
       - name: Render a HyperFrames integration smoke test
@@ -128,7 +142,9 @@ jobs:
           print(f"Rendered {rendered} ({Path(rendered).stat().st_size} bytes)")
           PY
       - name: Compile modified Python modules
-        run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/manus_pool.py scripts/motion_cards.py
+        run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/manus_pool.py scripts/motion_cards.py scripts/video_toolchain.py
+      - name: Test video tool registry and optional WhisperX alignment
+        run: python -m unittest scripts.test_video_toolchain -v
 
       - name: Test atomic-ledger four-account Manus Lite pool orchestration
         run: python scripts/test_manus_pool.py

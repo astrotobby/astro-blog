@@ -1,0 +1,5 @@
+# Optional enhanced word-level forced alignment.
+# WhisperX 3.8.6 is the latest stable upstream release (pinned for reproducibility).
+# Install only when WHISPERX_ENABLED=true. This intentionally upgrades faster-whisper
+# from the core 1.0.3 pin to the >=1.2.0 required by WhisperX; default runs are unchanged.
+whisperx==3.8.6
