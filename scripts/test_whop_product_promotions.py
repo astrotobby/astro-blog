@@ -17,6 +17,9 @@ class WhopProductPromotionTests(unittest.TestCase):
     def test_unrelated_story_has_no_promotion(self):
         self.assertIsNone(select_product("astrotobby", "A new film wins a major award", {}))
 
+    def test_missing_product_api_record_does_not_fabricate_promotion(self):
+        self.assertIsNone(select_product("digital_nomad", "AI agents are changing software development", {}))
+
     def test_best_match_uses_verified_catalog_title_and_utm(self):
         catalog = {
             "ai-agent-mastery-kit-for-developers": {
