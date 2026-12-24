@@ -1,0 +1,4 @@
+# Optional semantic frame-to-narration QA; install on a GPU/worker with sufficient memory.
+torch>=2.2
+transformers>=4.45
+Pillow>=10.0

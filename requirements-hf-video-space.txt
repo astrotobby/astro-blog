@@ -1,0 +1,3 @@
+# Optional remote Hugging Face Gradio Space runner
+# Install only when a specific Space/API endpoint has been reviewed and configured.
+gradio_client>=1.7
