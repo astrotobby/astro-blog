@@ -1,7 +1,7 @@
-"""Video toolchain registry, runtime preflight, and optional WhisperX alignment.
+"""Video toolchain registry, profile-aware routing, and optional WhisperX alignment.
 
-The production renderer remains FFmpeg-first. WhisperX is opt-in and falls back
-to the already-installed faster-whisper path when disabled or unavailable.
+FFmpeg remains the deterministic master renderer. Optional tools are routed
+by production profile; strict long-form excludes synthetic visual generators.
 """
 from __future__ import annotations
 
@@ -17,6 +17,35 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "video-tools.json"
 CORE_COMMANDS = ("ffmpeg", "ffprobe")
+
+STRICT_LONGFORM_TOOLS = {
+    "opencode",
+    "agent-reach",
+    "rea-video",
+    "yt-dlp",
+    "obs-studio",
+    "ffmpeg",
+    "faster-whisper",
+    "whisperx",
+    "scarlet",
+    "cua",
+}
+SHORTFORM_TOOLS = {
+    "opencode", "agent-reach", "rea-video", "rea", "yt-dlp", "obs-studio",
+    "ffmpeg", "faster-whisper", "whisperx", "hyperframes", "remotion",
+    "remotion-skills", "remocn", "desktop-kit", "tesseract", "artcraft",
+    "craft-anything", "scarlet", "animate", "blender-mcp", "t3code", "cua",
+}
+PROFILE_TOOL_IDS = {
+    "strict-longform": STRICT_LONGFORM_TOOLS,
+    "shortform": SHORTFORM_TOOLS,
+    "product-demo": SHORTFORM_TOOLS,
+}
+PROFILE_DESCRIPTIONS = {
+    "strict-longform": "Unique, licensed, visibly moving real-world footage; no synthetic or animated scene substitutions.",
+    "shortform": "Footage-led short-form with optional motion graphics and explicit synthetic-asset lanes.",
+    "product-demo": "Product walkthroughs with genuine OBS capture or clearly simulated/code-built UI demonstrations.",
+}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -77,6 +106,79 @@ def runtime_report() -> dict[str, Any]:
         "core_ready": not missing_core,
         "missing_core": missing_core,
         "tools": rows,
+    }
+
+
+def build_production_plan(profile: str = "strict-longform") -> dict[str, Any]:
+    """Build a deterministic stage-to-tool plan for the chosen production profile.
+
+    The profile whitelist is deliberate: tools registered for synthetic animation,
+    3D, or simulated UI never enter the strict long-form scene lane.
+    """
+    if profile not in PROFILE_TOOL_IDS:
+        raise ValueError(
+            f"Unknown profile {profile!r}; choose one of {', '.join(PROFILE_TOOL_IDS)}"
+        )
+    registry = load_registry()
+    availability = {row["id"]: _probe(row) for row in registry["tools"]}
+    enabled_ids = set(PROFILE_TOOL_IDS[profile])
+    if _env("WHISPERX_ENABLED").lower() not in {"1", "true", "yes", "on"}:
+        enabled_ids.discard("whisperx")
+
+    stages: dict[str, list[dict[str, Any]]] = {}
+    selected = []
+    for entry in registry["tools"]:
+        tool_id = entry["id"]
+        if tool_id not in enabled_ids:
+            continue
+        available = availability[tool_id]
+        row = {
+            "id": tool_id,
+            "repository": entry["repository"],
+            "route": entry.get("route", "optional"),
+            "available": available,
+            "status": (
+                "available" if available is True
+                else "missing" if available is False
+                else "setup-or-agent-managed"
+            ),
+            "decision": entry.get("decision", ""),
+        }
+        selected.append(row)
+        for stage in entry.get("stage", []):
+            stages.setdefault(stage, []).append(row)
+
+    # Preserve a useful, human-readable stage order independent of registry order.
+    ordered_stages = [
+        "orchestration", "research", "reference_analysis", "storyboard",
+        "screen_capture", "camera_capture", "live_capture", "authorized_media_ingest",
+        "motion_design", "3d_asset_creation", "scene_design", "transcription",
+        "forced_alignment", "caption_timing", "editing", "human_review",
+        "nle_handoff", "render", "audio", "qa",
+    ]
+    stages = {
+        stage: stages[stage]
+        for stage in ordered_stages if stage in stages
+    } | {
+        stage: rows for stage, rows in stages.items() if stage not in ordered_stages
+    }
+    return {
+        "profile": profile,
+        "description": PROFILE_DESCRIPTIONS[profile],
+        "strict_real_footage_only": profile == "strict-longform",
+        "master_renderer": "ffmpeg",
+        "word_timing_order": (
+            ["native_tts_alignment", "whisperx", "faster-whisper"]
+            if "whisperx" in enabled_ids
+            else ["native_tts_alignment", "faster-whisper"]
+        ),
+        "selected_tools": selected,
+        "stages": stages,
+        "excluded_synthetic_visual_tools": (
+            sorted(SHORTFORM_TOOLS - STRICT_LONGFORM_TOOLS)
+            if profile == "strict-longform" else []
+        ),
+        "install_note": "Missing optional tools are recommendations only; they are not silently installed.",
     }
 
 
@@ -145,21 +247,42 @@ def transcribe_with_whisperx(audio_path: str | Path) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect the configured video production toolchain.")
+    parser = argparse.ArgumentParser(description="Inspect and route the video production toolchain.")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
+    parser.add_argument("--plan", action="store_true", help="Print a profile-aware tool-selection plan.")
+    parser.add_argument(
+        "--profile",
+        choices=tuple(PROFILE_TOOL_IDS),
+        default="strict-longform",
+        help="Production profile to plan (default: strict-longform).",
+    )
     parser.add_argument("--require-core", action="store_true", help="Require FFmpeg and ffprobe.")
     args = parser.parse_args(argv)
 
     report = runtime_report()
+    if args.plan:
+        report = build_production_plan(args.profile)
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.plan:
+        print(f"Production profile: {report['profile']}")
+        print(report["description"])
+        print("Master renderer: FFmpeg")
+        print("Word timing: " + " -> ".join(report["word_timing_order"]))
+        for stage, rows in report["stages"].items():
+            print(f"\n{stage}:")
+            for row in rows:
+                print(f"  - {row['id']:<18} {row['status']:<25} {row['route']}")
+        if report["excluded_synthetic_visual_tools"]:
+            print("\nExcluded from strict long-form:")
+            print(", ".join(report["excluded_synthetic_visual_tools"]))
     else:
         print("Video toolchain")
         for row in report["tools"]:
             print(f"- {row['id']:<18} {row['status']:<14} {row['route']}")
         print("Core renderer: " + ("ready" if report["core_ready"] else "missing " + ", ".join(report["missing_core"])))
         print("Optional tools are reported, not installed automatically.")
-    return 2 if args.require_core and not report["core_ready"] else 0
+    return 2 if args.require_core and not runtime_report()["core_ready"] else 0
 
 
 if __name__ == "__main__":
