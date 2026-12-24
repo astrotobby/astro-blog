@@ -3039,6 +3039,23 @@ def transcribe_words(audio_path):
     Returns a list of dicts: [{"text": "word", "start": 1.23, "end": 1.45}, ...]
     or None on failure (non-fatal — caller renders without captions).
     """
+    # Optional WhisperX forced alignment improves caption timing on supported runtimes.
+    # It is deliberately opt-in; any setup/model/alignment failure falls through to
+    # the existing lightweight faster-whisper implementation below.
+    if env("WHISPERX_ENABLED").lower() in {"1", "true", "yes", "on"}:
+        try:
+            from video_toolchain import transcribe_with_whisperx
+
+            aligned_words = transcribe_with_whisperx(audio_path)
+            if aligned_words:
+                aligned_words = sanitize_word_timings(aligned_words)
+                if aligned_words:
+                    log(f"WhisperX forced alignment: {len(aligned_words)} words")
+                    return aligned_words
+            log("WhisperX returned no valid word timings; falling back to faster-whisper")
+        except Exception as exc:
+            log(f"WhisperX unavailable ({exc}); falling back to faster-whisper")
+
     try:
         from faster_whisper import WhisperModel
 
