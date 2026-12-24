@@ -1,0 +1,37 @@
+name: Whop product promotion tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/whop_product_promotions.py"
+      - "scripts/test_whop_product_promotions.py"
+      - "scripts/longform_pipeline.py"
+      - "WHOP-PRODUCT-PROMOTIONS.md"
+      - ".github/workflows/whop-product-promotion-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/whop_product_promotions.py"
+      - "scripts/test_whop_product_promotions.py"
+      - "scripts/longform_pipeline.py"
+      - "WHOP-PRODUCT-PROMOTIONS.md"
+      - ".github/workflows/whop-product-promotion-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependency
+        run: python -m pip install --disable-pip-version-check requests
+      - name: Compile promotion integration
+        run: python -m py_compile scripts/whop_product_promotions.py scripts/longform_pipeline.py
+      - name: Test Whop product discovery, routing and CTA generation
+        run: PYTHONPATH=scripts python -m unittest scripts.test_whop_product_promotions -v
