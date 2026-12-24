@@ -11,7 +11,7 @@ Use this skill whenever asked to research, plan, render, repair, or improve vide
 
 1. Read VIDEO-TOOLS-ORCHESTRATION.md and video-tools.json.
 2. Read FOOTAGE-PRODUCTION-STANDARD.md and the current pipeline code before changing production behavior.
-3. Run python scripts/video_toolchain.py --require-core.
+3. Run python scripts/video_toolchain.py --require-core.\n4. Print the actual tool route with python scripts/video_toolchain.py --plan --profile strict-longform. Use --profile shortform or --profile product-demo only when the brief calls for those outputs.
 4. Use the existing production pipeline and its state/ledgers. Do not introduce a second upload path or competing dedup database.
 
 ## Strict long-form
@@ -25,7 +25,7 @@ Use this profile for long-form YouTube unless the owner explicitly changes the f
 - Preserve male narration, the selected voice policy, exact master audio, word-level captions and no channel/project branding.
 - Word timing order: valid native TTS alignment; WhisperX only when WHISPERX_ENABLED=true; faster-whisper fallback.
 
-## Short-form and explicit explainers
+## Short-form and explicit explainers\n\nBefore selecting tools, run `python scripts/video_toolchain.py --plan --profile shortform` and use only the tools required by the brief.
 
 - FFmpeg remains the final renderer and validator.
 - HyperFrames is already integrated for approved motion-card slots. Use it only when the output profile allows motion graphics.
@@ -37,7 +37,7 @@ Use this profile for long-form YouTube unless the owner explicitly changes the f
 - Scarlet and Tesseract are optional local editing/review applications, not required CI services.
 - OBS is the route for genuine screen/webcam recording. Real captures still need relevance, uniqueness and quality checks.
 
-## Tool routing
+## Tool routing\n\nUse `scripts/video_toolchain.py --plan --profile strict-longform|shortform|product-demo` as the machine-readable route source. `--json` returns the plan as JSON. The selector intentionally removes synthetic-render tools from strict long-form; do not override this with an ad hoc tool call.
 
 - Research questions and public transcript discovery: Agent-Reach.
 - Reference clip shot-by-shot analysis: rea-video. Use owner-supplied or appropriately licensed references.
