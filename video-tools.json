@@ -1,0 +1,327 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-24",
+  "default_orchestrator": "OpenCode",
+  "policy": {
+    "core_renderer": "ffmpeg",
+    "shortform_motion_graphics": [
+      "hyperframes"
+    ],
+    "strict_longform_visuals": "Only unique, licensed, visibly moving real-world video footage. No still-image, slideshow, pan/zoom, generated graphic, animated card, or looped-clip substitution.",
+    "strict_longform_visual_policy": "The existing longform_pipeline.py guard remains authoritative and disables motion cards. Tool registry entries do not override renderer gates.",
+    "transcription_order": [
+      "native_tts_word_alignment",
+      "whisperx_when_WHISPERX_ENABLED",
+      "faster-whisper_fallback"
+    ],
+    "human_review_lane": [
+      "scarlet",
+      "tesseract"
+    ],
+    "research_only_tools": [
+      "agent-reach",
+      "rea-video",
+      "rea"
+    ]
+  },
+  "tools": [
+    {
+      "id": "hyperframes",
+      "repository": "heygen-com/hyperframes",
+      "stage": [
+        "motion_design",
+        "render"
+      ],
+      "route": "existing_optional_shortform",
+      "probe": "path:.hyperframes/node_modules/hyperframes/package.json",
+      "license": "Apache-2.0",
+      "longform_usage": "prohibited_as_visual_asset",
+      "decision": "Already integrated through scripts/motion_cards.py; retain for short-form motion inserts only. Strict long-form disables cards."
+    },
+    {
+      "id": "remotion",
+      "repository": "remotion-dev/remotion",
+      "stage": [
+        "motion_design",
+        "render"
+      ],
+      "route": "opt_in_react_renderer",
+      "probe": "command:remotion",
+      "license": "Remotion License (source-available, not OSI open source)",
+      "longform_usage": "only_when_format_explicitly_allows_code_animation",
+      "decision": "Use for reusable React/TSX compositions and product explainers, not to replace FFmpeg. Check current Free/Company License eligibility before commercial deployment."
+    },
+    {
+      "id": "remotion-skills",
+      "repository": "remotion-dev/skills",
+      "stage": [
+        "agent_authoring"
+      ],
+      "route": "agent_skill",
+      "probe": "none",
+      "license": "Upstream repository license; Remotion runtime license applies to Remotion use",
+      "longform_usage": "authoring_guidance_only",
+      "decision": "Install as an OpenCode-compatible agent skill when a Remotion project is selected; not a runtime dependency."
+    },
+    {
+      "id": "remocn",
+      "repository": "Remocn/remocn",
+      "stage": [
+        "storyboard",
+        "motion_design",
+        "agent_authoring"
+      ],
+      "route": "agent_skill_and_read_only_mcp",
+      "probe": "none",
+      "license": "MIT; Remotion license still applies",
+      "longform_usage": "authoring_guidance_only",
+      "decision": "Use its component catalogue and storyboard MCP for optional Remotion scenes; it is not a video editor or hosted renderer."
+    },
+    {
+      "id": "desktop-kit",
+      "repository": "kelano86/desktop-kit",
+      "stage": [
+        "product_demo",
+        "motion_design"
+      ],
+      "route": "optional_remotion_skill",
+      "probe": "none",
+      "license": "MIT; Remotion license still applies",
+      "longform_usage": "synthetic_ui_only_when_explicitly_allowed",
+      "decision": "Recreate desktop/app UI demonstrations when a real screen capture is unavailable or intentionally stylized; never misrepresent a simulated desktop as genuine screen footage."
+    },
+    {
+      "id": "tesseract",
+      "repository": "mirage-hq/Tesseract",
+      "stage": [
+        "editing",
+        "motion_design",
+        "audio",
+        "local_render"
+      ],
+      "route": "optional_local_agent_editor",
+      "probe": "command:tsrct",
+      "license": "Custom proprietary Terms; not OSI open source",
+      "longform_usage": "local_review_or_edit_only",
+      "decision": "Optional local agent-driven creative editor. Commercial-use eligibility has a US$1m annual-revenue threshold for a Covered Business; verify current Terms before business use."
+    },
+    {
+      "id": "artcraft",
+      "repository": "storytold/artcraft",
+      "stage": [
+        "generative_assets",
+        "scene_design"
+      ],
+      "route": "optional_local_desktop",
+      "probe": "none",
+      "license": "MIT or Apache-2.0; review NOTICE and model/provider terms",
+      "longform_usage": "synthetic_assets_only_when_explicitly_allowed",
+      "decision": "Use for deliberately synthetic image/video/3D scenes or previsualization. Not a substitute for real footage in strict long-form."
+    },
+    {
+      "id": "craft-anything",
+      "repository": "storytold/craft-anything",
+      "stage": [
+        "product_demo",
+        "ui_reconstruction"
+      ],
+      "route": "out_of_video_core",
+      "probe": "command:craft-anything-cli",
+      "license": "MIT OR Apache-2.0",
+      "longform_usage": "not_a_video_asset_tool",
+      "decision": "General website/app/game reverse-engineering and reconstruction. Keep outside the rendering pipeline; use only to create demo environments."
+    },
+    {
+      "id": "scarlet",
+      "repository": "Forward-Future/scarlet",
+      "stage": [
+        "human_review",
+        "transcript_editing",
+        "nle_handoff"
+      ],
+      "route": "optional_local_gui",
+      "probe": "none",
+      "license": "MIT",
+      "longform_usage": "review_only",
+      "decision": "Best optional local finishing/review lane for flagship videos. Keep as a local GUI step, not a headless Actions renderer."
+    },
+    {
+      "id": "ffmpeg",
+      "repository": "FFmpeg/FFmpeg",
+      "stage": [
+        "ingest",
+        "transcode",
+        "edit",
+        "mix",
+        "captions",
+        "render",
+        "qa"
+      ],
+      "route": "required_core",
+      "probe": "command:ffmpeg",
+      "license": "LGPL-2.1-or-later; some builds/features are GPL",
+      "longform_usage": "allowed",
+      "decision": "Keep as deterministic final assembly, encode, audio mix, subtitles and media validation engine."
+    },
+    {
+      "id": "faster-whisper",
+      "repository": "SYSTRAN/faster-whisper",
+      "stage": [
+        "transcription",
+        "caption_timing"
+      ],
+      "route": "required_fallback",
+      "probe": "python:faster_whisper",
+      "license": "MIT",
+      "longform_usage": "allowed",
+      "decision": "Keep as lightweight CPU-friendly word-timing fallback and reliability path."
+    },
+    {
+      "id": "whisperx",
+      "repository": "m-bain/whisperX",
+      "stage": [
+        "transcription",
+        "forced_alignment",
+        "speaker_analysis"
+      ],
+      "route": "optional_quality_upgrade",
+      "probe": "python:whisperx",
+      "license": "BSD-2-Clause",
+      "longform_usage": "allowed_for_timing_only",
+      "decision": "Optional forced phoneme alignment for tighter word-level captions; diarization is not enabled. Enable only with WHISPERX_ENABLED=true and adequate CPU/GPU."
+    },
+    {
+      "id": "animate",
+      "repository": "cth9191/animate",
+      "stage": [
+        "storyboard",
+        "procedural_animation"
+      ],
+      "route": "agent_skill",
+      "probe": "none",
+      "license": "MIT",
+      "longform_usage": "prohibited_as_strict_longform_footage",
+      "decision": "Use for explicitly requested stylized/procedural animation and short-form explainers; not for long-form footage-only scenes."
+    },
+    {
+      "id": "blender-mcp",
+      "repository": "ahujasid/blender-mcp",
+      "stage": [
+        "3d_asset_creation",
+        "scene_design"
+      ],
+      "route": "optional_local_mcp",
+      "probe": "command:blender",
+      "license": "GPL-3.0",
+      "longform_usage": "synthetic_assets_only_when_explicitly_allowed",
+      "decision": "Optional Blender scene creation through MCP for bespoke 3D assets; keep generated 3D out of strict long-form footage scenes."
+    },
+    {
+      "id": "yt-dlp",
+      "repository": "yt-dlp/yt-dlp",
+      "stage": [
+        "reference_metadata",
+        "authorized_media_ingest"
+      ],
+      "route": "existing_cli_optional",
+      "probe": "command:yt-dlp",
+      "license": "Unlicense",
+      "longform_usage": "reference_or_authorized_source_only",
+      "decision": "Use for metadata and media the owner has rights/permission to download; not an indiscriminate stock-footage scraper."
+    },
+    {
+      "id": "agent-reach",
+      "repository": "Panniantong/Agent-Reach",
+      "stage": [
+        "research",
+        "source_discovery",
+        "transcript_research"
+      ],
+      "route": "optional_agent_skill_mcp",
+      "probe": "command:agent-reach",
+      "license": "MIT",
+      "longform_usage": "research_only",
+      "decision": "Research discovery and public transcript context; factual claims still pass the existing independent-source and freshness gates."
+    },
+    {
+      "id": "rea-video",
+      "repository": "JuneYaooo/rea-video",
+      "stage": [
+        "reference_analysis",
+        "preproduction"
+      ],
+      "route": "optional_agent_cli",
+      "probe": "command:rea-video",
+      "license": "Apache-2.0",
+      "longform_usage": "reference_analysis_only",
+      "decision": "Break down owner-provided/licensed reference videos into shot/pacing/audio/caption notes; use as learning data, not to copy another creator's exact edit."
+    },
+    {
+      "id": "rea",
+      "repository": "morluto/rea",
+      "stage": [
+        "software_research",
+        "reverse_engineering"
+      ],
+      "route": "out_of_video_core",
+      "probe": "command:rea",
+      "license": "MIT",
+      "longform_usage": "not_a_video_asset_tool",
+      "decision": "General-purpose Reverse Engineer Anything; use only when researching a target app/site for a tutorial or demo."
+    },
+    {
+      "id": "obs-studio",
+      "repository": "obsproject/obs-studio",
+      "stage": [
+        "screen_capture",
+        "camera_capture",
+        "live_capture"
+      ],
+      "route": "optional_local_capture",
+      "probe": "command:obs64",
+      "license": "GPL-2.0-or-later",
+      "longform_usage": "real_capture_source_when_relevant",
+      "decision": "Capture genuine software walkthroughs, webcam footage or live demonstrations; feed original recordings into the normal QA/render path."
+    },
+    {
+      "id": "t3code",
+      "repository": "pingdotgg/t3code",
+      "stage": [
+        "agent_control_plane",
+        "parallel_development"
+      ],
+      "route": "optional_agent_ui",
+      "probe": "command:t3",
+      "license": "MIT",
+      "longform_usage": "orchestration_only",
+      "decision": "Optional agent dashboard/worktree manager; not a media tool. Avoid competing agents editing the same working tree."
+    },
+    {
+      "id": "opencode",
+      "repository": "anomalyco/opencode",
+      "stage": [
+        "orchestration",
+        "tool_selection",
+        "agent_execution"
+      ],
+      "route": "primary_agent_orchestrator",
+      "probe": "command:opencode",
+      "license": "MIT",
+      "longform_usage": "orchestration_only",
+      "decision": "Primary local coordinator: load the project video-production skill, choose specialist tools, inspect outputs, run tests and report blockers."
+    },
+    {
+      "id": "cua",
+      "repository": "trycua/cua",
+      "stage": [
+        "desktop_automation",
+        "visual_review"
+      ],
+      "route": "optional_local_gui_automation",
+      "probe": "command:cua",
+      "license": "Verify upstream repository license and bundled provider terms",
+      "longform_usage": "review_automation_only",
+      "decision": "On-demand GUI automation for local editors and Blender/OBS review; not a render dependency. Keep one browser/session at a time."
+    }
+  ]
+}
