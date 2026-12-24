@@ -205,7 +205,7 @@
     },
     {
       "id": "blender-mcp",
-      "repository": "ahujasid/blender-mcp",
+      "repository": "ahujasid/mcp-for-blender",
       "stage": [
         "3d_asset_creation",
         "scene_design"
@@ -214,7 +214,7 @@
       "probe": "command:blender",
       "license": "GPL-3.0",
       "longform_usage": "synthetic_assets_only_when_explicitly_allowed",
-      "decision": "Optional Blender scene creation through MCP for bespoke 3D assets; keep generated 3D out of strict long-form footage scenes."
+      "decision": "The supplied ahujasid/blender-mcp URL resolves to the maintained ahujasid/mcp-for-blender repository; use it for optional local Blender scene creation through MCP. Generated scenes stay outside strict long-form footage."
     },
     {
       "id": "yt-dlp",
