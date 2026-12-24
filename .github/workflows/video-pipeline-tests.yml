@@ -35,6 +35,8 @@ on:
       - "scripts/youtube_engagement_feedback.py"
       - "scripts/test_youtube_engagement_feedback.py"
       - "scripts/visual_relevance_qa.py"
+      - "scripts/hf_space_video_runner.py"
+      - "requirements-hf-video-space.txt"
       - "requirements-visual-qa.txt"
       - "CREATIVE-TOOLS-EVALUATION.md"
       - ".agents/skills/video-production/SKILL.md"
@@ -76,6 +78,8 @@ on:
       - "scripts/youtube_engagement_feedback.py"
       - "scripts/test_youtube_engagement_feedback.py"
       - "scripts/visual_relevance_qa.py"
+      - "scripts/hf_space_video_runner.py"
+      - "requirements-hf-video-space.txt"
       - "requirements-visual-qa.txt"
       - "CREATIVE-TOOLS-EVALUATION.md"
       - ".agents/skills/video-production/SKILL.md"
@@ -158,7 +162,7 @@ jobs:
       - name: Test YouTube retention and editorial feedback calculations
         run: python -m unittest scripts.test_youtube_engagement_feedback -v
       - name: Compile optional semantic visual QA and analytics tools
-        run: python -m py_compile scripts/visual_relevance_qa.py scripts/youtube_engagement_feedback.py
+        run: python -m py_compile scripts/visual_relevance_qa.py scripts/youtube_engagement_feedback.py scripts/hf_space_video_runner.py
 
       - name: Test atomic-ledger four-account Manus Lite pool orchestration
         run: python scripts/test_manus_pool.py
