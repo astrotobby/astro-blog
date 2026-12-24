@@ -3387,7 +3387,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if any(str(item.get("provider") or "").strip().casefold() == "coverr" for item in stock_sources):
         log("Coverr footage used; required source credit added to the YouTube description")
         save_ledger(ledger, dry_run)
-    video,_duration,_words,voice=renderer.render_variant("horizontal",package["narration"],script,cfg,assets,None)
+    video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,None)
     media=check_media(Path(video))
     visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)
     thumbnail_path,thumbnail_record=build_cinematic_thumbnail(Path(video),package["title"],key,channel,stock_sources)
