@@ -24,7 +24,7 @@ def retention_insights(rows: list[dict[str, str]], duration_seconds: float | Non
         if ratio is None or watch is None: continue
         # elapsedVideoTimeRatio is a normalized position in the video, not seconds.
         position = ratio * duration_seconds if duration_seconds and 0 <= ratio <= 1 else ratio
-        watch = watch * 100 if 0 <= watch <= 1 else watch
+        watch = watch * 100  # audienceWatchRatio is a ratio and can exceed 1 due to rewatches.
         points.append({"position": round(position, 4), "retention_pct": round(watch, 2)})
     points.sort(key=lambda item: item["position"])
     if not points: return {"points": [], "first_30s_change_pp": None, "largest_dip": None,
@@ -52,7 +52,7 @@ def build_feedback(video_rows: list[dict[str, str]], retention_rows: list[dict[s
             "impressions": _number(row, "impressions", "Impressions"),
             "impressions_ctr": _number(row, "impressionsCtr", "impressions_ctr"),
             "subscribers_gained": _number(row, "subscribersGained", "subscribers_gained")})
-    ctr = [m["impressions_ctr"] for m in metrics if m["impressions_ctr"] is not None]
+    ctr = [(m["impressions_ctr"] * 100 if 0 <= m["impressions_ctr"] <= 1 else m["impressions_ctr"]) for m in metrics if m["impressions_ctr"] is not None]
     avd = [m["avg_view_duration_seconds"] for m in metrics if m["avg_view_duration_seconds"] is not None]
     pct = [m["avg_view_percentage"] for m in metrics if m["avg_view_percentage"] is not None]
     retention = retention_insights(retention_rows or [], duration_seconds)
