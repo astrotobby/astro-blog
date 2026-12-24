@@ -118,10 +118,16 @@ The preflight command reports which tools are installed and requires only FFmpeg
 python scripts/video_toolchain.py
 python scripts/video_toolchain.py --json
 python scripts/video_toolchain.py --require-core
+python scripts/video_toolchain.py --plan --profile strict-longform
+python scripts/video_toolchain.py --plan --profile shortform
+python scripts/video_toolchain.py --plan --profile product-demo
+python scripts/video_toolchain.py --plan --profile strict-longform --json
 python -m unittest scripts.test_video_toolchain -v
 ~~~
 
 Optional desktop apps and agent skills are reported as human/agent-managed; CI does not silently install them.
+
+The runtime planner maps tools to production stages and enforces profile separation: `strict-longform` excludes synthetic renderers, while `shortform` and `product-demo` can select them only when the brief permits it. Missing optional tools are reported as setup/agent-managed rather than installed automatically.
 
 ## License and cost gates
 
