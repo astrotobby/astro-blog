@@ -2276,11 +2276,34 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     if isinstance(raw_tags,str): raw_tags=raw_tags.split(",")
     tags=[re.sub(r"[^A-Za-z0-9]","",str(x).replace(" ",""))[:30] for x in raw_tags if str(x).strip()][:15]
     if not title or not desc or not tags: raise RuntimeError("Model omitted title, description or tags")
+    promotion = None
+    try:
+        from whop_product_promotions import build_promotion
+        promotion = build_promotion(
+            channel,
+            " ".join([
+                str(lead.get("title") or ""),
+                str(lead.get("article_text") or "")[:1800],
+                str(lead.get("summary") or "")[:500],
+            ]),
+        )
+        if promotion:
+            desc = (desc + "\\n\\n" + promotion["description_line"]).strip()
+            log(
+                f"Whop promotion selected: {promotion['product_title']} "
+                f"(relevance={promotion['relevance_score']}, source={promotion['product_source']})"
+            )
+        else:
+            log("No sufficiently relevant Whop product; package will remain promotion-free")
+    except Exception as exc:
+        # Promotion retrieval is non-blocking: an API outage must never block editorial production.
+        log(f"Whop promotion lookup unavailable; continuing without a product CTA: {type(exc).__name__}: {str(exc)[:180]}")
     return {
         "title":title,
         "description":desc,
         "tags":tags,
         "narration":narration,
+        "promotion":promotion,
         "word_count":words,
         "model":model,
         "manus":manus_result.get("manus") if manus_result else None,
@@ -2329,15 +2352,22 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
 
 def build_render_script(job_id,lead,sources,package,cfg):
     narration=package["narration"]
+    promotion=package.get("promotion")
+    if promotion:
+        # Spoken promotion is a short post-roll, added only after the story passes editorial QA.
+        narration=(narration.rstrip() + "\\n\\n" + promotion["voiceover"]).strip()
     post={"slug":job_id,"title":package["title"],"source_title":lead.get("title",""),
           "description":package["description"],"body":narration,"tags":package["tags"],
           "url":lead["url"],"image_url":"",
+          "promotion":promotion,
           "source_urls":[row.get("url","") for row in sources if row.get("url")]}
     category=build_script.detect_topic_category(post)
     return {"post":post,"hook":narration[:180].split(".")[0],"narration":narration,"narration_yt":narration,
       "scene_prompts":build_script.make_scenes(post,cfg,narration),"topic_category":category,
       "grade":build_script.TOPIC_VISUAL_PROFILES[category]["grade"],
-      "platform":{"yt_title":package["title"],"yt_desc":package["description"],"hashtags":package["tags"]},
+      "platform":{"yt_title":package["title"],"yt_desc":package["description"],"hashtags":package["tags"],
+                  "pinned_comment":promotion.get("pinned_comment","") if promotion else ""},
+      "promotion":promotion,
       "est_words":package["word_count"]}
 
 
