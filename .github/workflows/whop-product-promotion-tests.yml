@@ -34,4 +34,4 @@ jobs:
       - name: Compile promotion integration
         run: python -m py_compile scripts/whop_product_promotions.py scripts/longform_pipeline.py
       - name: Test Whop product discovery, routing and CTA generation
-        run: python -m unittest scripts.test_whop_product_promotions -v
+        run: PYTHONPATH=scripts python -m unittest scripts.test_whop_product_promotions -v
