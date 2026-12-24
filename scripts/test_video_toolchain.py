@@ -18,7 +18,7 @@ EXPECTED_REPOSITORIES = {
     "Remocn/remocn", "kelano86/desktop-kit", "mirage-hq/Tesseract",
     "storytold/artcraft", "storytold/craft-anything", "Forward-Future/scarlet",
     "FFmpeg/FFmpeg", "SYSTRAN/faster-whisper", "m-bain/whisperX",
-    "cth9191/animate", "ahujasid/blender-mcp", "yt-dlp/yt-dlp",
+    "cth9191/animate", "ahujasid/mcp-for-blender", "yt-dlp/yt-dlp",
     "Panniantong/Agent-Reach", "JuneYaooo/rea-video", "morluto/rea",
     "obsproject/obs-studio", "pingdotgg/t3code", "anomalyco/opencode",
     "trycua/cua",
