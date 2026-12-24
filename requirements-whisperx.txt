@@ -1,0 +1,3 @@
+# Optional enhanced word-level forced alignment.
+# Install only when WHISPERX_ENABLED=true; faster-whisper remains the default.
+whisperx>=3.3,<4
