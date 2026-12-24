@@ -2288,7 +2288,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             ]),
         )
         if promotion:
-            desc = (desc + "\\n\\n" + promotion["description_line"]).strip()
+            desc = (desc + "\n\n" + promotion["description_line"]).strip()
             log(
                 f"Whop promotion selected: {promotion['product_title']} "
                 f"(relevance={promotion['relevance_score']}, source={promotion['product_source']})"
@@ -2355,7 +2355,7 @@ def build_render_script(job_id,lead,sources,package,cfg):
     promotion=package.get("promotion")
     if promotion:
         # Spoken promotion is a short post-roll, added only after the story passes editorial QA.
-        narration=(narration.rstrip() + "\\n\\n" + promotion["voiceover"]).strip()
+        narration=(narration.rstrip() + "\n\n" + promotion["voiceover"]).strip()
     post={"slug":job_id,"title":package["title"],"source_title":lead.get("title",""),
           "description":package["description"],"body":narration,"tags":package["tags"],
           "url":lead["url"],"image_url":"",
