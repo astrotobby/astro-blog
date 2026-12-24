@@ -18,7 +18,7 @@ Prioritize compelling, accurate, retention-oriented long-form video. The establi
 
 ## Wan 2.2 implementation contract
 
-Do not bind production to a random community Space URL. Configure WAN22_SPACE_ID and WAN22_API_NAME only after testing the exact Hugging Face Space and its Gradio API schema. Store HF_TOKEN as a secret when required. Enforce:
+An opt-in generic runner now exists at scripts/hf_space_video_runner.py. Install requirements-hf-video-space.txt, inspect the exact Space's Use via API panel, then configure WAN22_SPACE_ID and WAN22_API_NAME and pass a JSON array of positional arguments. The runner validates the returned MP4 with ffprobe and writes SHA-256/provenance metadata. Do not bind production to a random community Space URL. Store HF_TOKEN as a secret when required. Enforce:
 - explicit opt-in (WAN22_ENABLED=false by default);
 - allowlisted Space ID/model revision and bounded queue timeout;
 - max clip duration, resolution, retries and per-run GPU/credit budget;
