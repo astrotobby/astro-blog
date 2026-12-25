@@ -520,6 +520,78 @@ class FootageBriefTests(unittest.TestCase):
         self.assertNotIn("AI video generation", fashion)
         self.assertNotIn("digital invoice", fashion)
 
+    def test_film_biography_prefers_film_visuals_despite_jazz_in_later_body(self):
+        post = {
+            "slug": "clint-eastwood-career",
+            "title": "Clint Eastwood Dies at 96: The Career Behind the Tough-Guy Image",
+            "source_title": (
+                "Clint Eastwood, tough-guy movie star and Oscar-winning director, dies at 96"
+            ),
+            "description": (
+                "A six-decade career that moved from television Westerns to modern cinema. "
+                "The actor became an enduring filmmaker."
+            ),
+            "body": (
+                "Eastwood became an international movie star and directed acclaimed films. "
+                "His later work included Westerns and crime dramas. He also had a lifelong "
+                "interest in music, jazz and piano."
+            ),
+            "url": "https://example.test/clint-eastwood-career",
+            "tags": ["entertainment"],
+        }
+        self.assertEqual(build_script.detect_topic_category(post), "entertainment")
+        self.assertEqual(build_script._entertainment_media_focus(post), "film")
+
+        establish_beat = (
+            "A vast landscape. The most important part of his career was what came after "
+            "the tough-guy image had made him famous."
+        )
+        focus = build_script._entertainment_media_focus(post, establish_beat)
+        self.assertEqual(focus, "film")
+        primary, fallback = build_script._footage_brief(
+            establish_beat, "entertainment", "ESTABLISH", media_focus=focus
+        )
+        self.assertTrue(
+            any(term in primary.lower() for term in ("film", "western", "actor", "movie"))
+        )
+        self.assertTrue(
+            any(term in fallback.lower() for term in ("film", "western", "actor", "movie"))
+        )
+        self.assertNotIn("music", primary.lower())
+        self.assertNotIn("concert", fallback.lower())
+
+        narration = (
+            "Clint Eastwood began as a television actor and became an international star "
+            "through Western films. His movie roles led to a long career as a director. "
+            "He made films about violence, memory and regret. His work behind the camera "
+            "changed how audiences understood his screen persona. " * 8
+            + "Music was also important to him. He loved jazz and played piano as a teenager."
+        )
+        prompts = build_script.make_scenes(post, self.cfg, narration=narration)
+        self.assertNotIn("music producer at a professional recording console", prompts[0])
+        self.assertNotIn("artist recording vocals into a studio microphone", prompts[1])
+        self.assertNotIn("live concert crowd and stage lighting", prompts[1])
+        self.assertIn("film production camera on a professional set", prompts[0])
+        self.assertIn("actor rehearsing a scene on a classic Western film set", prompts[1])
+
+    def test_film_biography_switches_to_music_visuals_for_a_jazz_scene(self):
+        post = {
+            "title": "Clint Eastwood Dies at 96: The Career Behind the Tough-Guy Image",
+            "source_title": "Clint Eastwood, tough-guy movie star and Oscar-winning director, dies at 96",
+            "description": "The actor became an enduring filmmaker.",
+        }
+        jazz_beat = (
+            "Music was already a part of his life. He played piano and kept a lifelong "
+            "interest in jazz."
+        )
+        self.assertEqual(build_script._entertainment_media_focus(post, jazz_beat), "music")
+        primary, fallback = build_script._footage_brief(
+            jazz_beat, "entertainment", "EXPLAIN",
+            media_focus=build_script._entertainment_media_focus(post, jazz_beat),
+        )
+        self.assertTrue(any(term in primary.lower() for term in ("music", "jazz", "piano", "studio")))
+        self.assertTrue(any(term in fallback.lower() for term in ("music", "concert", "record", "studio")))
+
     def test_entertainment_repeated_queries_keep_category_relevant_visuals(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["visuals"]["scenes"] = 10
