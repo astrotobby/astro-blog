@@ -645,6 +645,56 @@ class FootageBriefTests(unittest.TestCase):
         )
         self.assertEqual(variants, ["developer laptop", "laptop", "technology"])
 
+    def test_stock_video_search_uses_story_context_fallback_queries(self):
+        candidate = {
+            "id": "coverr:story-context-film",
+            "provider": "Coverr",
+            "creator": "Test contributor",
+            "score": 1.0,
+            "url": "https://cdn.coverr.test/story-context.mp4",
+            "source_url": "https://coverr.co/videos/story-context",
+        }
+
+        def fake_download(_candidate, destination, _timeout):
+            Path(destination).write_bytes(b"moving-footage-test" * 256)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(
+                    generate_video, "_contextual_fallback_queries",
+                    return_value=["film production camera set"],
+                ),
+                patch.object(
+                    generate_video, "_coverr_search_variants",
+                    return_value=["red carpet arrivals"],
+                ),
+                patch.object(
+                    generate_video, "_coverr_video_search",
+                    side_effect=[[], candidate],
+                ) as coverr_search,
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(generate_video, "_video_motion_score", return_value=3.4),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    39,
+                    {"broll": "red carpet arrivals", "fallback": ""},
+                    1920, 1080, set(), set(), set(), "horizontal",
+                    context_title="Clint Eastwood film story",
+                )
+
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], "coverr:story-context-film")
+        self.assertIn(
+            "film production camera set",
+            [call.args[0] for call in coverr_search.call_args_list],
+        )
+
     def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
         class FakeResponse:
             status_code = 200
