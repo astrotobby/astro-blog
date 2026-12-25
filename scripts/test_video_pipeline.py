@@ -175,7 +175,7 @@ class PrivateQualityCheckPackageTests(unittest.TestCase):
             path.write_text(json.dumps(payload), encoding="utf-8")
             _, _, package = longform_pipeline.load_private_quality_check_package(path, "astrotobby")
         self.assertEqual(package["word_count"], 1500)
-        self.assertIn("\\n\\n", package["narration"])
+        self.assertIn("\n\n", package["narration"])
 
     def test_private_qa_package_still_rejects_brand_names_in_narration(self):
         payload = self._payload()
