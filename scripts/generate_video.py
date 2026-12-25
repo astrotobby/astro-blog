@@ -101,7 +101,7 @@ _COVERR_QUERY_NOISE = {
     # length-bounded and end mid-word (for example, "technolog"), which otherwise
     # becomes the final Coverr search token and hides the actual subject.
     "readable", "interface", "detail", "screen", "establishing", "dynamic",
-    "blur", "collaboration", "desk", "hand", "technology", "tec", "techno",
+    "blur", "collaboration", "desk", "hand", "tec", "techno",
     "technol", "technolo", "technolog",
     "the", "and", "for", "with", "from", "into", "that", "this", "about",
     "after", "before", "amid", "following", "allegedly", "reportedly",
