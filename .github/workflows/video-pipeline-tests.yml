@@ -101,8 +101,9 @@ permissions:
 
 jobs:
   integration-contract-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Keep this aligned with the production renderer's pinned Ubuntu image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -114,7 +115,20 @@ jobs:
         with:
           node-version: "22"
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo timeout --signal=TERM 180s apt-get update -qq \
+              -o Acquire::Retries=2 \
+              -o Acquire::http::Timeout=25 \
+              -o Acquire::https::Timeout=25
+            sudo timeout --signal=TERM 480s apt-get install -y --no-install-recommends \
+              -o DPkg::Lock::Timeout=60 ffmpeg
+          fi
+          ffmpeg -version >/dev/null
+          ffprobe -version >/dev/null
       - name: Verify video toolchain core
         run: python scripts/video_toolchain.py --require-core
       - name: Install and diagnose HyperFrames
