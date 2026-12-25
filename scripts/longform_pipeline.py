@@ -3251,7 +3251,7 @@ def load_private_quality_check_package(package_path, channel):
     if not str(lead.get("title") or "").strip() or not str(lead.get("url") or "").startswith("https://"):
         raise RuntimeError("Private QA lead requires a title and HTTPS source URL")
     publishers = {
-        re.sub(r"\\s+", " ", str(row.get("publisher") or "")).strip().casefold()
+        re.sub(r"\s+", " ", str(row.get("publisher") or "")).strip().casefold()
         for row in sources if isinstance(row, dict)
     }
     publisher_urls = [
