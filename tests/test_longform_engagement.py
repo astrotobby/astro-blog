@@ -48,11 +48,11 @@ class LongformEngagementTests(unittest.TestCase):
                     "A story.", "A sample story", "free-model", "system"
                 )
 
-    def test_editorial_revision_removes_branding_and_stays_within_short_form_word_bounds(self):
+    def test_editorial_revision_removes_branding_and_stays_within_long_form_word_bounds(self):
         draft = (
             "This story explains a concrete decision and its consequences for the people involved. "
             "Each new detail changes what happens next and makes the stakes easier to understand. "
-        ) * 37
+        ) * 60
         draft += "Welcome to Astro Tobby and DIJITOL NOMAD. "
         with patch.object(
             longform_pipeline, "_generate_text", return_value=draft
