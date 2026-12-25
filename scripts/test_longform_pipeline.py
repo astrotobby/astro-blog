@@ -241,7 +241,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.addCleanup(self.review_patcher.stop)
 
     def test_short_first_draft_appends_sourced_continuation_and_keeps_minimum(self):
-        first_narration = " ".join(["verified"] * 450)
+        first_narration = " ".join(["verified"] * 1000)
         extra_narration = " ".join(["additional"] * 550)
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -266,7 +266,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1000)
+        self.assertEqual(package["word_count"], 1550)
         self.assertTrue(package["narration"].startswith("verified verified"))
         self.assertTrue(package["narration"].endswith("additional"))
         self.assertEqual(generate.call_count, 2)
@@ -275,10 +275,10 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", continuation_prompt)
         self.assertIn("Publisher: Example Publisher", continuation_prompt)
         self.assertIn("Primary report about the event", continuation_prompt)
-        self.assertIn("Write at least 550 additional spoken words", continuation_prompt)
+        self.assertIn("Write at least 700 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
-        first_narration = " ".join(["verified"] * 600)
+        first_narration = " ".join(["verified"] * 1000)
         extra_narration = "additional facts are supported. " * 400
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -303,16 +303,15 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertLessEqual(package["word_count"], 1300)
-        self.assertGreaterEqual(package["word_count"], 1200)
-        self.assertLessEqual(pipeline.narration_word_count(package["narration"]), 1300)
+        self.assertEqual(package["word_count"], 2200)
+        self.assertLessEqual(pipeline.narration_word_count(package["narration"]), 2200)
         self.assertTrue(package["narration"].endswith("supported."))
 
 
     def test_short_continuation_gets_one_bounded_sourced_top_up(self):
-        first_narration = " ".join(["verified"] * 600)
+        first_narration = " ".join(["verified"] * 1000)
         first_continuation = " ".join(["additional"] * 50)
-        second_continuation = " ".join(["contextual"] * 200)
+        second_continuation = " ".join(["contextual"] * 500)
         first_response = json.dumps({
             "title": "Verified technology story",
             "description": "A sourced long-form report.",
@@ -339,10 +338,10 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 850)
+        self.assertEqual(package["word_count"], 1550)
         self.assertEqual(generate.call_count, 3)
         top_up_prompt = generate.call_args_list[2].args[0]
-        self.assertIn("Write at least 400 additional spoken words", top_up_prompt)
+        self.assertIn("Write at least 700 additional spoken words", top_up_prompt)
         self.assertIn("EXISTING NARRATION:", top_up_prompt)
         self.assertIn("additional", top_up_prompt)
         self.assertIn("SOURCE BUNDLE:", top_up_prompt)
@@ -350,8 +349,8 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_manus_engagement_revision_gets_explicit_repetition_cleanup_instructions(self):
-        narration = " ".join(["original"] * 1000)
-        revised = " ".join(["revised"] * 1000)
+        narration = " ".join(["original"] * 1500)
+        revised = " ".join(["revised"] * 1500)
         calls = []
         class FakePool:
             def _eligible_accounts(self):
@@ -402,7 +401,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         ))
 
     def test_later_revision_rebuilds_story_and_normalizes_whitespace(self):
-        generated = ("spoken " * 1000).replace(" ", "\n  ", 35)
+        generated = ("spoken " * 1500).replace(" ", "\n  ", 35)
         review = {
             "hook": 8.0, "story_arc": 7.0, "retention": 6.5,
             "pacing": 5.5, "specificity": 8.0, "payoff": 7.5,
@@ -429,7 +428,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertIn("pacing=5.5/10", prompt)
         self.assertIn("repeated middle summaries", prompt)
         self.assertIn("SOURCE BUNDLE:", prompt)
-        self.assertEqual(words, 1000)
+        self.assertEqual(words, 1500)
         self.assertNotIn("\n", revised)
 
     def test_failed_topic_is_replaced_with_another_corroborated_story(self):
@@ -1529,7 +1528,7 @@ class LedgerMergeTests(unittest.TestCase):
 
 
 class MediaGateTests(unittest.TestCase):
-    def test_accepts_a_real_5_minute_1080p_video_with_audio(self):
+    def test_accepts_a_real_10_minute_1080p_video_with_audio(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "video.mp4"
             path.write_bytes(b"x" * 150_000)
@@ -1541,27 +1540,27 @@ class MediaGateTests(unittest.TestCase):
                     ]
                 })
             )
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=300.5), patch.object(
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=600.5), patch.object(
                 pipeline.subprocess, "run", return_value=probe
             ):
                 result = pipeline.check_media(path)
-            self.assertEqual(result["duration_seconds"], 300.5)
+            self.assertEqual(result["duration_seconds"], 600.5)
             self.assertEqual(result["width"], 1920)
             self.assertEqual(result["height"], 1080)
 
-    def test_rejects_a_video_shorter_than_five_minutes(self):
+    def test_rejects_a_video_shorter_than_ten_minutes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "short.mp4"
             path.write_bytes(b"x" * 150_000)
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=299.9):
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=599.9):
                 with self.assertRaisesRegex(RuntimeError, "minimum required"):
                     pipeline.check_media(path)
 
-    def test_rejects_a_video_longer_than_ten_minutes(self):
+    def test_rejects_a_video_longer_than_fifteen_minutes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "long.mp4"
             path.write_bytes(b"x" * 150_000)
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=600.1):
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=900.1):
                 with self.assertRaisesRegex(RuntimeError, "maximum allowed"):
                     pipeline.check_media(path)
 
@@ -1574,7 +1573,7 @@ class MediaGateTests(unittest.TestCase):
                     "streams": [{"codec_type": "video", "width": 1920, "height": 1080}]
                 })
             )
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=590), patch.object(
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=600), patch.object(
                 pipeline.subprocess, "run", return_value=probe
             ):
                 with self.assertRaisesRegex(RuntimeError, "audio"):
