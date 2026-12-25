@@ -1050,7 +1050,7 @@ def _download_candidate(candidate, destination: Path, timeout_seconds=None) -> b
 
 
 def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creators,
-                       recent_ids, variant):
+                       recent_ids, variant, context_title=""):
     """Download a relevant clip while avoiding exact, contributor, and recent repeats."""
     destination = OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
@@ -1060,38 +1060,59 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     # entire scene budget before Commons gets a chance to run.
     commons_reserve = WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 2
     stock_deadline = deadline - commons_reserve
-    queries = [query for query in (meta.get("broll"), meta.get("fallback")) if query]
-    for query_index, query in enumerate(dict.fromkeys(queries)):  # preserve order, remove duplicate fallback
+    scene_queries = [
+        query for query in (meta.get("broll"), meta.get("fallback")) if query
+    ]
+    # The story-level searches are already curated for this subject (for example,
+    # film awards and movie-set footage). Use them as real stock-video queries too,
+    # not only as image fallbacks after the strict-motion path has already failed.
+    contextual_queries = _contextual_fallback_queries(
+        meta, context_title or meta.get("topic_context", "")
+    )
+    queries = []
+    seen_queries = set()
+    for query in scene_queries + contextual_queries:
+        cleaned = str(query or "").strip()
+        key = cleaned.casefold()
+        if cleaned and key not in seen_queries:
+            seen_queries.add(key)
+            queries.append(cleaned)
+    contextual_query_keys = {str(query).strip().casefold() for query in contextual_queries}
+    for query_index, query in enumerate(queries):  # preserve subject-first order
         if time.monotonic() >= stock_deadline:
             break
         candidates = []
-        # Coverr query variants are bounded and cached; fetch enough distinct
-        # options for the motion/history filters without unlimited provider calls.
-        # Pexels/Pixabay can independently search both the primary and fallback briefs.
-        if query_index == 0:
-            # Try one focused query first, then progressively relax to one visual
-            # subject term and one category-safe term. Search results (including
-            # empty sets) are cached, so the broad fallbacks are reused across scenes.
-            for coverr_query in _coverr_search_variants(meta.get("broll"), meta.get("fallback")):
-                if time.monotonic() >= stock_deadline:
-                    break
-                coverr_candidates = _coverr_video_search(
-                    coverr_query, target_w, target_h,
-                    excluded_ids=used_clips | recent_ids,
-                )
-                candidates.extend(coverr_candidates)
-                fresh_coverr_ids = {
-                    item.get("id")
-                    for item in candidates
-                    if item.get("id")
-                    and item.get("id") not in used_clips
-                    and item.get("id") not in recent_ids
-                }
-                # One unused clip is not a sufficient pool: it may be static
-                # or a near-duplicate. Keep broadening until several options
-                # are available for the downstream motion and history filters.
-                if len(fresh_coverr_ids) >= FOOTAGE_MIN_UNIQUE_CANDIDATES:
-                    break
+        # Every stage gets a bounded Coverr search: focused variants for the
+        # primary brief, a concise query for the category fallback, and the
+        # curated story-level query as written. All candidates still pass the
+        # same global no-repeat and visible-motion checks below.
+        if query.casefold() in contextual_query_keys:
+            coverr_queries = [query]
+        elif query_index == 0:
+            coverr_queries = _coverr_search_variants(meta.get("broll"), meta.get("fallback"))
+        else:
+            concise_query = _coverr_search_query(query)
+            coverr_queries = [concise_query] if concise_query else []
+        for coverr_query in coverr_queries:
+            if time.monotonic() >= stock_deadline:
+                break
+            coverr_candidates = _coverr_video_search(
+                coverr_query, target_w, target_h,
+                excluded_ids=used_clips | recent_ids,
+            )
+            candidates.extend(coverr_candidates)
+            fresh_coverr_ids = {
+                item.get("id")
+                for item in candidates
+                if item.get("id")
+                and item.get("id") not in used_clips
+                and item.get("id") not in recent_ids
+            }
+            # One unused clip is not a sufficient pool: it may be static
+            # or a near-duplicate. Keep broadening until several options
+            # are available for the downstream motion and history filters.
+            if len(fresh_coverr_ids) >= FOOTAGE_MIN_UNIQUE_CANDIDATES:
+                break
         if time.monotonic() >= stock_deadline:
             break
         candidates.extend(_pexels_video_search(query, target_w, target_h))
@@ -2388,7 +2409,8 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
             "on the final uniqueness retry."
         )
     video_asset, provenance = _fetch_video_asset(
-        index, meta, target_w, target_h, used_clips, used_creators, recent_ids, variant)
+        index, meta, target_w, target_h, used_clips, used_creators, recent_ids,
+        variant, context_title=context_title)
     if video_asset:
         if _longform_motion_required():
             # Candidate selection now validates motion before accepting a stock
