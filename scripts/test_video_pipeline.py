@@ -2269,6 +2269,102 @@ class NoLoopRealFootageTests(unittest.TestCase):
                     total_frames=150,
                 )
 
+    def test_strict_shot_planner_combines_primary_and_validated_alternate_clips(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "primary.mp4"
+            alternate = root / "alternate.mp4"
+            primary.touch()
+            alternate.touch()
+            durations = {primary: 5.5, alternate: 5.5}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                shots = generate_video._plan_shots(
+                    [(primary, {"scene_type": "EXPLAIN", "alt": alternate})],
+                    [(0.0, 9.0)],
+                    fps=25,
+                    cfg={"video": {"shot_seconds": 2.6}},
+                    total_frames=225,
+                )
+
+        self.assertEqual({Path(shot["asset"]) for shot in shots}, {primary, alternate})
+        self.assertEqual(sum(shot["frames"] for shot in shots), 225)
+        for source in (primary, alternate):
+            intervals = sorted(
+                (
+                    shot["source_offset"],
+                    shot["source_offset"] + shot["frames"] / 25,
+                )
+                for shot in shots if Path(shot["asset"]) == source
+            )
+            self.assertTrue(intervals)
+            for previous, current in zip(intervals, intervals[1:]):
+                self.assertLessEqual(previous[1], current[0] + 0.05)
+            self.assertLessEqual(intervals[-1][1], durations[source] + 0.05)
+
+    def test_strict_shot_planner_uses_short_alternate_only_for_remaining_unique_time(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "primary.mp4"
+            alternate = root / "alternate.mp4"
+            primary.touch()
+            alternate.touch()
+            durations = {primary: 5.5, alternate: 1.5}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                shots = generate_video._plan_shots(
+                    [(primary, {"scene_type": "EXPLAIN", "alt": alternate})],
+                    [(0.0, 6.5)],
+                    fps=25,
+                    cfg={"video": {"shot_seconds": 2.6}},
+                    total_frames=163,
+                )
+
+        self.assertEqual({Path(shot["asset"]) for shot in shots}, {primary, alternate})
+        self.assertEqual(sum(shot["frames"] for shot in shots), 163)
+        for shot in shots:
+            self.assertLessEqual(
+                shot["source_offset"] + shot["frames"] / 25,
+                durations[Path(shot["asset"])] + 0.05,
+            )
+
+    def test_strict_shot_planner_still_rejects_insufficient_combined_unique_footage(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "primary.mp4"
+            alternate = root / "alternate.mp4"
+            primary.touch()
+            alternate.touch()
+            durations = {primary: 5.5, alternate: 0.3}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing to loop, freeze, or repeat footage"):
+                    generate_video._plan_shots(
+                        [(primary, {"scene_type": "EXPLAIN", "alt": alternate})],
+                        [(0.0, 6.5)],
+                        fps=25,
+                        cfg={"video": {"shot_seconds": 2.6}},
+                        total_frames=163,
+                    )
+
     def test_strict_clip_encoder_never_uses_stream_loop(self):
         with TemporaryDirectory() as temporary_dir:
             root = Path(temporary_dir)
