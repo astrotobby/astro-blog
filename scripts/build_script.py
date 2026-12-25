@@ -328,6 +328,57 @@ FOOTAGE_BROLL_PROFILES = {
     },
 }
 
+# Film-first fallback profile for biographies and movie/television stories. Music
+# remains a separate per-scene focus, selected only when the headline or narration
+# beat is actually about music rather than because the article mentions jazz once.
+ENTERTAINMENT_FILM_BROLL_PROFILE = {
+    "fallbacks": (
+        "film production set with camera crew",
+        "actor performing a scene on a Western movie set",
+        "film director reviewing a scene monitor",
+        "movie theater audience watching a classic film",
+    ),
+    "matches": (
+        (("fashion", "runway", "red carpet", "designer", "couture", "style"),
+         "fashion awards red carpet arrivals"),
+        (("gotham", "award", "awards", "nomination", "nominee", "winner", "trophy", "ceremony"),
+         "film awards ceremony and trophy stage"),
+        (("documentary", "non-fiction", "contenders", "screening", "filmmaker", "independent film"),
+         "independent film screening and documentary Q&A"),
+        (("western", "cowboy", "spaghetti western", "rawhide", "horseback"),
+         "Western movie set with actors and horses"),
+        (("director", "filmmaker", "camera crew", "film set", "cinematographer"),
+         "film director and camera crew on movie set"),
+        (("actor", "movie star", "film", "movie", "cinema", "box office", "screen role"),
+         "film production set with camera crew"),
+        (("television", "tv series", "streaming"),
+         "television western production studio"),
+    ),
+}
+
+ENTERTAINMENT_VISUAL_POOLS = {
+    "film": (
+        "film production camera on a professional set, behind-the-scenes editorial",
+        "actor rehearsing a scene on a classic Western film set, documentary photography",
+        "film director reviewing a scene monitor on set",
+        "cinematographer operating a cinema camera on location",
+        "movie theater audience watching a classic film",
+        "red carpet movie premiere with press photographers",
+        "television Western production set with cast and crew",
+        "film editor reviewing footage in a post-production suite",
+    ),
+    "music": (
+        "music producer at a professional recording console, cinematic studio light",
+        "artist recording vocals into a studio microphone, documentary photography",
+        "live concert crowd and stage lighting, energetic wide shot",
+        "music executive meeting inside a modern record label office",
+        "jazz pianist performing at a grand piano, documentary photography",
+        "music producer mixing a track in a recording studio",
+        "singer performing on stage with a live band",
+        "concert audience under stage lighting",
+    ),
+}
+
 # Cross-category concepts take priority when an article names a visible object,
 # environment, or real-world application. They directly address the common failure
 # mode where an AI article is illustrated by generic mountains or forests.
@@ -860,7 +911,50 @@ def _matches_footage_signal(text: str, signal: str) -> bool:
     return bool(re.search(pattern, str(text or "").lower()))
 
 
-def _footage_brief(segment: str, category: str, scene_type: str) -> tuple[str, str]:
+def _entertainment_media_focus(post=None, segment: str = "") -> str:
+    """Choose film or music visuals from the headline and the current narration beat.
+
+    Entertainment biographies often mention music as a secondary interest. Whole-body
+    keyword counting can then select music-studio footage for a film actor/director.
+    The headline establishes the main medium; a strongly music-specific scene beat may
+    still switch an individual scene to music visuals.
+    """
+    post = post or {}
+    headline = " ".join(
+        str(post.get(key) or "")
+        for key in ("source_title", "title", "description")
+    ).lower()
+    beat = str(segment or "").lower()
+
+    film_signals = (
+        "film", "movie", "movie star", "actor", "director", "western",
+        "cinema", "filmmaker", "television series", "tv series",
+        "box office", "filmography", "rawhide",
+    )
+    music_signals = (
+        "music", "jazz", "piano", "musician", "singer", "album", "song",
+        "concert", "record label", "recording studio", "band", "tour",
+        "grammy", "music industry",
+    )
+
+    headline_film = sum(_matches_footage_signal(headline, signal) for signal in film_signals)
+    headline_music = sum(_matches_footage_signal(headline, signal) for signal in music_signals)
+    beat_film = sum(_matches_footage_signal(beat, signal) for signal in film_signals)
+    beat_music = sum(_matches_footage_signal(beat, signal) for signal in music_signals)
+
+    if beat_music >= 2 and beat_music > beat_film:
+        return "music"
+    if beat_film >= 2 and beat_film > beat_music:
+        return "film"
+    if headline_music > headline_film:
+        return "music"
+    # Film is the safer default for an entertainment story with no clear music lead.
+    return "film"
+
+
+def _footage_brief(
+    segment: str, category: str, scene_type: str, media_focus: str | None = None
+) -> tuple[str, str]:
     """Return a concrete primary and fallback B-roll query for a narration beat.
 
     The stock APIs work best with visible people, objects, actions and locations.
@@ -868,6 +962,13 @@ def _footage_brief(segment: str, category: str, scene_type: str) -> tuple[str, s
     post-title search or decorative landscape footage.
     """
     profile = FOOTAGE_BROLL_PROFILES.get(category, FOOTAGE_BROLL_PROFILES["general_ai"])
+    if category == "entertainment":
+        focus = media_focus or _entertainment_media_focus({}, segment)
+        profile = (
+            FOOTAGE_BROLL_PROFILES["entertainment"]
+            if focus == "music"
+            else ENTERTAINMENT_FILM_BROLL_PROFILE
+        )
     text = (segment or "").lower()
     for signals, concrete_query in CONCRETE_FOOTAGE_MATCHES:
         if any(_matches_footage_signal(text, signal) for signal in signals):
@@ -986,13 +1087,21 @@ def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
         kb_preset = SCENE_TYPE_KENBURNS[scene_type]
         dur_mult = SCENE_TYPE_DURATION[scene_type]
 
-        # Pick a visual from the topic pool, cycling through them
-        base_visual = visual_pool[i % len(visual_pool)]
+        # Choose entertainment visuals per story headline and narration beat. A film
+        # biography may discuss a musician's private interests without becoming a
+        # music-industry story; later jazz/piano beats can switch back to music.
+        scene_focus = _entertainment_media_focus(post, segment) if cat == "entertainment" else None
+        scene_visual_pool = (
+            ENTERTAINMENT_VISUAL_POOLS[scene_focus] if scene_focus else visual_pool
+        )
+        base_visual = scene_visual_pool[i % len(scene_visual_pool)]
 
-        # Generate both a scene-specific stock-footage brief and a safe category
-        # fallback. The visual prompt remains available only if all footage sources fail.
+        # Generate both a scene-specific stock-footage brief and a matching fallback.
+        # The visual prompt remains available only if all footage sources fail.
         seg_kws = _scene_keywords(segment, post["title"])
-        broll_query, fallback_query = _footage_brief(segment, cat, scene_type)
+        broll_query, fallback_query = _footage_brief(
+            segment, cat, scene_type, media_focus=scene_focus
+        )
         # The opening shot must be anchored to this episode's actual lead story.
         # Without this, broad category fallbacks can select the same stock photo
         # for unrelated videos (for example, generic "film production" imagery).
