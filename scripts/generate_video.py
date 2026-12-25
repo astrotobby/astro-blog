@@ -59,9 +59,12 @@ FOOTAGE_SCENE_BUDGET_SECONDS = 55
 FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
-COVERR_SPARSE_RESULT_THRESHOLD = 8
-FOOTAGE_MIN_UNIQUE_CANDIDATES = 8
+COVERR_SPARSE_RESULT_THRESHOLD = 3
+FOOTAGE_MIN_UNIQUE_CANDIDATES = 3
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 4
+# Coverr Demo keys are limited to 50 API requests/hour. Keep a safety margin for
+# shared/other workflow activity and let cached candidates serve later scenes.
+COVERR_MAX_REQUESTS_PER_KEY_PER_RUN = 45
 POLLINATIONS_TIMEOUT_SECONDS = 12
 POLLINATIONS_ATTEMPTS = 2
 OPENVERSE_IMAGES_URL = "https://api.openverse.org/v1/images/"
@@ -77,6 +80,7 @@ OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
 _coverr_key_cursor = 0
 _coverr_blocked_key_fingerprints = set()
+_coverr_request_counts = {}
 # Empty searches are memoized only for the current render process. They are
 # deliberately not persisted: a later run must be able to retry a provider
 # query that may have been temporarily sparse or affected by an indexing delay.
@@ -783,22 +787,15 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
     """
     global _coverr_key_cursor
     accounts = _coverr_api_keys()
-    if not accounts:
-        log("No Coverr API credentials configured; skipping Coverr footage search")
-        return []
-    accounts = [
-        (label, key) for label, key in accounts
-        if hashlib.sha256(str(key).encode("utf-8")).hexdigest() not in _coverr_blocked_key_fingerprints
-    ]
-    if not accounts:
-        log("All Coverr keys returned an authorization/rate-limit response earlier in this run; skipping further calls")
-        return []
     excluded_ids = {str(value) for value in (excluded_ids or set())}
     cache_key = _cache_key("coverr", query, target_w, target_h)
     if cache_key in _coverr_empty_searches:
         log(f"Coverr empty search already checked in this render for {query!r}; skipping duplicate request")
         return []
 
+    # Read the persistent search cache before checking API-key availability. When
+    # Coverr returns a rate-limit/authorization response later in a long render,
+    # cached clips that are still unique remain perfectly usable.
     cached = _cache_get("coverr", query, target_w, target_h)
     if cached is not None:
         cached_fresh = sum(
@@ -823,6 +820,25 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         else:
             log(f"Coverr has an old empty cache entry for {query!r}; retrying the provider")
 
+    accounts = [
+        (label, key) for label, key in accounts
+        if hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+        not in _coverr_blocked_key_fingerprints
+    ]
+    if not accounts:
+        cached_fallback = [
+            item for item in (cached or [])
+            if str(item.get("id") or "") not in excluded_ids
+        ]
+        if cached_fallback:
+            log(
+                f"Coverr API keys are rate-limited/unavailable; using "
+                f"{len(cached_fallback)} still-unique cached candidate(s) for {query!r}"
+            )
+            return cached_fallback
+        log("All Coverr keys returned an authorization/rate-limit response earlier in this run; using other cached/provider fallbacks")
+        return []
+
     start = _coverr_key_cursor % len(accounts)
     _coverr_key_cursor = (start + 1) % len(accounts)
     ordered_accounts = accounts[start:] + accounts[:start]
@@ -836,6 +852,15 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         for page in range(COVERR_MAX_SEARCH_PAGES):
             if page >= total_pages:
                 break
+            key_fingerprint = hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()
+            if _coverr_request_counts.get(key_fingerprint, 0) >= COVERR_MAX_REQUESTS_PER_KEY_PER_RUN:
+                log(
+                    f"Coverr {account_label} reached the {COVERR_MAX_REQUESTS_PER_KEY_PER_RUN}-request "
+                    "per-run safety budget; trying cached footage or another provider"
+                )
+                account_failed = True
+                break
+            _coverr_request_counts[key_fingerprint] = _coverr_request_counts.get(key_fingerprint, 0) + 1
             try:
                 response = requests.get(
                     "https://api.coverr.co/videos",
@@ -963,6 +988,16 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         )
         return ranked
 
+    cached_fallback = [
+        item for item in (cached or [])
+        if str(item.get("id") or "") not in excluded_ids
+    ]
+    if cached_fallback:
+        log(
+            f"Coverr search unavailable for {query!r}; retaining "
+            f"{len(cached_fallback)} still-unique cached candidate(s)"
+        )
+        return cached_fallback
     log(f"All configured Coverr accounts failed for {query!r}; continuing to other footage providers")
     return []
 
