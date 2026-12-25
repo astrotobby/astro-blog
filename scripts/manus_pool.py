@@ -820,8 +820,8 @@ class ManusPool:
         channel: str,
         lead: dict[str, Any],
         sources: list[dict[str, Any]],
-        min_words: int = 1500,
-        max_words: int = 2200,
+        min_words: int = 800,
+        max_words: int = 1300,
     ) -> dict[str, Any]:
         """Run the four editorial roles on two to four eligible Manus Lite accounts."""
         # Assign stable source IDs to the strongest publisher reporting first.
