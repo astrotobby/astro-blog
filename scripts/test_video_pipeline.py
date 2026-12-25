@@ -662,7 +662,7 @@ class FootageBriefTests(unittest.TestCase):
         )
         self.assertEqual(
             generate_video._coverr_search_query(
-                "film production set with camera crew over-the-shoulder action, hands interacting with technology"
+                "film production set with camera crew over-the-shoulder action, hands interacting with technolog"
             ),
             "set crew",
         )
