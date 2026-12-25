@@ -3279,7 +3279,7 @@ def load_private_quality_check_package(package_path, channel):
     package.update({
         "title": title[:95],
         "description": description,
-        "tags": [re.sub(r"[^A-Za-z0-9]", "", str(tag).replace(" ", ""))[:30] for tag in tags if str(tag).strip()][:15],
+        "tags": [re.sub(r"\\s+", " ", str(tag)).strip()[:30] for tag in tags if str(tag).strip()][:15],
         "narration": narration,
         "word_count": words,
         "model": str(package.get("model") or "manual source-grounded QA package"),
