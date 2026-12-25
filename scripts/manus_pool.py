@@ -62,7 +62,7 @@ def compact_manus_prompt(prompt: str, max_chars: int = MAX_MANUS_PROMPT_CHARS) -
         label_pattern = re.compile(
             r"(?P<label>(?:Evidence excerpt|Report excerpt|Expanded report excerpt):\s*)"
             r"(?P<excerpt>.*?)"
-            r"(?=\n\s*\n(?:SOURCE S\d+|INLINE SOURCE TEXT ENDS)|\Z)",
+            r"(?=\n[ \t]*(?:\n[ \t]*)?(?:SOURCE S\d+|INLINE SOURCE TEXT ENDS)|\Z)",
             re.IGNORECASE | re.DOTALL,
         )
         value = label_pattern.sub(
