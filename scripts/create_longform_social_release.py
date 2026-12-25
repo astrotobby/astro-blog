@@ -209,9 +209,24 @@ def main() -> int:
                 found = list(Path(temporary_dir.name).rglob("video_16x9.mp4"))
                 if found:
                     video_path = found[0]
+        if (not video_path.exists() or video_path.stat().st_size < 100_000) and existing.returncode == 0:
+            # Older jobs may have a social-handoff release but no permanent source release.
+            # Restore that already-published original once to migrate it into durable storage.
+            if temporary_dir is None:
+                temporary_dir = tempfile.TemporaryDirectory()
+            social_dir = Path(temporary_dir.name) / "social-handoff"
+            social_dir.mkdir(parents=True, exist_ok=True)
+            restored = _run([
+                "gh", "release", "download", tag, "--repo", repo,
+                "--pattern", "video_16x9.mp4", "--dir", str(social_dir),
+            ], env)
+            if restored.returncode == 0:
+                found = list(social_dir.rglob("video_16x9.mp4"))
+                if found:
+                    video_path = found[0]
         if not video_path.exists() or video_path.stat().st_size < 100_000:
             if existing.returncode == 0:
-                log(f"Social handoff already exists for {job_id}; no new release needed")
+                log(f"Social handoff already exists for {job_id}; original source could not be restored for durable migration")
                 if temporary_dir:
                     temporary_dir.cleanup()
                 return 0
