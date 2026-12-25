@@ -1622,11 +1622,11 @@ ENGAGEMENT_DIMENSIONS = (
 ENGAGEMENT_PASS_SCORE = 7.5
 ENGAGEMENT_MAX_REVISIONS = 5
 ENGAGEMENT_MAX_TOPIC_ATTEMPTS = 5
-MIN_LONGFORM_WORDS = 800
-TARGET_LONGFORM_WORDS = 1050
-MAX_LONGFORM_WORDS = 1300
-MIN_LONGFORM_DURATION_SECONDS = 300
-MAX_LONGFORM_DURATION_SECONDS = 600
+MIN_LONGFORM_WORDS = 1500
+TARGET_LONGFORM_WORDS = 1750
+MAX_LONGFORM_WORDS = 2200
+MIN_LONGFORM_DURATION_SECONDS = 600
+MAX_LONGFORM_DURATION_SECONDS = 900
 
 
 class NarrativeQualityGateError(RuntimeError):
@@ -2444,9 +2444,9 @@ def validate_longform_duration(duration):
     if seconds != seconds or seconds in (float("inf"), float("-inf")):
         raise RuntimeError("Final video duration is not finite")
     if seconds < MIN_LONGFORM_DURATION_SECONDS:
-        raise RuntimeError(f"Final video is only {seconds:.1f}s; {MIN_LONGFORM_DURATION_SECONDS}s (5 minutes) minimum required")
+        raise RuntimeError(f"Final video is only {seconds:.1f}s; {MIN_LONGFORM_DURATION_SECONDS}s (10 minutes) minimum required")
     if seconds > MAX_LONGFORM_DURATION_SECONDS:
-        raise RuntimeError(f"Final video is {seconds:.1f}s; {MAX_LONGFORM_DURATION_SECONDS}s (10 minutes) maximum allowed")
+        raise RuntimeError(f"Final video is {seconds:.1f}s; {MAX_LONGFORM_DURATION_SECONDS}s (15 minutes) maximum allowed")
     return seconds
 
 
@@ -3231,6 +3231,79 @@ def verify_private_quality_check_upload(yt, video_id, expected_channel_id):
     }
 
 
+
+def load_private_quality_check_package(package_path, channel):
+    """Load a source-grounded script only for an explicit private QA render."""
+    path = Path(package_path).expanduser().resolve()
+    if not path.is_file():
+        raise RuntimeError(f"Private QA package file does not exist: {path}")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Private QA package is not readable JSON: {type(exc).__name__}") from exc
+    if not isinstance(payload, dict) or payload.get("channel") != channel:
+        raise RuntimeError("Private QA package channel does not match the selected YouTube destination")
+    lead = payload.get("lead")
+    sources = payload.get("sources")
+    package = payload.get("package")
+    if not isinstance(lead, dict) or not isinstance(sources, list) or not isinstance(package, dict):
+        raise RuntimeError("Private QA package must contain lead, sources, and package objects")
+    if not str(lead.get("title") or "").strip() or not str(lead.get("url") or "").startswith("https://"):
+        raise RuntimeError("Private QA lead requires a title and HTTPS source URL")
+    publishers = {
+        re.sub(r"\s+", " ", str(row.get("publisher") or "")).strip().casefold()
+        for row in sources if isinstance(row, dict)
+    }
+    publisher_urls = [
+        str(row.get("url") or "").strip()
+        for row in sources if isinstance(row, dict)
+    ]
+    if len(publishers - {""}) < 3 or len([url for url in publisher_urls if url.startswith("https://")]) < 3:
+        raise RuntimeError("Private QA package requires at least three distinct publishers and HTTPS source URLs")
+    title = str(package.get("title") or "").strip()
+    description = str(package.get("description") or "").strip()
+    narration = str(package.get("narration") or "").strip()
+    tags = package.get("tags")
+    if not title or not description or not isinstance(tags, list) or len(tags) < 10:
+        raise RuntimeError("Private QA package requires a title, description, and at least ten tags")
+    if strip_video_brand_names(title) != title or strip_video_brand_names(description) != description:
+        raise RuntimeError("Private QA title or description contains creator/channel branding")
+    if strip_video_brand_names(narration) != narration:
+        raise RuntimeError("Private QA narration contains creator/channel branding")
+    words = narration_word_count(narration)
+    if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
+        raise RuntimeError(
+            f"Private QA narration has {words} words; expected {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
+        )
+    package = dict(package)
+    package.update({
+        "title": title[:95],
+        "description": description,
+        "tags": [re.sub(r"\s+", " ", str(tag)).strip()[:30] for tag in tags if str(tag).strip()][:15],
+        "narration": narration,
+        "word_count": words,
+        "model": str(package.get("model") or "manual source-grounded QA package"),
+        "promotion": None,
+    })
+    if len(package["tags"]) < 10:
+        raise RuntimeError("Private QA package must retain at least ten valid tags")
+    normalized_sources = []
+    for row in sources:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        publisher = str(row.get("publisher") or "").strip()
+        if not url.startswith("https://") or not publisher:
+            raise RuntimeError("Every private QA source requires a publisher and HTTPS URL")
+        normalized_sources.append({
+            key: row.get(key)
+            for key in ("title", "url", "summary", "publisher", "publisher_url", "published_at")
+        })
+    if len(normalized_sources) < 3:
+        raise RuntimeError("Private QA package needs three or more usable source records")
+    return lead, normalized_sources, package
+
+
 def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publish_now=False,quality_check_only=False):
     if publish_now and dry_run:
         raise ValueError("--publish-now cannot be combined with --dry-run")
@@ -3325,8 +3398,18 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         lead,sources,package=job["lead"],job["sources"],job["package"]
         log("Reusing stored topic and narration for this retry")
     else:
-        previous=[x.get("title","") for x in ledger.get("recent_topics",[])]
-        lead,sources,package=create_quality_checked_package(channel,previous)
+        qa_package_path = os.environ.get("LONGFORM_QA_PACKAGE_PATH", "").strip()
+        if qa_package_path and not quality_check_only:
+            raise RuntimeError("LONGFORM_QA_PACKAGE_PATH is accepted only with --quality-check-only")
+        if quality_check_only and qa_package_path:
+            lead,sources,package=load_private_quality_check_package(qa_package_path,channel)
+            log(
+                f"Loaded private QA package: {package['word_count']} words; "
+                f"{len(sources)} independently attributed sources; no LLM generation requested."
+            )
+        else:
+            previous=[x.get("title","") for x in ledger.get("recent_topics",[])]
+            lead,sources,package=create_quality_checked_package(channel,previous)
         workflow_run_id = os.environ.get("GITHUB_RUN_ID", "")
         job={"job_id":key,"channel":channel,"channel_title":CHANNELS[channel]["title"],
              "owner_account":CHANNELS[channel]["owner"],"slot":slot,"publish_at":target.isoformat(),
@@ -3342,8 +3425,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
             for row in sources
         ]
         jobs[key]=job
-        recent=ledger.setdefault("recent_topics",[]); recent.append({"title":lead["title"],"job_id":key})
-        ledger["recent_topics"]=recent[-120:]
+        if not any(x.get("job_id") == key for x in ledger.get("recent_topics", [])):
+            recent=ledger.setdefault("recent_topics",[]); recent.append({"title":lead["title"],"job_id":key})
+            ledger["recent_topics"]=recent[-120:]
         save_ledger(ledger,dry_run)
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
