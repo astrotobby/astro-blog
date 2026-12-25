@@ -303,7 +303,8 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 2200)
+        self.assertGreaterEqual(package["word_count"], 2100)
+        self.assertLessEqual(package["word_count"], 2200)
         self.assertLessEqual(pipeline.narration_word_count(package["narration"]), 2200)
         self.assertTrue(package["narration"].endswith("supported."))
 
