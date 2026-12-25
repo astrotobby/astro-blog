@@ -672,7 +672,7 @@ class FootageBriefTests(unittest.TestCase):
                 ),
                 patch.object(
                     generate_video, "_coverr_video_search",
-                    side_effect=[[], candidate],
+                    side_effect=[[], [candidate]],
                 ) as coverr_search,
                 patch.object(generate_video, "_pexels_video_search", return_value=[]),
                 patch.object(generate_video, "_pixabay_video_search", return_value=[]),
