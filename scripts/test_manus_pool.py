@@ -18,6 +18,7 @@ from manus_pool import (
     ManusTaskWaiting,
     MAX_MANUS_PROMPT_CHARS,
     PROFILE,
+    compact_manus_prompt,
 )
 
 
@@ -227,6 +228,66 @@ def sample_results():
             "repeated_ideas": [],
         },
     }
+
+
+class ManusPromptCompactionTests(unittest.TestCase):
+    def test_compacts_long_inline_source_reports_without_losing_source_identity(self):
+        rows = []
+        for index in range(1, 11):
+            rows.append(
+                f"SOURCE S{index} | Publisher: Example Publisher {index} | "
+                f"Published: 2026-12-25\n"
+                f"Headline: Verified report headline {index}\n"
+                f"URL: https://example.com/report-{index}\n"
+                f"Expanded report excerpt: " + (f"Verified evidence detail {index}. " * 80)
+            )
+        prompt = (
+            "ROLE: SOURCE AUDITOR. Extract supported facts. Preserve all instructions.\n"
+            "Return JSON with supported_facts and core_story_facts.\n"
+            "INLINE SOURCE TEXT BEGINS\n"
+            + "\n\n".join(rows)
+            + "\nINLINE SOURCE TEXT ENDS\n"
+            "OUTPUT CONTRACT: return only valid JSON using the required schema."
+        )
+
+        compacted = compact_manus_prompt(prompt)
+
+        self.assertLessEqual(len(compacted), MAX_MANUS_PROMPT_CHARS)
+        self.assertIn("ROLE: SOURCE AUDITOR", compacted)
+        self.assertIn("Return JSON with supported_facts and core_story_facts", compacted)
+        self.assertIn("OUTPUT CONTRACT: return only valid JSON", compacted)
+        self.assertIn("INLINE SOURCE TEXT BEGINS", compacted)
+        self.assertIn("INLINE SOURCE TEXT ENDS", compacted)
+        for index in range(1, 11):
+            self.assertIn(f"SOURCE S{index}", compacted)
+            self.assertIn(f"https://example.com/report-{index}", compacted)
+            self.assertIn(f"Verified report headline {index}", compacted)
+        self.assertLess(len(compacted), len(prompt))
+
+    def test_compacts_compact_single_line_source_rows_used_by_review_prompts(self):
+        source_rows = [
+            f"S{index} | Publisher {index} | Verified headline {index} | "
+            + (f"Verified detail {index}. " * 100)
+            for index in range(1, 9)
+        ]
+        prompt = (
+            "ROLE: REVIEWER. Preserve all instructions.\n"
+            "VERIFIED SOURCE EXCERPTS:\n"
+            + "\n".join(source_rows)
+            + "\n\nCOMPLETE DRAFT NARRATION: " + ("Narration must remain intact. " * 250)
+        )
+        compacted = compact_manus_prompt(prompt)
+
+        self.assertLessEqual(len(compacted), MAX_MANUS_PROMPT_CHARS)
+        self.assertIn("ROLE: REVIEWER", compacted)
+        self.assertIn("COMPLETE DRAFT NARRATION:", compacted)
+        self.assertIn("Narration must remain intact.", compacted)
+        for index in range(1, 9):
+            self.assertIn(f"S{index} | Publisher {index} | Verified headline {index} |", compacted)
+
+    def test_does_not_truncate_an_oversized_prompt_without_compactable_evidence(self):
+        prompt = "Long narration and required instructions. " * 400
+        self.assertEqual(compact_manus_prompt(prompt), prompt)
 
 
 class ManusTaskCreateRetryTests(unittest.TestCase):
