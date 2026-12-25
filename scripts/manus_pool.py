@@ -60,15 +60,15 @@ def compact_manus_prompt(prompt: str, max_chars: int = MAX_MANUS_PROMPT_CHARS) -
 
     def _shrink_excerpt_labels(value: str, excerpt_limit: int) -> str:
         label_pattern = re.compile(
-            r"(?P<label>(?:Evidence excerpt|Report excerpt|Expanded report excerpt):\\s*)"
+            r"(?P<label>(?:Evidence excerpt|Report excerpt|Expanded report excerpt):\s*)"
             r"(?P<excerpt>.*?)"
-            r"(?=\\n\\s*\\n(?:SOURCE S\\d+|INLINE SOURCE TEXT ENDS)|\\Z)",
+            r"(?=\n\s*\n(?:SOURCE S\d+|INLINE SOURCE TEXT ENDS)|\Z)",
             re.IGNORECASE | re.DOTALL,
         )
         value = label_pattern.sub(
             lambda match: (
                 match.group("label")
-                + re.sub(r"\\s+", " ", match.group("excerpt")).strip()[:excerpt_limit]
+                + re.sub(r"\s+", " ", match.group("excerpt")).strip()[:excerpt_limit]
             ),
             value,
         )
@@ -78,11 +78,11 @@ def compact_manus_prompt(prompt: str, max_chars: int = MAX_MANUS_PROMPT_CHARS) -
         def _shrink_source_row(match: re.Match[str]) -> str:
             row = match.group(0)
             fields = row.split("|", 3)
-            if len(fields) != 4 or not re.fullmatch(r"\\s*S\\d+\\s*", fields[0]):
+            if len(fields) != 4 or not re.fullmatch(r"\s*S\d+\s*", fields[0]):
                 return row
-            return "|".join(fields[:3]) + "|" + re.sub(r"\\s+", " ", fields[3]).strip()[:excerpt_limit]
+            return "|".join(fields[:3]) + "|" + re.sub(r"\s+", " ", fields[3]).strip()[:excerpt_limit]
 
-        return re.sub(r"(?m)^S\\d+\\s*\\|[^\\n]*$", _shrink_source_row, value)
+        return re.sub(r"(?m)^S\d+\s*\|[^\n]*$", _shrink_source_row, value)
 
     # Reduce evidence excerpts progressively, stopping as soon as the complete
     # prompt fits. A generous first pass preserves useful detail for most episodes.
