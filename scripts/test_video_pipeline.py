@@ -2354,6 +2354,74 @@ class NoLoopRealFootageTests(unittest.TestCase):
         for previous, current in zip(intervals, intervals[1:]):
             self.assertLessEqual(previous[1], current[0] + 0.05)
 
+    def test_strict_planner_rebalances_small_cut_shift_using_unused_unique_footage(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            donor = root / "long-donor.mp4"
+            short = root / "slightly-short.mp4"
+            donor.touch()
+            short.touch()
+            durations = {donor: 12.0, short: 8.83}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                shots = generate_video._plan_shots(
+                    [(donor, {}), (short, {})],
+                    [(0.0, 8.0), (8.0, 17.05)],
+                    fps=25,
+                    cfg={"video": {"shot_seconds": 2.8}},
+                    total_frames=426,
+                )
+
+        self.assertEqual(sum(shot["frames"] for shot in shots), 426)
+        second_scene = [shot for shot in shots if shot["scene"] == 1]
+        self.assertTrue(second_scene)
+        self.assertAlmostEqual(min(shot["start"] for shot in second_scene), 8.17, delta=0.03)
+        self.assertLessEqual(
+            max(shot["source_offset"] + shot["frames"] / 25 for shot in second_scene),
+            durations[short] + 0.05,
+        )
+        for source in (donor, short):
+            intervals = sorted(
+                (
+                    shot["source_offset"],
+                    shot["source_offset"] + shot["frames"] / 25,
+                )
+                for shot in shots if Path(shot["asset"]) == source
+            )
+            for previous, current in zip(intervals, intervals[1:]):
+                self.assertLessEqual(previous[1], current[0] + 0.05)
+
+    def test_strict_planner_does_not_borrow_more_than_available_boundary_slack(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            donor = root / "no-spare.mp4"
+            short = root / "short.mp4"
+            donor.touch()
+            short.touch()
+            durations = {donor: 8.0, short: 8.83}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing to loop, freeze, or repeat footage"):
+                    generate_video._plan_shots(
+                        [(donor, {}), (short, {})],
+                        [(0.0, 8.0), (8.0, 17.05)],
+                        fps=25,
+                        cfg={"video": {"shot_seconds": 2.8}},
+                        total_frames=426,
+                    )
+
     def test_strict_shot_planner_rejects_source_shorter_than_scene(self):
         with (
             patch.object(generate_video, "_longform_motion_required", return_value=True),
