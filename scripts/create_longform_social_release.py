@@ -6,6 +6,7 @@ manifest; no credentials are copied between repositories.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,132 @@ def brief_description(raw: str) -> str:
 
 def _run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(command, capture_output=True, text=True, env=env, check=False)
+
+
+
+
+SOURCE_RELEASE_PREFIX = "longform-source-"
+SOURCE_CHUNK_BYTES = 1_500_000_000
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare_source_assets(video_path: Path, work_dir: Path, chunk_bytes: int = SOURCE_CHUNK_BYTES) -> list[Path]:
+    """Split large source MP4s into release-safe chunks without loading them into memory."""
+    if chunk_bytes < 1:
+        raise ValueError("chunk_bytes must be positive")
+    size = video_path.stat().st_size
+    if size <= chunk_bytes:
+        return [video_path]
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    assets: list[Path] = []
+    with video_path.open("rb") as source:
+        part_number = 1
+        while True:
+            remaining = chunk_bytes
+            part = work_dir / f"video_16x9.mp4.part{part_number:04d}"
+            written = 0
+            with part.open("wb") as target:
+                while remaining:
+                    block = source.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    target.write(block)
+                    written += len(block)
+                    remaining -= len(block)
+            if written == 0:
+                part.unlink(missing_ok=True)
+                break
+            assets.append(part)
+            part_number += 1
+            if remaining:
+                break
+
+    if sum(item.stat().st_size for item in assets) != size:
+        raise RuntimeError("Source media chunking did not preserve every input byte")
+    return assets
+
+
+def build_source_manifest(job_id: str, channel: str, job: dict, video_path: Path, assets: list[Path]) -> dict:
+    """Bind the source bytes to their YouTube video, channel, and long-form job."""
+    package = job.get("package") or {}
+    return {
+        "schema_version": 1,
+        "job_id": job_id,
+        "channel": channel,
+        "channel_title": lp.CHANNELS[channel]["title"],
+        "video_id": str(job["video_id"]),
+        "youtube_url": str(job.get("url") or f"https://youtu.be/{job['video_id']}"),
+        "title": str(package.get("title") or job.get("title") or "")[:95],
+        "created_at": str(job.get("published_verified_at") or job.get("scheduled_at") or job.get("updated_at") or ""),
+        "source_file": "video_16x9.mp4",
+        "source_size_bytes": video_path.stat().st_size,
+        "source_sha256": sha256_file(video_path),
+        "asset_files": [asset.name for asset in assets],
+        "asset_sizes_bytes": [asset.stat().st_size for asset in assets],
+    }
+
+
+def create_permanent_source_release(repo: str, job_id: str, video_path: Path, job: dict, channel: str, env: dict) -> dict:
+    """Publish canonical rendered source bytes independently of expiring Actions artifacts."""
+    if video_path.stat().st_size < 100_000:
+        raise RuntimeError("Rendered source MP4 is unexpectedly small")
+
+    tag = f"{SOURCE_RELEASE_PREFIX}{job_id}"
+    with tempfile.TemporaryDirectory(prefix="longform-source-release-") as work:
+        work_dir = Path(work)
+        assets = prepare_source_assets(video_path, work_dir)
+        manifest = build_source_manifest(job_id, channel, job, video_path, assets)
+        manifest_path = work_dir / "source_manifest.json"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        existing = _run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"], env)
+        if existing.returncode != 0:
+            created = _run([
+                "gh", "release", "create", tag, "--repo", repo,
+                "--title", f"Long-form source media: {job_id}",
+                "--notes", "Canonical original render for automated short-form derivatives. Retained until explicitly removed.",
+            ], env)
+            if created.returncode != 0:
+                # Another worker may have created this idempotent tag concurrently.
+                existing = _run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"], env)
+                if existing.returncode != 0:
+                    raise RuntimeError("Permanent source release could not be created: " + (created.stderr or created.stdout)[-500:])
+
+        upload_paths = [*assets, manifest_path]
+        uploaded = _run([
+            "gh", "release", "upload", tag, *[str(path) for path in upload_paths],
+            "--repo", repo, "--clobber",
+        ], env)
+        if uploaded.returncode != 0:
+            raise RuntimeError("Permanent source release upload failed: " + (uploaded.stderr or uploaded.stdout)[-500:])
+
+        verified = _run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"], env)
+        if verified.returncode != 0:
+            raise RuntimeError("Could not verify permanent source release assets: " + (verified.stderr or verified.stdout)[-500:])
+        try:
+            release_assets = json.loads(verified.stdout).get("assets") or []
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("GitHub returned invalid source release asset metadata") from exc
+        actual = {str(item.get("name")): int(item.get("size") or -1) for item in release_assets}
+        expected = {path.name: path.stat().st_size for path in upload_paths}
+        mismatch = {
+            name: {"expected": size, "actual": actual.get(name)}
+            for name, size in expected.items()
+            if actual.get(name) != size
+        }
+        if mismatch:
+            raise RuntimeError(f"Permanent source release asset verification failed: {mismatch}")
+
+    log(f"Permanent source media release ready: {tag} ({video_path.stat().st_size} bytes; sha256={manifest['source_sha256']})")
+    return {"tag": tag, "manifest": manifest}
 
 
 def main() -> int:
@@ -93,6 +220,9 @@ def main() -> int:
                 temporary_dir.cleanup()
             return 0
 
+    # Preserve the exact original render under a durable per-job release.
+    source_release = create_permanent_source_release(repo, job_id, video_path, job, channel, env)
+
     package = job.get("package") or {}
     manifest = {
         "job_id": job_id,
@@ -120,7 +250,7 @@ def main() -> int:
             command = [
                 "gh", "release", "create", tag, str(video_path), str(manifest_path),
                 "--repo", repo, "--title", tag,
-                "--notes", "Temporary handoff for the connected Astro-blog social publisher. Retained for seven days.",
+                "--notes", "Temporary handoff for the connected Astro-blog social publisher. Retained for up to 90 days.",
             ]
         result = _run(command, env)
         if result.returncode:
@@ -129,6 +259,8 @@ def main() -> int:
     if temporary_dir:
         temporary_dir.cleanup()
     print(json.dumps({"result": "SOCIAL_HANDOFF_READY", "job_id": job_id, "tag": tag,
+                      "source_release_tag": source_release["tag"],
+                      "source_sha256": source_release["manifest"]["source_sha256"],
                       "video_id": manifest["video_id"], "publish_at": manifest["publish_at"]}))
     return 0
 
