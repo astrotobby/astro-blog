@@ -788,6 +788,70 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(params["filter"], "is_premium:false,is_ai_generated:false")
         self.assertEqual(params["urls"], "true")
 
+    def test_coverr_empty_persistent_cache_is_refreshed(self):
+        class FreshResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "hits": [{
+                        "id": "fresh-after-empty-cache",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 12,
+                        "urls": {"mp4_download": "https://cdn.coverr.test/fresh-after-empty-cache.mp4"},
+                    }]
+                }
+
+        query = "red carpet film footage cache refresh"
+        with TemporaryDirectory() as temporary_dir:
+            cache_file = Path(temporary_dir) / "cache.json"
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", cache_file),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+                patch.object(generate_video, "_coverr_empty_searches", set()),
+                patch.object(generate_video, "env", return_value="coverr-empty-cache-key"),
+                patch.object(generate_video.requests, "get", return_value=FreshResponse()) as request_get,
+            ):
+                generate_video._cache_put("coverr", query, 1920, 1080, [])
+                candidates = generate_video._coverr_video_search(query, 1920, 1080)
+
+        self.assertEqual([item["id"] for item in candidates], ["coverr:fresh-after-empty-cache"])
+        request_get.assert_called_once()
+
+    def test_coverr_empty_live_result_is_memoized_only_for_current_render(self):
+        class EmptyResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"hits": []}
+
+        query = "rare empty query current-render memoization"
+        with TemporaryDirectory() as temporary_dir:
+            cache_file = Path(temporary_dir) / "cache.json"
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", cache_file),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+                patch.object(generate_video, "_coverr_empty_searches", set()),
+                patch.object(generate_video, "env", return_value="coverr-empty-query-key"),
+                patch.object(generate_video.requests, "get", return_value=EmptyResponse()) as request_get,
+            ):
+                first = generate_video._coverr_video_search(query, 1920, 1080)
+                second = generate_video._coverr_video_search(query, 1920, 1080)
+
+        self.assertEqual(first, [])
+        self.assertEqual(second, [])
+        request_get.assert_called_once()
+        self.assertFalse(cache_file.exists(), "Empty Coverr results must not poison the persistent search cache")
+
     def test_coverr_search_fetches_a_second_page_when_first_page_is_sparse(self):
         class PageResponse:
             status_code = 200
