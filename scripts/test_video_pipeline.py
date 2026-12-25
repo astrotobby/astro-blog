@@ -645,6 +645,28 @@ class FootageBriefTests(unittest.TestCase):
         )
         self.assertEqual(variants, ["developer laptop", "laptop", "technology"])
 
+    def test_coverr_search_strips_truncated_scene_style_suffixes(self):
+        broll = (
+            "red carpet arrivals and press photographers over-the-shoulder action, "
+            "hands interacting with tec"
+        )
+        fallback = (
+            "film awards ceremony and trophy stage over-the-shoulder action, "
+            "hands interacting with technolog"
+        )
+        self.assertEqual(generate_video._coverr_search_query(broll), "press photographers")
+        self.assertEqual(generate_video._coverr_search_query(fallback), "trophy stage")
+        self.assertEqual(
+            generate_video._coverr_search_variants(broll, fallback),
+            ["press photographers", "photographers", "ceremony"],
+        )
+        self.assertEqual(
+            generate_video._coverr_search_query(
+                "film production set with camera crew over-the-shoulder action, hands interacting with technolog"
+            ),
+            "set crew",
+        )
+
     def test_stock_video_search_uses_story_context_fallback_queries(self):
         candidate = {
             "id": "coverr:story-context-film",

@@ -97,6 +97,12 @@ _COVERR_QUERY_NOISE = {
     "motion", "action", "visible", "crisp", "clean", "premium", "editorial",
     "photorealistic", "realistic", "footage", "video", "scene", "hands",
     "interacting", "environment", "high", "energy", "deliberate", "confident", "over", "shoulder",
+    # Strip the descriptive tails appended by the scene planner. Some prompts are
+    # length-bounded and end mid-word (for example, "technolog"), which otherwise
+    # becomes the final Coverr search token and hides the actual subject.
+    "readable", "interface", "detail", "screen", "establishing", "dynamic",
+    "blur", "collaboration", "desk", "hand", "tec", "techno",
+    "technol", "technolo", "technolog",
     "the", "and", "for", "with", "from", "into", "that", "this", "about",
     "after", "before", "amid", "following", "allegedly", "reportedly",
     "says", "said", "claim", "claims", "according", "announces", "announced",
