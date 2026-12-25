@@ -658,7 +658,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(generate_video._coverr_search_query(fallback), "trophy stage")
         self.assertEqual(
             generate_video._coverr_search_variants(broll, fallback),
-            ["press photographers", "photographers", "awards"],
+            ["press photographers", "photographers", "ceremony"],
         )
         self.assertEqual(
             generate_video._coverr_search_query(
