@@ -204,8 +204,14 @@ def publish_time(channel,slot,target_date=None,now=None):
     return local.astimezone(timezone.utc).replace(microsecond=0)
 
 
-def make_job_id(channel,slot,target):
-    return f"{target.astimezone(EAT):%Y%m%d}_{channel}_{slot.replace(':','')}"
+def make_job_id(channel,slot,target,quality_check_only=False,run_id=""):
+    base=f"{target.astimezone(EAT):%Y%m%d}_{channel}_{slot.replace(':','')}"
+    if not quality_check_only:
+        return base
+    token=re.sub(r"[^A-Za-z0-9_-]+","-",str(run_id or "").strip()).strip("-_")
+    if not token:
+        token="local-"+datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    return f"qa_{token}_{base}"
 
 def configure_reliable_longform_render(cfg):
     """Select the deterministic zero-GPU long-form renderer.
@@ -3309,10 +3315,15 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         raise ValueError("--publish-now cannot be combined with --dry-run")
     if quality_check_only and (dry_run or publish_now):
         raise ValueError("--quality-check-only requires upload mode and cannot be combined with --publish-now")
-    target=publish_time(channel,slot,target_date); key=make_job_id(channel,slot,target)
+    target=publish_time(channel,slot,target_date)
+    current_run_id=os.environ.get("GITHUB_RUN_ID","")
+    key=make_job_id(
+        channel,slot,target,
+        quality_check_only=quality_check_only,
+        run_id=current_run_id,
+    )
     ledger=load_ledger(); jobs=ledger.setdefault("jobs",{}); job=jobs.get(key)
     ledger["_active_job_id"] = key
-    current_run_id = os.environ.get("GITHUB_RUN_ID", "")
     if publish_now and job and str(job.get("status") or "").lower() != "failed":
         if str(job.get("workflow_run_id") or "") != current_run_id or not current_run_id:
             raise RuntimeError(
