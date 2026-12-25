@@ -43,6 +43,56 @@ def _strip_channel_brand_names(value: str) -> str:
     return re.sub(_CHANNEL_BRAND_PATTERN, "", str(value or ""))
 
 
+def compact_manus_prompt(prompt: str, max_chars: int = MAX_MANUS_PROMPT_CHARS) -> str:
+    """Compact source excerpts while preserving source identities and task instructions.
+
+    Manus Lite rejects prompts above its local character ceiling. Long reports are the
+    only part of the editorial prompt that may be shortened automatically: role
+    instructions, publisher labels, headlines, URLs, source IDs, and the requested
+    output contract remain intact. If the non-evidence content alone is too large,
+    return the original so create_task can fail closed rather than truncate narration
+    or instructions.
+    """
+    original = str(prompt or "")
+    limit = max(1, int(max_chars))
+    if len(original) <= limit:
+        return original
+
+    def _shrink_excerpt_labels(value: str, excerpt_limit: int) -> str:
+        label_pattern = re.compile(
+            r"(?P<label>(?:Evidence excerpt|Report excerpt|Expanded report excerpt):\\s*)"
+            r"(?P<excerpt>.*?)"
+            r"(?=\\n\\s*\\n(?:SOURCE S\\d+|INLINE SOURCE TEXT ENDS)|\\Z)",
+            re.IGNORECASE | re.DOTALL,
+        )
+        value = label_pattern.sub(
+            lambda match: (
+                match.group("label")
+                + re.sub(r"\\s+", " ", match.group("excerpt")).strip()[:excerpt_limit]
+            ),
+            value,
+        )
+
+        # Reviewer/revision prompts use compact single-line source rows:
+        # S1 | publisher | headline | excerpt. Preserve the first three fields.
+        def _shrink_source_row(match: re.Match[str]) -> str:
+            row = match.group(0)
+            fields = row.split("|", 3)
+            if len(fields) != 4 or not re.fullmatch(r"\\s*S\\d+\\s*", fields[0]):
+                return row
+            return "|".join(fields[:3]) + "|" + re.sub(r"\\s+", " ", fields[3]).strip()[:excerpt_limit]
+
+        return re.sub(r"(?m)^S\\d+\\s*\\|[^\\n]*$", _shrink_source_row, value)
+
+    # Reduce evidence excerpts progressively, stopping as soon as the complete
+    # prompt fits. A generous first pass preserves useful detail for most episodes.
+    for excerpt_limit in (720, 600, 520, 440, 360, 300, 240, 180, 120, 80):
+        compacted = _shrink_excerpt_labels(original, excerpt_limit)
+        if len(compacted) <= limit:
+            return compacted
+    return original
+
+
 class ManusPoolError(RuntimeError):
     """A Manus account, task, or output failed a production precondition."""
 
@@ -320,12 +370,20 @@ class ManusAccount:
         return active
 
     def create_task(self, title: str, prompt: str, schema: dict[str, Any]) -> str:
-        prompt_text = str(prompt or "")
+        original_prompt_text = str(prompt or "")
+        prompt_text = compact_manus_prompt(original_prompt_text)
+        if len(prompt_text) < len(original_prompt_text):
+            print(
+                f"{self.label}: compacted source evidence from "
+                f"{len(original_prompt_text)} to {len(prompt_text)} characters "
+                f"to fit the Manus Lite {MAX_MANUS_PROMPT_CHARS}-character ceiling.",
+                flush=True,
+            )
         if len(prompt_text) > MAX_MANUS_PROMPT_CHARS:
             raise ManusTaskRejected(
                 f"{self.label}: Manus task prompt is {len(prompt_text)} characters; "
-                f"local safety ceiling is {MAX_MANUS_PROMPT_CHARS}. Compact source context "
-                "before submission rather than sending a request that Manus will reject.",
+                f"local safety ceiling is {MAX_MANUS_PROMPT_CHARS}. Non-evidence prompt "
+                "content is too large to compact safely; task was not submitted.",
                 400,
             )
         payload = {
