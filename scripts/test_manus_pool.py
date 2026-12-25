@@ -246,7 +246,7 @@ class ManusPromptCompactionTests(unittest.TestCase):
             "Return JSON with supported_facts and core_story_facts.\n"
             "INLINE SOURCE TEXT BEGINS\n"
             + "\n\n".join(rows)
-            + "\n\nINLINE SOURCE TEXT ENDS\n"
+            + "\nINLINE SOURCE TEXT ENDS\n"
             "OUTPUT CONTRACT: return only valid JSON using the required schema."
         )
 
