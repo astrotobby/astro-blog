@@ -167,7 +167,7 @@ class PrivateQualityCheckPackageTests(unittest.TestCase):
         payload = self._payload()
         payload["package"]["narration"] = (
             " ".join(["documented"] * 750)
-            + "\\n\\n"
+            + "\n\n"
             + " ".join(["documented"] * 750)
         )
         with TemporaryDirectory() as folder:
