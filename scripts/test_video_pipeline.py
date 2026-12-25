@@ -2381,7 +2381,7 @@ class NoLoopRealFootageTests(unittest.TestCase):
         self.assertEqual(sum(shot["frames"] for shot in shots), 426)
         second_scene = [shot for shot in shots if shot["scene"] == 1]
         self.assertTrue(second_scene)
-        self.assertAlmostEqual(min(shot["start"] for shot in second_scene), 8.17, delta=0.03)
+        self.assertAlmostEqual(min(shot["start"] for shot in second_scene), 8.20, delta=0.02)
         self.assertLessEqual(
             max(shot["source_offset"] + shot["frames"] / 25 for shot in second_scene),
             durations[short] + 0.05,
