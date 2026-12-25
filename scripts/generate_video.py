@@ -77,6 +77,10 @@ OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
 _coverr_key_cursor = 0
 _coverr_blocked_key_fingerprints = set()
+# Empty searches are memoized only for the current render process. They are
+# deliberately not persisted: a later run must be able to retry a provider
+# query that may have been temporarily sparse or affected by an indexing delay.
+_coverr_empty_searches = set()
 
 def _coverr_api_keys():
     """Return configured Coverr accounts in stable order without logging credentials."""
@@ -790,24 +794,34 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         log("All Coverr keys returned an authorization/rate-limit response earlier in this run; skipping further calls")
         return []
     excluded_ids = {str(value) for value in (excluded_ids or set())}
+    cache_key = _cache_key("coverr", query, target_w, target_h)
+    if cache_key in _coverr_empty_searches:
+        log(f"Coverr empty search already checked in this render for {query!r}; skipping duplicate request")
+        return []
+
     cached = _cache_get("coverr", query, target_w, target_h)
     if cached is not None:
         cached_fresh = sum(
             1 for item in cached if item.get("id") not in excluded_ids
         )
-        cache_is_sufficient = (
+        # An empty cached list is a negative result, not a useful cache hit.
+        # Recheck it on the next production run; providers can temporarily return
+        # no results while their catalogue or API is updating.
+        cache_is_sufficient = bool(cached) and (
             not excluded_ids
             or cached_fresh >= COVERR_SPARSE_RESULT_THRESHOLD
-            or not cached
             or len(cached) >= COVERR_PAGE_SIZE * COVERR_MAX_SEARCH_PAGES
         )
         if cache_is_sufficient:
             log(f"Coverr cache hit for {query!r} ({cached_fresh} fresh candidates)")
             return cached
-        log(
-            f"Coverr cache for {query!r} has only {cached_fresh} fresh candidates; "
-            "expanding the search"
-        )
+        if cached:
+            log(
+                f"Coverr cache for {query!r} has only {cached_fresh} fresh candidates; "
+                "expanding the search"
+            )
+        else:
+            log(f"Coverr has an old empty cache entry for {query!r}; retrying the provider")
 
     start = _coverr_key_cursor % len(accounts)
     _coverr_key_cursor = (start + 1) % len(accounts)
@@ -936,7 +950,13 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
             continue
 
         ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
-        _cache_put("coverr", query, target_w, target_h, ranked)
+        if ranked:
+            _cache_put("coverr", query, target_w, target_h, ranked)
+        else:
+            # Do not write empty results to the cross-run cache. Remember the
+            # miss in memory so repeated scenes do not hammer the same endpoint
+            # during this render, while a future run can search it again.
+            _coverr_empty_searches.add(cache_key)
         log(
             f"Coverr {account_label} returned {len(ranked)} eligible free, "
             f"non-AI video(s) for {query!r} across up to {min(total_pages, COVERR_MAX_SEARCH_PAGES)} page(s)"
