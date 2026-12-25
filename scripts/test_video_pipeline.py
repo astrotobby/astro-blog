@@ -5,6 +5,7 @@ Run from the repository root:
 """
 import copy
 import json
+from datetime import datetime, timezone
 import os
 import sys
 import unittest
