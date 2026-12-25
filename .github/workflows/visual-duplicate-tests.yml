@@ -60,9 +60,20 @@ jobs:
           python-version: "3.12"
 
       - name: Install FFmpeg and minimal test dependencies
+        timeout-minutes: 10
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo timeout --signal=TERM 180s apt-get update -qq \
+              -o Acquire::Retries=2 \
+              -o Acquire::http::Timeout=25 \
+              -o Acquire::https::Timeout=25
+            sudo timeout --signal=TERM 480s apt-get install -y --no-install-recommends \
+              -o DPkg::Lock::Timeout=60 ffmpeg
+          fi
+          ffmpeg -version >/dev/null
+          ffprobe -version >/dev/null
           python -m pip install --disable-pip-version-check requests PyYAML Pillow
 
       - name: Compile changed visual pipeline modules

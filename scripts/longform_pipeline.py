@@ -3274,7 +3274,7 @@ def load_private_quality_check_package(package_path, channel):
         raise RuntimeError("Private QA package requires a title, description, and at least ten tags")
     if strip_video_brand_names(title) != title or strip_video_brand_names(description) != description:
         raise RuntimeError("Private QA title or description contains creator/channel branding")
-    if strip_video_brand_names(narration) != narration:
+    if VIDEO_BRAND_NAME_PATTERN.search(narration):
         raise RuntimeError("Private QA narration contains creator/channel branding")
     words = narration_word_count(narration)
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
