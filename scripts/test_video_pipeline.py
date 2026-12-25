@@ -89,6 +89,27 @@ class ManusEngagementReviewTests(unittest.TestCase):
         self.assertIn("repeated_ideas", schema["required"])
 
 
+class LongformJobIdIsolationTests(unittest.TestCase):
+    def test_private_qa_job_id_does_not_claim_real_scheduled_slot(self):
+        target = datetime(2026, 12, 26, 7, 0, tzinfo=timezone.utc)
+        production = longform_pipeline.make_job_id("astrotobby", "10:00", target)
+        qa = longform_pipeline.make_job_id(
+            "astrotobby", "10:00", target,
+            quality_check_only=True, run_id="51741774962",
+        )
+        self.assertEqual(production, "20261226_astrotobby_1000")
+        self.assertEqual(qa, "qa_51741774962_20261226_astrotobby_1000")
+        self.assertNotEqual(qa, production)
+
+    def test_private_qa_without_github_run_id_still_gets_distinct_namespace(self):
+        target = datetime(2026, 12, 26, 7, 0, tzinfo=timezone.utc)
+        qa = longform_pipeline.make_job_id(
+            "astrotobby", "10:00", target, quality_check_only=True
+        )
+        self.assertTrue(qa.startswith("qa_local-"))
+        self.assertIn("_20261226_astrotobby_1000", qa)
+
+
 class LongformDurationGateTests(unittest.TestCase):
     def test_exactly_ten_minutes_passes(self):
         self.assertEqual(longform_pipeline.validate_longform_duration(600), 600)
