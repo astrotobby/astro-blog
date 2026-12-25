@@ -4,6 +4,7 @@ Run from the repository root:
     python3 -m unittest scripts/test_video_pipeline.py
 """
 import copy
+import hashlib
 import json
 from datetime import datetime, timezone
 import os
@@ -787,6 +788,104 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn(
             "film production camera set",
             [call.args[0] for call in coverr_search.call_args_list],
+        )
+
+    def test_coverr_uses_unique_cached_candidates_after_both_keys_are_blocked(self):
+        keys = {"COVERR_API_KEY": "coverr-blocked-one", "COVERR_API_KEY_2": "coverr-blocked-two"}
+        blocked = {
+            hashlib.sha256(value.encode("utf-8")).hexdigest()
+            for value in keys.values()
+        }
+        cached = [
+            {"id": "coverr:already-used", "provider": "Coverr", "url": "https://cdn.test/used.mp4"},
+            {"id": "coverr:still-fresh", "provider": "Coverr", "url": "https://cdn.test/fresh.mp4"},
+        ]
+        with (
+            patch.object(generate_video, "_search_cache", None),
+            patch.object(generate_video, "_coverr_empty_searches", set()),
+            patch.object(generate_video, "_coverr_blocked_key_fingerprints", blocked),
+            patch.object(generate_video, "_coverr_request_counts", {}),
+            patch.object(generate_video, "env", side_effect=lambda name, default=None: keys.get(name, default)),
+            patch.object(generate_video, "_cache_get", return_value=cached),
+            patch.object(generate_video, "requests") as requests_mock,
+        ):
+            result = generate_video._coverr_video_search(
+                "premiere", 1920, 1080, excluded_ids={"coverr:already-used"}
+            )
+
+        self.assertEqual([item["id"] for item in result], ["coverr:still-fresh"])
+        requests_mock.get.assert_not_called()
+
+    def test_coverr_keeps_fresh_cache_when_provider_returns_403(self):
+        class Forbidden:
+            status_code = 403
+
+        keys = {"COVERR_API_KEY": "coverr-forbidden-one", "COVERR_API_KEY_2": "coverr-forbidden-two"}
+        cached = [
+            {"id": "coverr:historical", "provider": "Coverr", "url": "https://cdn.test/old.mp4"},
+            {"id": "coverr:cached-fresh", "provider": "Coverr", "url": "https://cdn.test/fresh.mp4"},
+        ]
+        with (
+            patch.object(generate_video, "_search_cache", None),
+            patch.object(generate_video, "_coverr_key_cursor", 0),
+            patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+            patch.object(generate_video, "_coverr_request_counts", {}),
+            patch.object(generate_video, "_coverr_empty_searches", set()),
+            patch.object(generate_video, "env", side_effect=lambda name, default=None: keys.get(name, default)),
+            patch.object(generate_video, "_cache_get", return_value=cached),
+            patch.object(generate_video.requests, "get", return_value=Forbidden()) as request_get,
+        ):
+            result = generate_video._coverr_video_search(
+                "premiere", 1920, 1080, excluded_ids={"coverr:historical"}
+            )
+
+        self.assertEqual([item["id"] for item in result], ["coverr:cached-fresh"])
+        self.assertEqual(request_get.call_count, 2)
+
+    def test_coverr_per_key_request_budget_uses_the_other_key(self):
+        class Success:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "hits": [{
+                        "id": "budget-fallback",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 12,
+                        "urls": {"mp4_download": "https://cdn.test/budget-fallback.mp4"},
+                    }]
+                }
+
+        values = {
+            "COVERR_API_KEY": "budget-first-key",
+            "COVERR_API_KEY_2": "budget-second-key",
+        }
+        first_fingerprint = hashlib.sha256(values["COVERR_API_KEY"].encode("utf-8")).hexdigest()
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+                patch.object(
+                    generate_video, "_coverr_request_counts",
+                    {first_fingerprint: generate_video.COVERR_MAX_REQUESTS_PER_KEY_PER_RUN},
+                ),
+                patch.object(generate_video, "_coverr_empty_searches", set()),
+                patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+                patch.object(generate_video.requests, "get", return_value=Success()) as request_get,
+            ):
+                result = generate_video._coverr_video_search("budgeted query", 1920, 1080)
+
+        self.assertEqual([item["id"] for item in result], ["coverr:budget-fallback"])
+        self.assertEqual(request_get.call_count, 1)
+        self.assertEqual(
+            request_get.call_args.kwargs["headers"]["x-api-key"],
+            "budget-second-key",
         )
 
     def test_coverr_search_uses_free_non_ai_api_filter_and_caches_results(self):
