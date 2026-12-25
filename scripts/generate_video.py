@@ -61,7 +61,7 @@ COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
 COVERR_SPARSE_RESULT_THRESHOLD = 8
 FOOTAGE_MIN_UNIQUE_CANDIDATES = 8
-FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 1
+FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 4
 POLLINATIONS_TIMEOUT_SECONDS = 12
 POLLINATIONS_ATTEMPTS = 2
 OPENVERSE_IMAGES_URL = "https://api.openverse.org/v1/images/"
@@ -2855,19 +2855,128 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
             raise RuntimeError(f"Scene {index + 1} has an invalid duration.")
 
         asset_path = Path(asset)
-        source_duration = 0.0
         if strict_real_footage:
             if asset_path.suffix.lower() != ".mp4":
                 raise RuntimeError(
                     f"Real-footage gate: scene {index + 1} is not an MP4 video source."
                 )
-            source_duration = ffprobe_duration(asset_path)
-            if source_duration + 0.05 < scene_duration:
+
+            # A scene may have more than one independently sourced, motion-checked
+            # shot. The downloader already rejects reused IDs and the caller checks
+            # each alternate against the global perceptual-history registry. Use
+            # those validated alternate clips to cover long narration windows rather
+            # than requiring the primary stock clip to contain the whole scene.
+            source_specs = []
+            seen_paths = set()
+            for label, candidate_path in (
+                ("primary", asset_path),
+                ("alternate", Path(meta.get("alt")) if meta.get("alt") else None),
+            ):
+                if candidate_path is None:
+                    continue
+                candidate_path = Path(candidate_path)
+                key = str(candidate_path.resolve())
+                if key in seen_paths or candidate_path.suffix.lower() != ".mp4":
+                    continue
+                if label == "alternate" and not candidate_path.is_file():
+                    continue
+                duration = ffprobe_duration(candidate_path)
+                if duration <= 0.25:
+                    if label == "primary":
+                        raise RuntimeError(
+                            f"Real-footage gate: scene {index + 1} has an invalid primary clip duration."
+                        )
+                    continue
+                source_specs.append((candidate_path, duration, label))
+                seen_paths.add(key)
+
+            total_available = sum(item[1] for item in source_specs)
+            if total_available + 0.05 < scene_duration:
+                primary_duration = source_specs[0][1] if source_specs else 0.0
+                if len(source_specs) <= 1:
+                    raise RuntimeError(
+                        f"Real-footage gate: scene {index + 1} needs {scene_duration:.2f}s "
+                        f"of unique footage but its source is only {primary_duration:.2f}s; "
+                        "refusing to loop, freeze, or repeat footage."
+                    )
+                alternate_durations = ", ".join(
+                    f"{label}={duration:.2f}s" for _path, duration, label in source_specs
+                )
                 raise RuntimeError(
                     f"Real-footage gate: scene {index + 1} needs {scene_duration:.2f}s "
-                    f"of unique footage but its source is only {source_duration:.2f}s; "
+                    f"of unique footage but its distinct clips provide only "
+                    f"{total_available:.2f}s ({alternate_durations}); "
                     "refusing to loop, freeze, or repeat footage."
                 )
+
+            # Allocate each scene across the available distinct clips as evenly as
+            # possible. If one clip is short, the remaining clip(s) take the balance.
+            # Every clip's source offsets advance monotonically and are never reused.
+            remaining_scene = scene_duration
+            timeline_cursor = float(start)
+            shot_number = 0
+            for source_index, (source_path, source_duration, source_label) in enumerate(source_specs):
+                future_capacity = sum(
+                    spec[1] for spec in source_specs[source_index + 1:]
+                )
+                minimum_needed_here = max(0.0, remaining_scene - future_capacity)
+                ideal_share = remaining_scene / max(1, len(source_specs) - source_index)
+                allocation = min(
+                    source_duration,
+                    max(minimum_needed_here, ideal_share),
+                )
+                if source_index == len(source_specs) - 1:
+                    allocation = remaining_scene
+                if allocation <= 0:
+                    continue
+                if allocation > source_duration + 0.05:
+                    raise RuntimeError(
+                        f"Real-footage gate: scene {index + 1} could not allocate enough "
+                        "distinct source time without replaying footage."
+                    )
+
+                target = 1.7 if meta.get("scene_type") == "HOOK" else shot_seconds
+                pieces = max(1, int(math.ceil(allocation / max(target, 0.2))))
+                step = allocation / pieces
+                for local_shot in range(pieces):
+                    shot_duration = step
+                    source_offset = local_shot * step
+                    if source_offset + shot_duration > source_duration + 0.05:
+                        raise RuntimeError(
+                            f"Real-footage gate: scene {index + 1} shot would exceed "
+                            f"its {source_label} source; refusing to loop or replay footage."
+                        )
+                    if index == 0 and shot_number == 0:
+                        motion = "punch"
+                    else:
+                        motion = MOTIONS[(index * 2 + shot_number) % len(MOTIONS)]
+                    shot_start = timeline_cursor
+                    shot_end = shot_start + shot_duration
+                    shots.append({
+                        "scene": index,
+                        "shot": shot_number,
+                        "asset": source_path,
+                        "motion": motion,
+                        "start": shot_start,
+                        "end": shot_end,
+                        "source_offset": source_offset,
+                    })
+                    timeline_cursor = shot_end
+                    shot_number += 1
+
+                remaining_scene -= allocation
+
+            if remaining_scene > 0.05:
+                raise RuntimeError(
+                    f"Real-footage gate: scene {index + 1} is short by "
+                    f"{remaining_scene:.2f}s after using all distinct source clips."
+                )
+            if len(source_specs) > 1:
+                log(
+                    f"scene {index + 1}: covered {scene_duration:.2f}s with "
+                    f"{len(source_specs)} distinct moving clips; no source interval repeated"
+                )
+            continue
 
         target = 1.7 if meta.get("scene_type") == "HOOK" else shot_seconds
         pieces = max(1, int(round(scene_duration / target)))
@@ -2896,8 +3005,8 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
                 "start": start + j * step, "end": start + (j + 1) * step,
             }
             if strict_real_footage:
-                # Partition each unique source clip into adjacent, non-overlapping
-                # intervals. Every source frame is used at most once in this scene.
+                # Retained for compatibility with callers toggling the gate between
+                # planning and encoding; strict planning above always includes offsets.
                 shot["source_offset"] = j * step
             shots.append(shot)
 
