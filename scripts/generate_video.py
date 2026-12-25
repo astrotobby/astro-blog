@@ -2879,10 +2879,142 @@ def _motion_filter(kind, width, height, duration):
             f"crop={width}:{height}:x='{x}':y='{y}'")
 
 
+def _rebalance_scene_windows_to_unique_footage(
+    scene_assets, windows, max_boundary_shift=0.5
+):
+    """Move narration cut boundaries slightly when a unique clip is marginally short.
+
+    This preserves the complete timeline and every source frame. A scene may borrow
+    time from another scene only when that donor has validated unused footage. Each
+    narration boundary can move by at most max_boundary_shift seconds; if the
+    available footage cannot cover the full timeline within that limit, the original
+    windows are returned and the strict planner raises its normal source-duration error.
+    """
+    if len(scene_assets) != len(windows):
+        raise ValueError("Scene assets and narration windows must have the same length.")
+    if not windows or max_boundary_shift <= 0:
+        return windows, {}
+
+    planned_durations = [max(0.0, float(end) - float(start)) for start, end in windows]
+    capacities = []
+    duration_cache = {}
+
+    for asset, meta in scene_assets:
+        candidates = [("primary", Path(asset))]
+        alternate = (meta or {}).get("alt")
+        if alternate:
+            candidates.append(("alternate", Path(alternate)))
+
+        total = 0.0
+        primary_valid = False
+        seen = set()
+        for label, candidate in candidates:
+            key = str(candidate.resolve())
+            if key in seen or candidate.suffix.lower() != ".mp4":
+                continue
+            if label == "alternate" and not candidate.is_file():
+                continue
+            seen.add(key)
+            duration = ffprobe_duration(candidate)
+            duration_cache[key] = duration
+            if duration <= 0.25:
+                if label == "primary":
+                    primary_valid = False
+                    break
+                continue
+            if label == "primary":
+                primary_valid = True
+            total += duration
+
+        # Leave 20ms of encoder/stream-duration headroom. The strict allocator
+        # itself retains its independent 50ms tolerance.
+        capacities.append(total + 0.02 if primary_valid else 0.0)
+
+    offsets = [0.0] * (len(windows) + 1)
+    epsilon = 0.005
+
+    # Fix the most constrained scenes first, taking time from the nearest donor
+    # with enough unused source footage. Moving the boundaries between two scenes
+    # changes only those cut points; narration and total runtime remain continuous.
+    constrained = sorted(
+        range(len(windows)),
+        key=lambda index: capacities[index] - planned_durations[index],
+    )
+    for index in constrained:
+        remaining = max(0.0, planned_durations[index] - capacities[index])
+        if remaining <= epsilon:
+            continue
+
+        donors = sorted(
+            (candidate for candidate in range(len(windows)) if candidate != index),
+            key=lambda candidate: (
+                abs(candidate - index),
+                -(capacities[candidate] - planned_durations[candidate]),
+            ),
+        )
+        for donor in donors:
+            spare = capacities[donor] - planned_durations[donor]
+            if spare <= epsilon:
+                continue
+
+            left, right = sorted((index, donor))
+            boundary_indexes = range(left + 1, right + 1)
+            direction = 1.0 if donor < index else -1.0
+            if direction > 0:
+                boundary_room = min(
+                    (max_boundary_shift - offsets[k] for k in boundary_indexes),
+                    default=max_boundary_shift,
+                )
+            else:
+                boundary_room = min(
+                    (max_boundary_shift + offsets[k] for k in boundary_indexes),
+                    default=max_boundary_shift,
+                )
+            transfer = min(remaining, spare, max(0.0, boundary_room))
+            if transfer <= epsilon:
+                continue
+
+            planned_durations[index] -= transfer
+            planned_durations[donor] += transfer
+            for boundary_index in boundary_indexes:
+                offsets[boundary_index] += direction * transfer
+            remaining -= transfer
+            if remaining <= epsilon:
+                break
+
+        if remaining > epsilon:
+            log(
+                f"Strict footage timing could not rebalance scene {index + 1}: "
+                f"{remaining:.2f}s still unavailable within "
+                f"{max_boundary_shift:.2f}s boundary tolerance"
+            )
+            return windows, duration_cache
+
+    if not any(abs(offset) > epsilon for offset in offsets):
+        return windows, duration_cache
+
+    adjusted = [
+        (float(start) + offsets[index], float(end) + offsets[index + 1])
+        for index, (start, end) in enumerate(windows)
+    ]
+    max_shift = max(abs(offset) for offset in offsets)
+    log(
+        f"Adjusted narration cut boundaries by at most {max_shift:.2f}s "
+        "to fit validated unique footage; no clip was stretched, looped, or repeated"
+    )
+    return adjusted, duration_cache
+
+
 def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
     """Split scenes into editorial shots without repeating or looping real footage."""
     shot_seconds = float(cfg.get("video", {}).get("shot_seconds", 2.6))
     strict_real_footage = _longform_motion_required()
+    duration_cache = {}
+    if strict_real_footage:
+        windows, duration_cache = _rebalance_scene_windows_to_unique_footage(
+            scene_assets, windows,
+            max_boundary_shift=float(cfg.get("video", {}).get("max_narration_cut_shift", 0.5)),
+        )
     shots = []
     for index, ((asset, meta), (start, end)) in enumerate(zip(scene_assets, windows)):
         scene_duration = max(0.0, float(end) - float(start))
@@ -2915,7 +3047,9 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
                     continue
                 if label == "alternate" and not candidate_path.is_file():
                     continue
-                duration = ffprobe_duration(candidate_path)
+                duration = duration_cache.get(str(candidate_path.resolve()))
+                if duration is None:
+                    duration = ffprobe_duration(candidate_path)
                 if duration <= 0.25:
                     if label == "primary":
                         raise RuntimeError(
