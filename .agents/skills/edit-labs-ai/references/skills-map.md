@@ -20,6 +20,11 @@ the existing Astro Tobby / AI-GEMS pipeline.
 | `colagem-camadas` | Registered layers explain a physical mechanism | Proposal only; not a long-form footage source | Opt-in short-form |
 | `time-motion` | Parallel reference, motion, inset and sound briefs; one review pass | Plan-only until InVideo is connected | Optional |
 
+## Optional research tools from the subscription-replacement stack
+
+- SearXNG may broaden discovery through an owner-operated instance; it does not supply facts or count as an independent publisher.
+- Firecrawl may recover clean full-text Markdown when direct publisher extraction and Jina Reader fail. Its title and publication metadata are checked before the text reaches the evidence bundle.
+- Leave both disabled unless their endpoint/configuration is deliberately supplied. Do not add their results to an episode as a source without passing the normal publisher-level checks.
 ## Production contracts
 
 ### Strict long-form YouTube
