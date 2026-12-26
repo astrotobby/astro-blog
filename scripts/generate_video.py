@@ -37,6 +37,7 @@ from pathlib import Path
 import requests
 
 from common import OUT, ROOT, STATE, env, load_config, log, read_json, write_json
+from editorial_pacing import sentence_aware_word_slices
 
 
 MUSIC_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".flac"}
@@ -2816,34 +2817,36 @@ def fetch_scene_assets(script, cfg, variant):
 # ---------- 3. Scene assembly ----------
 
 def scene_windows(words, narration, count, total_duration):
-    """Start/end seconds for each scene, locked to when its words are spoken.
+    """Map sentence-aware narration segments onto the aligned word timestamps.
 
-    build_script.py splits the narration into `count` equal word-count segments and
-    writes one footage brief per segment. Cutting at the moment the first word of
-    each segment is voiced keeps every clip on screen while its idea is being said.
-    Without timings (rare) the cuts fall back to an even split.
+    The exact same word-index slices drive build_script._segment_narration, ensuring
+    every visual brief and the corresponding footage window cover the same thought.
     """
     if count <= 0:
         return []
-    script_words = (narration or "").split()
-    total_words = len(script_words)
+    slices = sentence_aware_word_slices(narration, count)
+    actual_count = len(slices)
+    if not actual_count:
+        return []
+    total_words = len((narration or "").split())
     if not words or not total_words:
-        step = total_duration / count
-        return [(i * step, (i + 1) * step) for i in range(count)]
-    base, remainder = divmod(total_words, count)
-    starts, index = [], 0
-    for i in range(count):
-        starts.append(index)
-        index += base + (1 if i < remainder else 0)
+        step = total_duration / actual_count
+        return [(i * step, (i + 1) * step) for i in range(actual_count)]
+
     times = [0.0]
-    for k in starts[1:]:
-        mapped = min(len(words) - 1, int(round(k * len(words) / total_words)))
-        # Cut a beat before the word lands; it reads as intentional editing.
+    for start_index, _end_index in slices[1:]:
+        mapped = min(
+            len(words) - 1,
+            int(round(start_index * len(words) / total_words)),
+        )
+        # Cut a beat before the first word of the new sentence/beat lands.
         times.append(max(times[-1] + 0.8, words[mapped]["start"] - 0.08))
     times.append(total_duration)
+
     windows = []
-    for i in range(count):
-        start, end = times[i], max(times[i + 1], times[i] + 0.5)
+    for index in range(actual_count):
+        start = times[index]
+        end = max(times[index + 1], start + 0.5)
         windows.append((start, min(end, total_duration)))
     return windows
 
