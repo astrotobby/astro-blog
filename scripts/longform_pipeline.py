@@ -1820,6 +1820,11 @@ def _compatible_chat_text(payload) -> str:
 
 def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt, system):
     """Try only model IDs already verified as free by the provider's live catalogue."""
+    try:
+        max_output_tokens = int(env("GATEWAY_MAX_OUTPUT_TOKENS", "6000"))
+    except (TypeError, ValueError):
+        max_output_tokens = 6000
+    max_output_tokens = max(512, min(max_output_tokens, 8192))
     for model_id in list(dict.fromkeys(model_ids))[:8]:
         try:
             response = requests.post(
@@ -1835,6 +1840,7 @@ def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt,
                         {"role": "system", "content": str(system or "")},
                         {"role": "user", "content": str(prompt or "")},
                     ],
+                    "max_tokens": max_output_tokens,
                 },
                 timeout=(10, 120),
             )
