@@ -1378,6 +1378,171 @@ def _free_gemini_model_ids(configured: str) -> list[str]:
             accepted.append(candidate)
     return accepted
 
+def _generate_with_manus_fallback(prompt, system, model, purpose="text-generation"):
+    """Use the funded Manus Lite pool as the first fallback after Gemini.
+
+    A deterministic task key lets resumed runs reuse the same task. ManusPool owns
+    credit checks, task concurrency and ambiguous-submission protection.
+    """
+    if not manus_pool.ManusPool.is_configured():
+        return ""
+    try:
+        pool = manus_pool.ManusPool.from_env()
+        if pool is None:
+            return ""
+        eligible = pool._eligible_accounts()
+        if not eligible:
+            log("Manus fallback has no idle account with spendable credits; continuing to the next provider.")
+            return ""
+        account = eligible[-1]
+        request_text = (
+            "ROLE: SOURCE-GROUNDED LONG-FORM PRODUCTION ASSISTANT. Follow the system "
+            "instructions and user request exactly. Use only supplied evidence; never invent "
+            "facts, quotes, dates, figures or causal claims. Do not browse or call tools.\n\n"
+            f"SYSTEM INSTRUCTIONS:\n{system}\n\n"
+            f"USER REQUEST:\n{prompt}\n\n"
+            "Return one JSON object with a single string property named text. Put the complete "
+            "requested output in text, with no Markdown code fence."
+        )
+        request_text = manus_pool.compact_manus_prompt(request_text)
+        if len(request_text) > manus_pool.MAX_MANUS_PROMPT_CHARS:
+            log(
+                f"Manus fallback skipped: prompt remains {len(request_text)} characters "
+                f"after evidence compaction (limit {manus_pool.MAX_MANUS_PROMPT_CHARS})."
+            )
+            return ""
+        task_digest = hashlib.sha256(
+            (str(purpose) + "\0" + str(model) + "\0" + str(system) + "\0" + str(prompt)).encode("utf-8")
+        ).hexdigest()[:40]
+        task_key = f"generic-fallback:{purpose}:{task_digest}"
+        schema = {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": False,
+        }
+        result = pool._run_task(
+            account.account_number,
+            task_key,
+            f"Long-form provider fallback | {str(purpose)[:55]}",
+            request_text,
+            schema,
+        )
+        output = re.sub(r"\s+", " ", str(result.get("text") or "")).strip()
+        if not output:
+            raise manus_pool.ManusPoolError("Manus returned an empty text completion")
+        log(
+            f"Manus fallback completed on account-{account.account_number} "
+            f"({len(request_text)} prompt characters)."
+        )
+        return output
+    except Exception as exc:
+        detail = re.sub(r"(?i)(?:sk-|manus)[A-Za-z0-9_\-]{12,}", "[REDACTED]", str(exc))[:260]
+        log(f"Manus fallback unavailable ({type(exc).__name__}: {detail}); continuing to the next provider.")
+        return ""
+
+
+OPENROUTER_REQUEST_TIMEOUT = (
+    10,
+    max(45, min(int(os.environ.get("OPENROUTER_REQUEST_TIMEOUT", "180")), 600)),
+)
+
+
+def _openrouter_model_ids(configured: str) -> list[str]:
+    """Return ordered, unique OpenRouter model IDs from an explicit list."""
+    models = []
+    for value in str(configured or "").split(","):
+        model_id = value.strip()
+        if model_id and model_id not in models:
+            models.append(model_id)
+    return models
+
+
+def _generate_with_openrouter(prompt, system=""):
+    """Use OpenRouter after Manus; keep model choice and spend limits in repository vars."""
+    api_key = env("OPENROUTER_API_KEY")
+    if not api_key:
+        return ""
+    configured_models = env("OPENROUTER_FALLBACK_MODELS", "").strip()
+    if not configured_models:
+        configured_models = env("OPENROUTER_MODEL", "openrouter/auto").strip() + ",openrouter/free"
+    models = _openrouter_model_ids(configured_models)
+    if not models:
+        log("OpenRouter key is configured but no fallback model is enabled.")
+        return ""
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    timeout = OPENROUTER_REQUEST_TIMEOUT
+    for model_id in models[:4]:
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model_id,
+                        "messages": [
+                            {"role": "system", "content": str(system or "Follow the user's instructions exactly. Use only supplied evidence; do not invent facts.")},
+                            {"role": "user", "content": str(prompt)},
+                        ],
+                        "max_tokens": 11000,
+                        "temperature": 0.4,
+                    },
+                    timeout=timeout,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                choices = payload.get("choices") or []
+                message = (choices[0].get("message") or {}) if choices else {}
+                content = message.get("content", "")
+                if isinstance(content, list):
+                    output = "".join(
+                        str(part.get("text") or "")
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") in ("text", None)
+                    ).strip()
+                else:
+                    output = str(content or "").strip()
+                if not output:
+                    raise RuntimeError("OpenRouter returned an empty chat completion")
+                actual_model = str(payload.get("model") or model_id)
+                usage = payload.get("usage") or {}
+                tokens = usage.get("total_tokens")
+                suffix = f"; total_tokens={tokens}" if tokens is not None else ""
+                log(f"OpenRouter completed long-form text generation via {actual_model}{suffix}.")
+                return output
+            except requests.RequestException as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                retryable = status in (408, 425, 429, 500, 502, 503, 504) or status is None
+                if retryable and attempt == 0:
+                    retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
+                    try:
+                        delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 3.0
+                    except (TypeError, ValueError):
+                        delay = 3.0
+                    log(f"OpenRouter model {model_id} unavailable (HTTP {status or 'network'}); retrying once in {delay:.0f}s.")
+                    time_module.sleep(delay)
+                    continue
+                detail = ""
+                response_obj = getattr(exc, "response", None)
+                if response_obj is not None:
+                    try:
+                        detail = str((response_obj.json().get("error") or {}).get("message") or response_obj.text or "")
+                    except Exception:
+                        detail = str(getattr(response_obj, "text", "") or "")
+                detail = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[REDACTED]", detail)[:240]
+                log(f"OpenRouter model {model_id} failed (HTTP {status or 'network'}): {detail or type(exc).__name__}")
+                break
+            except Exception as exc:
+                detail = re.sub(r"(?i)(?:sk-or-v1-)[A-Fa-f0-9]{8,}", "[REDACTED]", str(exc))[:220]
+                log(f"OpenRouter model {model_id} failed ({type(exc).__name__}: {detail}); trying next route.")
+                break
+    return ""
+
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
@@ -1444,7 +1609,7 @@ def _generate_text(prompt,system,model):
             if status in (401,403,429,500,502,503,504) or status is None:
                 fallback_error=primary_error
                 if status in (401,403):
-                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to free providers")
+                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to Manus/OpenRouter/free fallbacks")
                 else:
                     for fallback_model in fallback_models:
                         log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
@@ -1454,6 +1619,14 @@ def _generate_text(prompt,system,model):
                             fallback_error=gemini_error
                             fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
                             log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
+                manus_output=_generate_with_manus_fallback(
+                    prompt, system, model, purpose="gemini-failure"
+                )
+                if manus_output:
+                    return manus_output
+                openrouter_output=_generate_with_openrouter(prompt,system)
+                if openrouter_output:
+                    return openrouter_output
                 opencode_output=_generate_with_free_opencode(prompt,system)
                 if opencode_output:
                     return opencode_output
@@ -1514,11 +1687,19 @@ def _generate_text(prompt,system,model):
 
     allow_claude_subscription=env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK","false").strip().lower()=="true"
     if not gemini_key:
+        manus_output=_generate_with_manus_fallback(
+            prompt, system, model, purpose="gemini-unconfigured"
+        )
+        if manus_output:
+            return manus_output
+        openrouter_output=_generate_with_openrouter(prompt,system)
+        if openrouter_output:
+            return openrouter_output
         free_output=_generate_with_free_opencode(prompt,system)
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini API is disabled by the zero-cost policy and all configured free OpenCode models failed; "
+            "Gemini is unavailable; zero-cost policy for Claude/Anthropic remains enforced, Manus and OpenRouter have no usable route, and all configured free OpenCode models failed; "
             "paid providers remain disabled."
         )
 
@@ -1823,53 +2004,57 @@ def revise_narrative_with_manus(
     )
     task_key = f"{channel}:{episode}:engagement-revision:v2:{int(revision)}"
 
-    compact_sources = []
-    for index, source in enumerate(sources[:5], 1):
-        excerpt = re.sub(
-            r"\s+", " ",
-            str(source.get("article_text") or source.get("summary") or ""),
-        ).strip()[:260]
-        compact_sources.append(
-            f"S{index} | {str(source.get('publisher') or 'Unknown')[:60]} | "
-            f"{str(source.get('title') or '')[:115]} | "
-            f"{str(source.get('url') or '')[:190]}\n{excerpt}"
-        )
     score_summary = ", ".join(
         f"{key}={float(review[key]):.1f}/10"
         for key in (*ENGAGEMENT_DIMENSIONS, "overall")
         if key in review
     )
     weaknesses = [
-        re.sub(r"\s+", " ", str(item)).strip()[:240]
-        for item in (review.get("weaknesses") or [])[:6]
+        re.sub(r"\s+", " ", str(item)).strip()[:180]
+        for item in (review.get("weaknesses") or [])[:5]
         if str(item).strip()
     ]
-    weakness_text = "\n".join(f"- {item}" for item in weaknesses) or "- Remove redundant thesis restatements and improve narrative progression."
-    prompt = (
-        "ROLE: SENIOR DOCUMENTARY SCRIPT EDITOR. Rewrite the complete narration below. "
-        "The last independent review found these specific weaknesses:\n"
-        f"{weakness_text}\n\n"
-        f"Scorecard: {score_summary}\n\n"
-        "MANDATORY REPETITION CONTROL:\n"
-        "- If the editor identifies a repeated thesis or repeated claim, keep one complete explanation "
-        "at its strongest point and DELETE every redundant restatement elsewhere.\n"
-        "- Do not paraphrase the same claim three ways. A later reference is allowed only when it adds "
-        "a new fact, consequence, cost, timeline, decision-maker or perspective not already explained.\n"
-        "- Give every story movement a distinct job. Before returning, check adjacent paragraphs for "
-        "the same contrast or central argument appearing more than once.\n"
-        "- Replace removed repetition only with supported, genuinely new details from different sources; "
-        "if no new evidence exists, shorten the script rather than padding.\n\n"
-        "Keep all factual claims traceable to the sources below. Do not invent names, numbers, dates, "
-        "quotes, motives or causal connections. Preserve uncertainty and competing accounts.\n"
-        "Start with the sharpest verified consequence, move through a clear story arc, and finish with "
-        "a specific payoff and what happens next. Use varied sentence rhythm and natural transitions.\n"
-        f"Produce {MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} spoken words. Keep the same factual story.\n"
-        "Return ONLY JSON with one property: narration. The narration must contain no headings, "
-        "lists, markdown, URLs, stage directions, channel identity, branding, greeting or sign-off.\n\n"
-        f"STORY: {lead.get('title')}\n\n"
-        f"COMPACT VERIFIED SOURCES:\n{chr(10).join(compact_sources)[:2200]}\n\n"
-        f"COMPLETE NARRATION TO REVISE:\n{narration}"
-    )
+    weakness_text = "\n".join(f"- {item}" for item in weaknesses) or "- Remove redundant restatements and strengthen progression."
+
+    # Keep the complete narration intact. Reduce supporting excerpts and instructions
+    # first so the Manus Lite character ceiling is not hit by editorial boilerplate.
+    prompt = ""
+    for source_count, excerpt_limit in ((4, 90), (3, 60), (2, 35), (1, 20), (0, 0)):
+        compact_sources = []
+        for index, source in enumerate(sources[:source_count], 1):
+            excerpt = re.sub(
+                r"\s+", " ",
+                str(source.get("article_text") or source.get("summary") or ""),
+            ).strip()[:excerpt_limit]
+            compact_sources.append(
+                f"S{index} | {str(source.get('publisher') or 'Unknown')[:35]} | "
+                f"{str(source.get('title') or '')[:75]} | "
+                f"{str(source.get('url') or '')[:120]} {excerpt}"
+            )
+        prompt = (
+            "ROLE: DOCUMENTARY SCRIPT EDITOR. Rewrite the complete narration. Fix these review findings. "
+            "MANDATORY REPETITION CONTROL: keep one complete explanation at its strongest point and DELETE every redundant restatement. "
+            "Remove repeated claims rather than paraphrasing them. Each movement must add a distinct fact, "
+            "consequence, decision, timeline or perspective. Replace deleted repetition only with supported "
+            "new details; otherwise shorten rather than pad. Preserve attribution and uncertainty. Use only "
+            "the supplied sources; never invent names, dates, numbers, quotations, motives or causal links. "
+            f"Keep {MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} spoken words. Return JSON with narration only; "
+            "no headings, lists, URLs, stage directions, branding or sign-off.\n"
+            f"STORY: {str(lead.get('title') or '')[:140]}\n"
+            f"SCORECARD: {score_summary}\n"
+            f"REQUIRED FIXES: {weakness_text}\n"
+            f"SOURCES: {chr(10).join(compact_sources)}\n"
+            f"COMPLETE NARRATION TO REVISE:\n{narration}"
+        )
+        prompt = manus_pool.compact_manus_prompt(prompt)
+        if len(prompt) <= manus_pool.MAX_MANUS_PROMPT_CHARS:
+            break
+    if len(prompt) > manus_pool.MAX_MANUS_PROMPT_CHARS:
+        log(
+            f"Manus revision skipped safely: complete narration plus minimum instructions is "
+            f"{len(prompt)} characters (limit {manus_pool.MAX_MANUS_PROMPT_CHARS})."
+        )
+        return None
     schema = {
         "type": "object",
         "properties": {"narration": {"type": "string"}},
@@ -1907,17 +2092,16 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
     eligible = pool._eligible_accounts()
     account = eligible[-1]
     evidence_rows = []
-    for index, source in enumerate(sources[:6], 1):
+    for index, source in enumerate(sources[:4], 1):
         excerpt = re.sub(
             r"\s+", " ",
             str(source.get("article_text") or source.get("summary") or ""),
-        ).strip()[:320]
+        ).strip()[:140]
         evidence_rows.append(
-            f"S{index} | {str(source.get('publisher') or 'Unknown')[:45]} | "
-            f"{str(source.get('title') or 'Untitled')[:100]} | "
-            f"{str(source.get('url') or '')[:150]}\n{excerpt}"
+            f"S{index} | {str(source.get('publisher') or 'Unknown')[:40]} | "
+            f"{str(source.get('title') or 'Untitled')[:75]} | {excerpt}"
         )
-    evidence = "\n".join(evidence_rows)[:2600]
+    evidence = "\n".join(evidence_rows)[:1400]
     episode_evidence_rows = []
     for index, source in enumerate(sources, 1):
         text_value = str(source.get("article_text") or source.get("summary") or "")
@@ -1967,8 +2151,14 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
         "Do not rewrite the narration. Do not browse or use tools. Return only the exact JSON schema.\n\n"
         f"STORY: {lead.get('title') or 'Untitled'}\n"
         f"SOURCES:\n{evidence}\n\n"
-        f"REVISED NARRATION:\n{str(narration or '')[:15000]}"
+        f"REVISED NARRATION:\n{str(narration or '')[:11200]}"
     )
+    prompt = manus_pool.compact_manus_prompt(prompt)
+    if len(prompt) > manus_pool.MAX_MANUS_PROMPT_CHARS:
+        raise manus_pool.ManusPoolError(
+            f"Manus review prompt remains {len(prompt)} characters after compaction; "
+            "review task was not submitted."
+        )
     result = pool._run_task(
         account.account_number,
         task_key,
