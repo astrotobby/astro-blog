@@ -161,6 +161,80 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertIn("Do not call tools", command[-1])
         self.assertEqual(run.call_args.kwargs["timeout"], pipeline.OPENCODE_REQUEST_TIMEOUT)
 
+    def test_openrouter_adapts_to_affordable_output_token_budget_after_http_402(self):
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+        }
+        error = pipeline.requests.Response()
+        error.status_code = 402
+        error._content = json.dumps({
+            "error": {
+                "message": (
+                    "This request requires more credits, or fewer max_tokens. "
+                    "You requested up to 11000 tokens, but can only afford 2232."
+                )
+            }
+        }).encode("utf-8")
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "provider/model-version",
+                "choices": [{"message": {"content": "Recovered text"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 2000},
+            },
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[error, success]) as post:
+                output = pipeline._generate_with_openrouter("user request", "system instructions")
+
+        self.assertEqual(output, "Recovered text")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["max_tokens"], 11000)
+        self.assertEqual(post.call_args_list[1].kwargs["json"]["max_tokens"], 2232)
+        self.assertEqual(
+            pipeline._openrouter_affordable_output_tokens(
+                "You requested 11,000 tokens, but can only afford 2,232."
+            ),
+            2232,
+        )
+
+    def test_openrouter_respects_configured_output_token_ceiling(self):
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+            "OPENROUTER_MAX_TOKENS": "2048",
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Bounded response"}, "finish_reason": "stop"}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response) as post:
+                output = pipeline._generate_with_openrouter("user request", "system instructions")
+        self.assertEqual(output, "Bounded response")
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 2048)
+
+    def test_manus_generic_fallback_normalizes_numbered_source_text_for_compaction(self):
+        raw = (
+            "ROLE: SCRIPT WRITER\n"
+            + "\n".join(
+                f"SOURCE {index}\nPublisher: Publisher {index}\n"
+                f"Headline: Verified headline {index}\n"
+                f"Text: " + (f"Evidence detail {index}. " * 260)
+                for index in range(1, 7)
+            )
+        )
+        normalized = pipeline._normalize_manus_fallback_source_labels(raw)
+        compacted = pipeline.manus_pool.compact_manus_prompt(normalized)
+        self.assertIn("SOURCE S1", compacted)
+        self.assertIn("SOURCE S6", compacted)
+        self.assertIn("Expanded report excerpt:", compacted)
+        self.assertLess(len(compacted), len(normalized))
+        self.assertLessEqual(len(compacted), pipeline.manus_pool.MAX_MANUS_PROMPT_CHARS)
+
     def test_openrouter_returns_chat_completion_and_uses_bearer_secret(self):
         values = {
             "OPENROUTER_API_KEY": "test-openrouter-key",
