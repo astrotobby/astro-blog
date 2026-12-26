@@ -2,8 +2,7 @@
 title: "Model 7 Breakthroughs Position Biology for Rapid AI-Driven Scientific Progress"
 description: "Anthropic's unreleased Model 7 is transforming biological research, sparking predictions that 2027 will see major AI breakthroughs in health and science."
 pubDate: 2026-12-27
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic biology laboratory research"
+image: "https://images.pexels.com/photos/8533018/pexels-photo-8533018.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, research, llm, tech-news]
 author: "Astro Tobby"
 ---
