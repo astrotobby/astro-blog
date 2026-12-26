@@ -235,6 +235,67 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertLess(len(compacted), len(normalized))
         self.assertLessEqual(len(compacted), pipeline.manus_pool.MAX_MANUS_PROMPT_CHARS)
 
+    def test_openrouter_is_accepted_when_manus_pool_is_exhausted(self):
+        narration = " ".join(["supported"] * 1500)
+        response = json.dumps({
+            "title": "A source-grounded technology story",
+            "description": "A short, accurate report.",
+            "tags": ["technology", "AI", "analysis", "software", "news", "research", "innovation", "explainer"],
+            "narration": narration,
+        })
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "LONGFORM_MODEL": "test-model",
+        }
+
+        class ExhaustedManusPool:
+            def _eligible_accounts(self):
+                raise pipeline.manus_pool.ManusPoolError(
+                    "At least one idle Manus account with spendable credits is required; found 0."
+                )
+            def generate_longform_package(self, *args, **kwargs):
+                raise pipeline.manus_pool.ManusPoolError(
+                    "At least one idle Manus account with spendable credits is required; found 0."
+                )
+
+        passing_review = {
+            "hook": 8.5, "story_arc": 8.5, "retention": 8.5, "pacing": 8.5,
+            "specificity": 8.5, "payoff": 8.5, "clarity": 8.5, "overall": 8.5,
+            "weaknesses": [],
+        }
+        lead = {
+            "title": "A corroborated technology story",
+            "url": "https://publisher.example/lead",
+        }
+        sources = [{
+            "title": f"Independent report {number}",
+            "publisher": f"Publisher {number}",
+            "url": f"https://publisher{number}.example/story",
+            "article_text": (
+                "The publisher documents the same lead story with verifiable details. " * 100
+            ),
+            "summary": "Independent corroborating coverage.",
+            "published_at": "2026-12-26T00:00:00Z",
+        } for number in range(1, 4)]
+
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.manus_pool.ManusPool, "is_configured", return_value=True):
+                with patch.object(pipeline.manus_pool.ManusPool, "from_env", return_value=ExhaustedManusPool()):
+                    with patch.object(pipeline, "_generate_text", return_value=response) as generate:
+                        with patch.object(
+                            pipeline, "review_narrative_engagement", return_value=passing_review
+                        ):
+                            package = pipeline.create_package("digital_nomad", lead, sources)
+
+        self.assertEqual(package["word_count"], 1500)
+        self.assertEqual(package["title"], "A source-grounded technology story")
+        generate.assert_called_once()
+
+    def test_openrouter_alone_satisfies_initial_text_provider_guard(self):
+        values = {"OPENROUTER_API_KEY": "test-openrouter-key"}
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            self.assertTrue(pipeline._has_text_provider_configured())
+
     def test_openrouter_returns_chat_completion_and_uses_bearer_secret(self):
         values = {
             "OPENROUTER_API_KEY": "test-openrouter-key",

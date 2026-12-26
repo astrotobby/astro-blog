@@ -2361,10 +2361,24 @@ def _is_manus_source_evidence_refusal(error: BaseException) -> bool:
     ))
 
 
+def _has_text_provider_configured():
+    """Recognize every provider used by _generate_text, including OpenRouter."""
+    return any(
+        env(name)
+        for name in (
+            "GEMINI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "FREELLMAPI_API_KEY",
+            "OPENCODE_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+        )
+    )
+
+
 def create_package(channel,lead,sources):
     if not (
-        env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
-        or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")
+        _has_text_provider_configured()
         or manus_pool.ManusPool.is_configured()
     ):
         raise RuntimeError(
@@ -2462,8 +2476,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 f"Manus Lite pool unavailable or below its credit reserve "
                 f"({type(exc).__name__}: {str(exc)[:240]}); falling back to the configured free text provider"
             )
-            if not (env("GEMINI_API_KEY") or env("OPENCODE_API_KEY")
-                    or env("CLAUDE_CODE_OAUTH_TOKEN") or env("ANTHROPIC_API_KEY")):
+            if not _has_text_provider_configured():
                 raise
             raw = _generate_text(prompt, system, model)
     else:
@@ -2519,16 +2532,24 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             review = initial_manus_review
             log("Using Manus account 4's independent retention and source-support review")
         else:
+            review = None
             if manus_client is not None:
-                review = review_narrative_with_manus(
-                    manus_client,
-                    channel,
-                    lead,
-                    sources,
-                    narration,
-                    revision,
-                )
-            else:
+                try:
+                    review = review_narrative_with_manus(
+                        manus_client,
+                        channel,
+                        lead,
+                        sources,
+                        narration,
+                        revision,
+                    )
+                except manus_pool.ManusPoolError as exc:
+                    log(
+                        f"Manus engagement review {revision} unavailable "
+                        f"({type(exc).__name__}: {str(exc)[:180]}); "
+                        "using the configured free text provider."
+                    )
+            if review is None:
                 review = review_narrative_engagement(
                     narration, lead["title"], model, system
                 )
