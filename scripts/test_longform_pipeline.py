@@ -166,6 +166,7 @@ class LLMAuthenticationTests(unittest.TestCase):
             "OPENROUTER_API_KEY": "test-openrouter-key",
             "OPENROUTER_MODEL": "openrouter/auto",
             "OPENROUTER_FALLBACK_MODELS": "",
+            "OPENROUTER_MAX_TOKENS": "4096",
         }
         error = pipeline.requests.Response()
         error.status_code = 402
@@ -191,7 +192,7 @@ class LLMAuthenticationTests(unittest.TestCase):
 
         self.assertEqual(output, "Recovered text")
         self.assertEqual(post.call_count, 2)
-        self.assertEqual(post.call_args_list[0].kwargs["json"]["max_tokens"], 11000)
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["max_tokens"], 4096)
         self.assertEqual(post.call_args_list[1].kwargs["json"]["max_tokens"], 2232)
         self.assertEqual(
             pipeline._openrouter_affordable_output_tokens(
@@ -356,6 +357,7 @@ class LLMAuthenticationTests(unittest.TestCase):
             "OPENROUTER_API_KEY": "test-openrouter-key",
             "OPENROUTER_MODEL": "openrouter/auto",
             "OPENROUTER_FALLBACK_MODELS": "",
+            "ALLOW_PAID_OPENROUTER_FALLBACK": "true",
         }
         response = SimpleNamespace(
             raise_for_status=lambda: None,
