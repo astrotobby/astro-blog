@@ -161,6 +161,84 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertIn("Do not call tools", command[-1])
         self.assertEqual(run.call_args.kwargs["timeout"], pipeline.OPENCODE_REQUEST_TIMEOUT)
 
+    def test_openrouter_returns_chat_completion_and_uses_bearer_secret(self):
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "provider/model-version",
+                "choices": [{"message": {"content": "OpenRouter long-form text"}}],
+                "usage": {"total_tokens": 123},
+            },
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response) as post:
+                output = pipeline._generate_with_openrouter("user request", "system instructions")
+        self.assertEqual(output, "OpenRouter long-form text")
+        self.assertEqual(post.call_args.args[0], "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-openrouter-key")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "openrouter/auto")
+        self.assertEqual(post.call_args.kwargs["json"]["messages"][0]["content"], "system instructions")
+
+    def test_manus_failure_routes_to_openrouter_before_opencode(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+            "GEMINI_FALLBACK_MODELS": "",
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+        }
+        gemini_error = pipeline.requests.Response()
+        gemini_error.status_code = 401
+        openrouter_success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "OpenRouter fallback text"}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[gemini_error, openrouter_success]):
+                with patch.object(pipeline, "_generate_with_manus_fallback", return_value="") as manus:
+                    with patch.object(pipeline, "_generate_with_free_opencode") as opencode:
+                        output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "OpenRouter fallback text")
+        manus.assert_called_once()
+        opencode.assert_not_called()
+
+    def test_openrouter_failure_continues_to_free_opencode(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+            "GEMINI_FALLBACK_MODELS": "",
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+        }
+        gemini_error = pipeline.requests.Response()
+        gemini_error.status_code = 401
+        openrouter_error = pipeline.requests.Response()
+        openrouter_error.status_code = 401
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[gemini_error, openrouter_error]):
+                with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
+                    with patch.object(pipeline, "_generate_with_free_opencode", return_value="Free fallback") as opencode:
+                        output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "Free fallback")
+        opencode.assert_called_once_with("prompt", "system")
+
+    def test_openrouter_model_list_is_unique_and_ordered(self):
+        self.assertEqual(
+            pipeline._openrouter_model_ids("openrouter/auto,openrouter/free,openrouter/auto"),
+            ["openrouter/auto", "openrouter/free"],
+        )
+
     def test_gemini_outage_uses_manus_before_opencode(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
