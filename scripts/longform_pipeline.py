@@ -1,6 +1,6 @@
 """End-to-end 5–10-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
 from __future__ import annotations
-import argparse, email.utils, hashlib, html, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
+import argparse, email.utils, hashlib, html, ipaddress, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time as clock_time, timedelta, timezone
@@ -304,6 +304,80 @@ def feed(query):
         except Exception as exc:
             log(f"{label} RSS unavailable for one query: {str(exc)[:140]}")
     return list(found.values())[:100]
+
+
+def _normalise_search_timestamp(value) -> str:
+    """Normalize SearXNG result dates, which may be ISO text or Unix seconds."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return ""
+    raw = str(value or "").strip()
+    if raw.isdigit() and len(raw) >= 10:
+        try:
+            return datetime.fromtimestamp(float(raw), tz=timezone.utc).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return _normalise_published_at(raw)
+
+
+def searxng_feed(query: str, max_records: int = 40) -> list[dict]:
+    """Optional self-hosted SearXNG news discovery; results are leads, never evidence."""
+    base_url = env("SEARXNG_BASE_URL", "").strip().rstrip("/")
+    if not base_url:
+        return []
+    parsed_base = urllib.parse.urlparse(base_url)
+    if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
+        log("SearXNG disabled: SEARXNG_BASE_URL must be an absolute HTTP(S) URL")
+        return []
+    endpoint = base_url if parsed_base.path.rstrip("/").endswith("/search") else base_url + "/search"
+    try:
+        response = requests.get(
+            endpoint,
+            params={
+                "q": str(query or "").strip(),
+                "format": "json",
+                "categories": "news",
+                "language": "en-US",
+                "time_range": "month",
+                "safesearch": 1,
+            },
+            headers={"User-Agent": UA, "Accept": "application/json"},
+            timeout=(8, 20),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        results = payload.get("results") if isinstance(payload, dict) else []
+        rows = []
+        for item in (results or [])[:max(1, min(int(max_records), 100))]:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip()
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc or not title:
+                continue
+            host = _publisher_root_domain(url)
+            publisher = host or parsed.netloc
+            published = _normalise_search_timestamp(item.get("publishedDate"))
+            rows.append({
+                "title": title,
+                "url": url,
+                "publisher": publisher,
+                "publisher_url": f"{parsed.scheme}://{parsed.netloc}",
+                "summary": re.sub(r"\s+", " ", str(item.get("content") or "")).strip(),
+                "article_text": "",
+                "published_at": published,
+                "feed_published_at": published,
+                "source_type": "news",
+                "source_provider": "searxng",
+                "search_engines": list(item.get("engines") or []),
+            })
+        return rows
+    except Exception as exc:
+        log(f"SearXNG news search unavailable for one query: {type(exc).__name__}: {str(exc)[:120]}")
+        return []
 
 
 def gdelt_feed(query: str, timespan: str = "3d", max_records: int = 75) -> list[dict]:
@@ -663,6 +737,74 @@ def _jina_reader_extract(url: str) -> str:
         return ""
 
 
+def _firecrawl_reader_extract(url: str) -> dict:
+    """Optional Firecrawl full-text fallback, disabled unless explicitly enabled."""
+    if env("FIRECRAWL_ENABLED", "false").strip().casefold() not in {"1", "true", "yes", "on"}:
+        return {}
+    source_url = str(url or "").strip()
+    parsed = urllib.parse.urlparse(source_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return {}
+    hostname = parsed.hostname.casefold().rstrip(".")
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return {}
+    try:
+        address = ipaddress.ip_address(hostname)
+        if not address.is_global:
+            return {}
+    except ValueError:
+        pass
+    if _is_news_aggregator(source_url):
+        return {}
+
+    base_url = env("FIRECRAWL_BASE_URL", "https://api.firecrawl.dev").strip().rstrip("/")
+    parsed_base = urllib.parse.urlparse(base_url)
+    if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
+        log("Firecrawl disabled: FIRECRAWL_BASE_URL must be an absolute HTTP(S) URL")
+        return {}
+    if base_url.endswith("/v2/scrape"):
+        endpoint = base_url
+    elif base_url.endswith("/v2"):
+        endpoint = base_url + "/scrape"
+    else:
+        endpoint = base_url + "/v2/scrape"
+
+    headers = {"User-Agent": UA, "Accept": "application/json", "Content-Type": "application/json"}
+    api_key = env("FIRECRAWL_API_KEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        response = requests.post(
+            endpoint,
+            headers=headers,
+            json={"url": source_url, "formats": ["markdown"], "onlyMainContent": True},
+            timeout=(10, 55),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("success") is False:
+            return {}
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        markdown = re.sub(r"\s+", " ", str(data.get("markdown") or "")).strip()
+        if not _is_substantive_article_text(markdown):
+            return {}
+        return {
+            "article_text": markdown[:12000],
+            "title": re.sub(r"\s+", " ", str(metadata.get("title") or metadata.get("ogTitle") or "")).strip(),
+            "published_at": _normalise_search_timestamp(
+                metadata.get("publishedTime")
+                or metadata.get("datePublished")
+                or metadata.get("published_time")
+            ),
+            "source_url": str(metadata.get("sourceURL") or source_url),
+        }
+    except Exception as exc:
+        # Never print request headers or API-key material into Actions logs.
+        log(f"Firecrawl full-text fallback unavailable for {parsed.netloc}: {type(exc).__name__}")
+        return {}
+
+
 def _publisher_page_title(html_text: str) -> str:
     """Read the final publisher page's own title, not the potentially stale RSS title."""
     for tag in re.findall(r"<meta\b[^>]*>", html_text or "", flags=re.IGNORECASE):
@@ -862,6 +1004,33 @@ def enrich(item):
                 f"Secondary full-text extraction recovered {len(reader_text)} characters "
                 f"from {urllib.parse.urlparse(row.get('url') or '').netloc}."
             )
+
+        # Firecrawl is an explicitly configured optional lane after the free reader.
+        # It cannot promote a mismatched title or override the evidence/provenance gates.
+        if not _is_substantive_article_text(row.get("article_text") or ""):
+            firecrawl_result = _firecrawl_reader_extract(row.get("url") or item.get("url") or "")
+            firecrawl_text = str(firecrawl_result.get("article_text") or "").strip()
+            firecrawl_title = str(firecrawl_result.get("title") or "").strip()
+            if firecrawl_title and not _publisher_page_title_matches_source(
+                row.get("title") or "", firecrawl_title
+            ):
+                row["article_title_match"] = False
+                row["article_text"] = ""
+                log(
+                    "Rejecting Firecrawl extraction because its final publisher title "
+                    f"does not match the feed headline: {firecrawl_title[:90]}"
+                )
+            elif _is_substantive_article_text(firecrawl_text):
+                row["article_text"] = firecrawl_text[:12000]
+                row["extraction_method"] = "firecrawl"
+                row["firecrawl_source_url"] = firecrawl_result.get("source_url") or row.get("url", "")
+                if firecrawl_result.get("published_at"):
+                    row["published_at"] = firecrawl_result["published_at"]
+                    row["publication_date_source"] = "firecrawl_publisher_metadata"
+                log(
+                    f"Firecrawl full-text extraction recovered {len(firecrawl_text)} characters "
+                    f"from {urllib.parse.urlparse(row.get('url') or '').netloc}."
+                )
     return row
 
 
@@ -1064,6 +1233,10 @@ def discover(channel,used_titles):
             source_rows.extend(youtube_channel_uploads_feed(reference))
     for query in profile["queries"]:
         source_rows.extend(feed(query))
+    # An owned SearXNG instance is an optional third index. Bound the extra
+    # requests; SearXNG results remain leads and never count as corroborating text.
+    for query in profile["queries"][:3]:
+        source_rows.extend(searxng_feed(query))
     # Google News and Bing both rate-limit intermittently. Add one broad,
     # keyless GDELT candidate index; its URLs still require publisher full text.
     gdelt_timespan = f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
