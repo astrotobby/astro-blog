@@ -1463,10 +1463,10 @@ def _generate_with_openrouter(prompt, system=""):
     api_key = env("OPENROUTER_API_KEY")
     if not api_key:
         return ""
-    models = _openrouter_model_ids(env(
-        "OPENROUTER_FALLBACK_MODELS",
-        env("OPENROUTER_MODEL", "openrouter/auto") + ",openrouter/free",
-    ))
+    configured_models = env("OPENROUTER_FALLBACK_MODELS", "").strip()
+    if not configured_models:
+        configured_models = env("OPENROUTER_MODEL", "openrouter/auto").strip() + ",openrouter/free"
+    models = _openrouter_model_ids(configured_models)
     if not models:
         log("OpenRouter key is configured but no fallback model is enabled.")
         return ""
