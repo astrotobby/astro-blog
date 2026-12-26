@@ -143,6 +143,27 @@ The runtime planner maps tools to production stages and enforces profile separat
 
 Official current license references: [Remotion license FAQ](https://www.remotion.dev/docs/license/faq), [Remotion terms](https://www.remotion.dev/docs/terms), [Tesseract terms](https://mirage.app/legal/tesseract-terms).
 
+## Evaluation of the repositories in the linked video
+
+Source: [10 GitHub Repos That Will Kill Every Subscription You Still Pay For](https://www.youtube.com/watch?v=pTFwEUe2d30).
+
+| Repository / tool | Project fit | Integration decision |
+|---|---|---|
+| [Handy](https://github.com/cjpais/Handy) | Offline desktop dictation | Useful for operator voice input, but it is not a video-rendering stage or a hosted-runner dependency. Keep it as a separate workstation tool. |
+| [Open WebUI](https://github.com/open-webui/open-webui) + [LM Studio](https://lmstudio.ai) | Local model interface/runtime | Useful for local experimentation, but the scheduled GitHub Actions runner cannot reach a workstation-only model. The project already has a free-provider fallback chain; do not add a second LLM stack to production. |
+| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | Image/video generation graph | Excluded from strict long-form because generated media cannot replace the required unique real-world moving footage. It may be evaluated later for explicitly synthetic short-form experiments only. |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Autonomous agent framework | Not added as another coordinator. OpenCode already coordinates the workflow and Manus already handles the editorial roles; another agent runtime would duplicate state and orchestration. |
+| [SearXNG](https://github.com/searxng/searxng) | Metasearch / news discovery | Integrated as an optional owner-hosted news index via SEARXNG_BASE_URL. Results are candidate links only and still pass publisher, date, full-text and independent-source gates. |
+| [Firecrawl](https://github.com/firecrawl/firecrawl) | Page-to-Markdown extraction | Integrated as an opt-in full-text fallback after direct extraction and Jina Reader. FIRECRAWL_ENABLED defaults to false; title/date and full-text checks remain mandatory. |
+| [Voicebox](https://github.com/jamiepine/voicebox) | Local voice cloning, speech and dictation | Not used for published narration. The production voice is fixed to Microsoft Edge en-US-AndrewNeural; silently swapping or cloning a different voice would break the channel voice contract. |
+| [Vane](https://github.com/ItzCrazyKns/Vane) | AI answering/search engine | Not used as evidence. An answer engine is not a substitute for independently attributed publisher articles and source-level verification. |
+| [n8n](https://github.com/n8n-io/n8n) | Workflow automation | Not added as a second scheduler or uploader. GitHub Actions already owns publication timing, recovery, concurrency, idempotency and upload verification. |
+| [ACE-Step 1.5](https://github.com/ACE-Music/ACE-Step-1.5) | Local music generation | Not installed in scheduled CI. The existing soundtrack lane uses approved royalty-free music; generated music/model weights need separate output-rights and reproducibility checks before use. |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Coding-agent harness | Not a video-production stage and currently a developer-preview harness. OpenCode remains the production coding coordinator. |
+| [HyperFrames](https://github.com/heygen-com/hyperframes) | HTML/GSAP motion rendering | Already integrated through scripts/motion_cards.py and scripts/setup_hyperframes.sh. Keep its use profile-limited; strict long-form continues to reject synthetic cards and graphics as scene replacements. |
+
+Only SearXNG and Firecrawl create new production adapters from this list. The rest are either already present, belong to operator tooling rather than production, duplicate an existing service, require hardware/rights review, or conflict with a strict long-form contract. No additional renderer, scheduler, uploader, voice provider or duplicate state ledger is introduced.
+
 ## Acceptance criteria
 
 1. Default workflow passes preflight with only FFmpeg and ffprobe installed.
