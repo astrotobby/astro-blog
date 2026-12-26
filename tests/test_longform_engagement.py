@@ -34,6 +34,29 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertIn("meaningful questions", prompt)
         self.assertIn("satisfying ending", prompt)
 
+    def test_long_engagement_review_preserves_hook_and_payoff_within_prompt_budget(self):
+        response = {
+            "hook": 8, "story_arc": 8, "retention": 8, "pacing": 8,
+            "specificity": 8, "payoff": 8, "clarity": 8, "overall": 8,
+            "weaknesses": [],
+        }
+        narration = (
+            "OPENING_HOOK_SUPPORTED_CONSEQUENCE. "
+            + ("middle story detail and supporting context. " * 260)
+            + "ENDING_PAYOFF_NEXT_VERIFIABLE_STEP."
+        )
+        with patch.object(
+            longform_pipeline, "_generate_text", return_value=json.dumps(response)
+        ) as generate:
+            longform_pipeline.review_narrative_engagement(
+                narration, "A long source-grounded story", "free-model", "system",
+            )
+        prompt = generate.call_args.args[0]
+        self.assertIn("OPENING_HOOK_SUPPORTED_CONSEQUENCE", prompt)
+        self.assertIn("ENDING_PAYOFF_NEXT_VERIFIABLE_STEP", prompt)
+        self.assertIn("Middle section omitted for reviewer prompt budget", prompt)
+        self.assertLess(len(prompt), 12000)
+
     def test_engagement_review_rejects_invalid_score(self):
         response = {
             "hook": 11, "story_arc": 8, "retention": 8, "pacing": 8,
@@ -71,6 +94,82 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertGreaterEqual(words, longform_pipeline.MIN_LONGFORM_WORDS)
         self.assertLessEqual(words, longform_pipeline.MAX_LONGFORM_WORDS)
 
+
+    def test_under_length_manus_revision_gets_one_evidence_grounded_repair(self):
+        import types
+
+        initial_short = " ".join(["fact"] * 1387)
+        repaired = " ".join(["fact"] * 1650)
+        class FakePool:
+            def __init__(self):
+                self.calls = []
+            def _eligible_accounts(self):
+                return [types.SimpleNamespace(account_number=1, label="account-1")]
+            def _run_task(self, account_number, task_key, title, prompt, schema):
+                self.calls.append((account_number, task_key, title, prompt, schema))
+                if len(self.calls) == 1:
+                    return {"narration": initial_short}
+                return {
+                    "narration": repaired,
+                    "evidence_sufficient": True,
+                    "reason": "Three supplied publisher reports support the expanded script.",
+                }
+
+        pool = FakePool()
+        review = {
+            "hook": 8.0, "story_arc": 6.0, "retention": 6.5, "pacing": 6.0,
+            "specificity": 8.0, "payoff": 6.0, "clarity": 8.0, "overall": 6.8,
+            "weaknesses": ["The middle repeats the opening point."],
+        }
+        lead = {"title": "A verified story", "url": "https://publisher.example/story"}
+        sources = [{
+            "publisher": "Publisher One",
+            "title": "A verified report",
+            "url": "https://publisher.example/story",
+            "article_text": "The report confirms the event and the implementation timeline. " * 80,
+        }]
+
+        result = longform_pipeline.revise_narrative_with_manus(
+            pool, "astrotobby", lead, sources, " ".join(["draft"] * 1750),
+            review, 1,
+        )
+
+        self.assertEqual(len(pool.calls), 2)
+        self.assertIn(":length-repair:v1", pool.calls[1][1])
+        self.assertIn("evidence_sufficient", pool.calls[1][4]["required"])
+        self.assertGreaterEqual(longform_pipeline.narration_word_count(result), 1500)
+        self.assertLessEqual(longform_pipeline.narration_word_count(result), 2200)
+
+    def test_under_length_manus_revision_rejects_topic_when_evidence_is_insufficient(self):
+        import types
+
+        class FakePool:
+            def __init__(self):
+                self.calls = []
+            def _eligible_accounts(self):
+                return [types.SimpleNamespace(account_number=1, label="account-1")]
+            def _run_task(self, account_number, task_key, title, prompt, schema):
+                self.calls.append(task_key)
+                if len(self.calls) == 1:
+                    return {"narration": " ".join(["draft"] * 1387)}
+                return {
+                    "narration": "",
+                    "evidence_sufficient": False,
+                    "reason": "The source bundle contains too few distinct details.",
+                }
+
+        pool = FakePool()
+        with self.assertRaisesRegex(longform_pipeline.manus_pool.ManusQualityError, "candidate rejected"):
+            longform_pipeline.revise_narrative_with_manus(
+                pool,
+                "astrotobby",
+                {"title": "A thin story", "url": "https://publisher.example/story"},
+                [{"publisher": "One source", "title": "Story", "url": "https://publisher.example/story", "summary": "One fact."}],
+                " ".join(["draft"] * 1750),
+                {"weaknesses": []},
+                1,
+            )
+        self.assertEqual(len(pool.calls), 2)
 
     def test_production_visual_manifest_rejects_generic_editorial_templates(self):
         from unittest.mock import patch

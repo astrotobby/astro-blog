@@ -1378,6 +1378,24 @@ def _free_gemini_model_ids(configured: str) -> list[str]:
             accepted.append(candidate)
     return accepted
 
+
+def _normalize_manus_fallback_source_labels(request_text):
+    """Normalize the generic source-bundle format so Manus can compact evidence safely."""
+    value = str(request_text or "")
+    for source_number in range(1, 12):
+        value = re.sub(
+            rf"(?m)^SOURCE\s+{source_number}(?=\s|:|$)",
+            f"SOURCE S{source_number}",
+            value,
+        )
+    value = re.sub(
+        r"(?m)^(?:Text|Evidence):\s*",
+        "Expanded report excerpt: ",
+        value,
+    )
+    return value
+
+
 def _generate_with_manus_fallback(prompt, system, model, purpose="text-generation"):
     """Use the funded Manus Lite pool as the first fallback after Gemini.
 
@@ -1404,6 +1422,7 @@ def _generate_with_manus_fallback(prompt, system, model, purpose="text-generatio
             "Return one JSON object with a single string property named text. Put the complete "
             "requested output in text, with no Markdown code fence."
         )
+        request_text = _normalize_manus_fallback_source_labels(request_text)
         request_text = manus_pool.compact_manus_prompt(request_text)
         if len(request_text) > manus_pool.MAX_MANUS_PROMPT_CHARS:
             log(
@@ -1458,8 +1477,23 @@ def _openrouter_model_ids(configured: str) -> list[str]:
     return models
 
 
+def _openrouter_affordable_output_tokens(error_message):
+    """Extract OpenRouter's explicit output-token affordability hint from HTTP 402 text."""
+    match = re.search(
+        r"(?:can\s+only\s+afford|afford(?:able)?\s+up\s+to)\s+([\d,]+)(?:\s*(?:output\s+)?tokens?)?",
+        str(error_message or ""),
+        re.IGNORECASE,
+    )
+    if not match:
+        return 0
+    try:
+        return int(match.group(1).replace(",", ""))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _generate_with_openrouter(prompt, system=""):
-    """Use OpenRouter after Manus; keep model choice and spend limits in repository vars."""
+    """Use OpenRouter after Manus; adapt once to the account's stated output-token budget."""
     api_key = env("OPENROUTER_API_KEY")
     if not api_key:
         return ""
@@ -1476,6 +1510,11 @@ def _generate_with_openrouter(prompt, system=""):
         "Accept": "application/json",
     }
     timeout = OPENROUTER_REQUEST_TIMEOUT
+    try:
+        max_output_tokens = int(env("OPENROUTER_MAX_TOKENS", "11000"))
+    except (TypeError, ValueError):
+        max_output_tokens = 11000
+    max_output_tokens = max(512, min(max_output_tokens, 11000))
     for model_id in models[:4]:
         for attempt in range(2):
             try:
@@ -1488,7 +1527,7 @@ def _generate_with_openrouter(prompt, system=""):
                             {"role": "system", "content": str(system or "Follow the user's instructions exactly. Use only supplied evidence; do not invent facts.")},
                             {"role": "user", "content": str(prompt)},
                         ],
-                        "max_tokens": 11000,
+                        "max_tokens": max_output_tokens,
                         "temperature": 0.4,
                     },
                     timeout=timeout,
@@ -1496,7 +1535,14 @@ def _generate_with_openrouter(prompt, system=""):
                 response.raise_for_status()
                 payload = response.json()
                 choices = payload.get("choices") or []
-                message = (choices[0].get("message") or {}) if choices else {}
+                choice = choices[0] if choices else {}
+                if str(choice.get("finish_reason") or "").casefold() in {"length", "max_tokens"}:
+                    log(
+                        f"OpenRouter model {model_id} hit its {max_output_tokens}-token output ceiling; "
+                        "discarding the incomplete response and trying the next route."
+                    )
+                    break
+                message = (choice.get("message") or {}) if choice else {}
                 content = message.get("content", "")
                 if isinstance(content, list):
                     output = "".join(
@@ -1534,6 +1580,16 @@ def _generate_with_openrouter(prompt, system=""):
                     except Exception:
                         detail = str(getattr(response_obj, "text", "") or "")
                 detail = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[REDACTED]", detail)[:240]
+                if status == 402 and attempt == 0:
+                    affordable_tokens = _openrouter_affordable_output_tokens(detail)
+                    if 1200 <= affordable_tokens < max_output_tokens:
+                        previous_limit = max_output_tokens
+                        max_output_tokens = affordable_tokens
+                        log(
+                            f"OpenRouter balance cannot afford {previous_limit} output tokens; "
+                            f"retrying {model_id} once at the reported {max_output_tokens}-token ceiling."
+                        )
+                        continue
                 log(f"OpenRouter model {model_id} failed (HTTP {status or 'network'}): {detail or type(exc).__name__}")
                 break
             except Exception as exc:
@@ -1822,6 +1878,14 @@ class NarrativeQualityGateError(RuntimeError):
 
 def review_narrative_engagement(narration, story_title, model, system):
     """Score audience retention and story craft before the expensive render stage."""
+    narration_text = str(narration or "")
+    if len(narration_text) > 8500:
+        # Keep the opening and final payoff while leaving headroom for provider fallback wrappers.
+        narration_text = (
+            narration_text[:6500]
+            + "\n[Middle section omitted for reviewer prompt budget.]\n"
+            + narration_text[-1500:]
+        )
     prompt = f"""
 Act as a demanding senior YouTube story editor. Review this voiceover for audience engagement,
 not factual correctness. Score every dimension from 1 to 10 and return ONLY valid JSON:
@@ -1862,7 +1926,7 @@ priority-ordered weaknesses that a writer can directly fix.
 
 Story: {story_title}
 Narration:
-{narration[:15000]}
+{narration_text}
 """
     raw = _generate_text(prompt, system, model)
     data = parse_model_json(raw)
@@ -1887,11 +1951,11 @@ def improve_narrative_engagement(
 ):
     """Rewrite narration against a concrete editorial diagnosis and verified source bundle."""
     evidence = []
-    for index, source in enumerate(sources, 1):
+    for index, source in enumerate((sources or [])[:4], 1):
         evidence.append(
             f"SOURCE {index}: {source.get('title', '')}\n"
             f"Publisher: {source.get('publisher') or 'Unknown'}\n"
-            f"Evidence: {(source.get('article_text') or source.get('summary') or '')[:3500]}"
+            f"Evidence: {(source.get('article_text') or source.get('summary') or '')[:500]}"
         )
     review = review or {}
     score_summary = ", ".join(
@@ -2019,7 +2083,7 @@ def revise_narrative_with_manus(
     # Keep the complete narration intact. Reduce supporting excerpts and instructions
     # first so the Manus Lite character ceiling is not hit by editorial boilerplate.
     prompt = ""
-    for source_count, excerpt_limit in ((4, 90), (3, 60), (2, 35), (1, 20), (0, 0)):
+    for source_count, excerpt_limit in ((4, 400), (3, 350), (2, 250), (1, 150), (0, 0)):
         compact_sources = []
         for index, source in enumerate(sources[:source_count], 1):
             excerpt = re.sub(
@@ -2072,10 +2136,84 @@ def revise_narrative_with_manus(
     revised = strip_video_brand_names(str(result.get("narration") or ""))
     revised = re.sub(r"\s+", " ", revised).strip()
     words = narration_word_count(revised)
+    if words < MIN_LONGFORM_WORDS:
+        # A short edit is a repairable draft, not a provider outage.
+        repair_sources = []
+        for index, source in enumerate(sources[:3], 1):
+            excerpt = re.sub(
+                r"\s+",
+                " ",
+                str(source.get("article_text") or source.get("summary") or ""),
+            ).strip()[:520]
+            repair_sources.append(
+                f"S{index} | {str(source.get('publisher') or 'Unknown')[:45]} | "
+                f"{str(source.get('title') or 'Untitled')[:90]} | "
+                f"{str(source.get('url') or '')[:140]} | {excerpt}"
+            )
+        repair_issues = [
+            re.sub(r"\s+", " ", str(item)).strip()[:150]
+            for item in (review.get("weaknesses") or [])[:4]
+            if str(item).strip()
+        ]
+        repair_prompt = (
+            "ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR. Return JSON with narration, "
+            "evidence_sufficient, and reason. Rewrite the complete draft into 1,600-1,750 "
+            "spoken words (absolute allowed range 1,500-2,200). The previous edit was "
+            f"{words} words and is below the hard 1,500-word minimum. "
+            "Preserve the strongest supported facts and their real sequence. Improve clarity "
+            "and transitions. Add only distinct details directly supported by the source "
+            "excerpts. Remove claims marked unsupported; do not replace them with guesses. "
+            "No padding, repeated explanations, invented facts, dates, quotes, numbers, "
+            "motives, causal links, headings, URLs, stage directions, branding or sign-off. "
+            "If the evidence cannot sustain at least 1,500 useful words, set "
+            "evidence_sufficient=false and explain briefly instead of inventing.\n"
+            f"STORY: {str(lead.get('title') or '')[:140]}\n"
+            f"EDITOR NOTES: {'; '.join(repair_issues) or 'Remove repetition and strengthen payoff.'}\n"
+            f"VERIFIED SOURCE EXCERPTS:\n{chr(10).join(repair_sources)}\n"
+            f"COMPLETE REVISED DRAFT ({words} words):\n{revised}"
+        )
+        repair_prompt = manus_pool.compact_manus_prompt(repair_prompt)
+        if len(repair_prompt) > manus_pool.MAX_MANUS_PROMPT_CHARS:
+            raise manus_pool.ManusQualityError(
+                f"Manus revision returned {words} words and its evidence-grounded repair "
+                f"prompt remained {len(repair_prompt)} characters after compaction "
+                f"(limit {manus_pool.MAX_MANUS_PROMPT_CHARS})."
+            )
+        repair_schema = {
+            "type": "object",
+            "properties": {
+                "narration": {"type": "string"},
+                "evidence_sufficient": {"type": "boolean"},
+                "reason": {"type": "string"},
+            },
+            "required": ["narration", "evidence_sufficient", "reason"],
+            "additionalProperties": False,
+        }
+        repair_result = pool._run_task(
+            account.account_number,
+            f"{task_key}:length-repair:v1",
+            f"Manus length repair {revision} | {str(lead.get('title') or '')}",
+            repair_prompt,
+            repair_schema,
+        )
+        if repair_result.get("evidence_sufficient") is not True:
+            reason = re.sub(r"\s+", " ", str(repair_result.get("reason") or "")).strip()[:220]
+            raise manus_pool.ManusQualityError(
+                "Manus could not support a complete 1,500-word script from this topic's "
+                f"evidence; candidate rejected. {reason}"
+            )
+        revised = strip_video_brand_names(str(repair_result.get("narration") or ""))
+        revised = re.sub(r"\s+", " ", revised).strip()
+        words = narration_word_count(revised)
+        log(f"Manus length-repair pass completed for revision {revision}: {words} words.")
+
+    if words > MAX_LONGFORM_WORDS:
+        revised = trim_narration_to_word_limit(revised, MAX_LONGFORM_WORDS)
+        words = narration_word_count(revised)
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
-        raise manus_pool.ManusPoolError(
-            f"Manus targeted revision returned {words} words; expected "
-            f"{MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS}"
+        raise manus_pool.ManusQualityError(
+            f"Manus targeted revision plus bounded length repair returned {words} words; "
+            f"expected {MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS}. Topic rejected."
         )
     log(
         f"Manus targeted engagement revision {revision} completed on {account.label}: "
@@ -2096,7 +2234,7 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
         excerpt = re.sub(
             r"\s+", " ",
             str(source.get("article_text") or source.get("summary") or ""),
-        ).strip()[:140]
+        ).strip()[:300]
         evidence_rows.append(
             f"S{index} | {str(source.get('publisher') or 'Unknown')[:40]} | "
             f"{str(source.get('title') or 'Untitled')[:75]} | {excerpt}"
@@ -2151,7 +2289,7 @@ def review_narrative_with_manus(pool, channel, lead, sources, narration, revisio
         "Do not rewrite the narration. Do not browse or use tools. Return only the exact JSON schema.\n\n"
         f"STORY: {lead.get('title') or 'Untitled'}\n"
         f"SOURCES:\n{evidence}\n\n"
-        f"REVISED NARRATION:\n{str(narration or '')[:11200]}"
+        f"REVISED NARRATION:\n{str(narration or '')[:10000]}"
     )
     prompt = manus_pool.compact_manus_prompt(prompt)
     if len(prompt) > manus_pool.MAX_MANUS_PROMPT_CHARS:
@@ -2433,6 +2571,9 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                     review,
                     revision + 1,
                 )
+            except manus_pool.ManusQualityError:
+                # Reject this candidate; never bypass a source/length gate with an unreviewed rewrite.
+                raise
             except manus_pool.ManusPoolError as exc:
                 log(
                     f"Manus targeted engagement revision {revision + 1} unavailable "
