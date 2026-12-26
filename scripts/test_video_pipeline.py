@@ -1636,6 +1636,51 @@ class VoiceAndEditTimingTests(unittest.TestCase):
         self.assertAlmostEqual(windows[1][0], 1.92, places=2)
         self.assertEqual(windows[-1][1], 8.5)
 
+    def test_scene_briefs_prefer_complete_sentence_boundaries(self):
+        narration = (
+            "A complete story begins. "
+            "New evidence changes everything. "
+            "A surprising witness responds. "
+            "The final question resolves."
+        )
+        segments = build_script._segment_narration(narration, 4)
+        self.assertEqual(
+            segments,
+            [
+                "A complete story begins.",
+                "New evidence changes everything.",
+                "A surprising witness responds.",
+                "The final question resolves.",
+            ],
+        )
+        self.assertTrue(all(segment.split() for segment in segments))
+
+    def test_scene_windows_share_sentence_aware_boundaries_with_scene_briefs(self):
+        narration = (
+            "A complete story begins. "
+            "New evidence changes everything. "
+            "A surprising witness responds. "
+            "The final question resolves."
+        )
+        words = [
+            {"text": token, "start": float(index), "end": float(index) + 0.8}
+            for index, token in enumerate(narration.split())
+        ]
+        windows = generate_video.scene_windows(words, narration, 4, 16.0)
+        self.assertEqual(len(windows), 4)
+        self.assertEqual(
+            [round(window[0], 2) for window in windows],
+            [0.0, 3.92, 7.92, 11.92],
+        )
+        self.assertEqual(windows[-1][1], 16.0)
+
+    def test_sparse_sentence_boundaries_never_create_empty_scene_segments(self):
+        narration = "One long spoken thought contains enough words for several scenes."
+        segments = build_script._segment_narration(narration, 5)
+        self.assertEqual(len(segments), 5)
+        self.assertTrue(all(segment.split() for segment in segments))
+        self.assertEqual(" ".join(segments), narration)
+
     def test_captions_break_on_punctuation_and_cap_length(self):
         words = [{"text": t, "start": i * 0.3, "end": i * 0.3 + 0.25}
                  for i, t in enumerate("THIS IS BIG. AGENTS NOW RUN REAL WORK".split())]
