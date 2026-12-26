@@ -7,12 +7,32 @@ description: Orchestrate footage-first short-form and long-form production, choo
 
 Use this skill whenever asked to research, plan, render, repair, or improve videos in this repository.
 
+## Edit Labs AI editorial skill pack
+
+Load `.agents/skills/edit-labs-ai/SKILL.md` for the editorial methods adapted from
+[paullabs/edit-labs-ai](https://github.com/paullabs/edit-labs-ai): source-grounded context mapping,
+hook/development/payoff selection, semantic deduplication, motion direction, captions, sound and visual QA.
+This is an agent/editorial layer over the existing renderer, not a second video engine.
+
+- **Strict long-form remains authoritative:** unique licensed real-world footage with visible movement
+  in every scene. The upstream collage/motion styles are planning references only in this profile.
+- **Source-derived Shorts:** context-map → hook/development/payoff → clip-builder → semantic-dedup,
+  always using the latest eligible long-form source and the existing Shorts ledger.
+- **Explicit short-form explainers:** motion-vox, motion-arquivo, explicador-vox, colagem-historia and
+  colagem-camadas are opt-in visual profiles only.
+- **Time-motion:** plan-only unless an InVideo connector is available.
+
+Do not install or invoke another renderer because a skill mentions it. Use
+`scripts/video_toolchain.py`, the existing FFmpeg publisher, and the current provenance, visual-history,
+upload-idempotency and channel ledgers.
+
 ## Start with the project contract
 
-1. Read VIDEO-TOOLS-ORCHESTRATION.md and video-tools.json.
+1. Read VIDEO-TOOLS-ORCHESTRATION.md, video-tools.json, and .agents/skills/edit-labs-ai/SKILL.md.
 2. Read FOOTAGE-PRODUCTION-STANDARD.md and the current pipeline code before changing production behavior.
-3. Run python scripts/video_toolchain.py --require-core.\n4. Print the actual tool route with python scripts/video_toolchain.py --plan --profile strict-longform. Use --profile shortform or --profile product-demo only when the brief calls for those outputs.
-4. Use the existing production pipeline and its state/ledgers. Do not introduce a second upload path or competing dedup database.
+3. Run python scripts/video_toolchain.py --require-core.
+4. Print the actual tool route with python scripts/video_toolchain.py --plan --profile strict-longform. Use --profile shortform or --profile product-demo only when the brief calls for those outputs.
+5. Use the existing production pipeline and its state/ledgers. Do not introduce a second upload path or competing dedup database.
 
 ## Strict long-form
 
