@@ -1699,7 +1699,7 @@ def _generate_text(prompt,system,model):
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable, Manus and OpenRouter have no usable route, and all configured free OpenCode models failed (zero-cost Claude/Anthropic policy remains enforced); "
+            "Gemini is unavailable; zero-cost policy for Claude/Anthropic remains enforced, Manus and OpenRouter have no usable route, and all configured free OpenCode models failed; "
             "paid providers remain disabled."
         )
 
