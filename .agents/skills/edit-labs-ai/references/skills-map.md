@@ -11,7 +11,7 @@ the existing Astro Tobby / AI-GEMS pipeline.
 | Upstream skill | Reusable method | Local integration | Profile |
 |---|---|---|---|
 | `edit-labs-ai` | One entrypoint selects an output style | This router + video-production skill | All |
-| `decupagem-inteligente` | Resume from durable state; transcript-first audit; captions last | Existing job state and clip audit | Long-form + Shorts |
+| `decupagem-inteligente` | Resume from durable state; transcript-first audit; sentence-aware word timing; captions last | Shared `scripts/editorial_pacing.py` ranges consumed by scene planning and FFmpeg timing | Long-form + Shorts |
 | `corte-viral` | Context map before candidates; hook, development, payoff; true timestamps | AI-GEMS `publish_source_shorts.py` | Shorts |
 | `motion-vox` | Preserve speech; plan overlays at word timestamps; low visual density | Optional short-form edit-plan metadata | Short-form only |
 | `motion-arquivo` | Narration-to-object correspondence and recurring visual grammar | B-roll relevance criteria | Opt-in explainer |
