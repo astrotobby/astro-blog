@@ -1497,10 +1497,21 @@ def _generate_with_openrouter(prompt, system=""):
     api_key = env("OPENROUTER_API_KEY")
     if not api_key:
         return ""
+    allow_paid_models = env("ALLOW_PAID_OPENROUTER_FALLBACK", "false").strip().lower() == "true"
     configured_models = env("OPENROUTER_FALLBACK_MODELS", "").strip()
     if not configured_models:
-        configured_models = env("OPENROUTER_MODEL", "openrouter/auto").strip() + ",openrouter/free"
+        requested_model = env("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
+        if allow_paid_models:
+            configured_models = requested_model + (",openrouter/free" if requested_model != "openrouter/free" else "")
+        else:
+            configured_models = "openrouter/free"
     models = _openrouter_model_ids(configured_models)
+    if not allow_paid_models:
+        # Enforce the free-only route even when a stale repository variable names
+        # openrouter/auto or a paid model. Paid routing requires explicit opt-in.
+        models = [model_id for model_id in models if model_id.casefold() == "openrouter/free"]
+        if not models:
+            models = ["openrouter/free"]
     if not models:
         log("OpenRouter key is configured but no fallback model is enabled.")
         return ""
@@ -1511,11 +1522,17 @@ def _generate_with_openrouter(prompt, system=""):
     }
     timeout = OPENROUTER_REQUEST_TIMEOUT
     try:
-        max_output_tokens = int(env("OPENROUTER_MAX_TOKENS", "11000"))
+        max_output_tokens = int(env("OPENROUTER_MAX_TOKENS", "4096"))
     except (TypeError, ValueError):
-        max_output_tokens = 11000
-    max_output_tokens = max(512, min(max_output_tokens, 11000))
+        max_output_tokens = 4096
+    max_output_tokens = max(512, min(max_output_tokens, 8192))
+    try:
+        truncation_retry_tokens = int(env("OPENROUTER_TRUNCATION_RETRY_MAX_TOKENS", "3072"))
+    except (TypeError, ValueError):
+        truncation_retry_tokens = 3072
+    truncation_retry_tokens = max(512, min(truncation_retry_tokens, max_output_tokens - 1))
     for model_id in models[:4]:
+        request_max_tokens = max_output_tokens
         for attempt in range(2):
             try:
                 response = requests.post(
@@ -1527,7 +1544,7 @@ def _generate_with_openrouter(prompt, system=""):
                             {"role": "system", "content": str(system or "Follow the user's instructions exactly. Use only supplied evidence; do not invent facts.")},
                             {"role": "user", "content": str(prompt)},
                         ],
-                        "max_tokens": max_output_tokens,
+                        "max_tokens": request_max_tokens,
                         "temperature": 0.4,
                     },
                     timeout=timeout,
@@ -1537,9 +1554,24 @@ def _generate_with_openrouter(prompt, system=""):
                 choices = payload.get("choices") or []
                 choice = choices[0] if choices else {}
                 if str(choice.get("finish_reason") or "").casefold() in {"length", "max_tokens"}:
+                    usage = payload.get("usage") or {}
+                    actual_model = str(payload.get("model") or model_id)
+                    completion_tokens = usage.get("completion_tokens")
+                    usage_note = (
+                        f"; completion_tokens={completion_tokens}"
+                        if completion_tokens is not None else ""
+                    )
+                    if attempt == 0 and request_max_tokens > truncation_retry_tokens:
+                        previous_limit = request_max_tokens
+                        request_max_tokens = truncation_retry_tokens
+                        log(
+                            f"OpenRouter model {actual_model} truncated at {previous_limit} output tokens"
+                            f"{usage_note}; retrying once at {request_max_tokens} tokens."
+                        )
+                        continue
                     log(
-                        f"OpenRouter model {model_id} hit its {max_output_tokens}-token output ceiling; "
-                        "discarding the incomplete response and trying the next route."
+                        f"OpenRouter model {actual_model} still truncated at "
+                        f"{request_max_tokens} output tokens{usage_note}; discarding incomplete response."
                     )
                     break
                 message = (choice.get("message") or {}) if choice else {}
@@ -1582,12 +1614,12 @@ def _generate_with_openrouter(prompt, system=""):
                 detail = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[REDACTED]", detail)[:240]
                 if status == 402 and attempt == 0:
                     affordable_tokens = _openrouter_affordable_output_tokens(detail)
-                    if 1200 <= affordable_tokens < max_output_tokens:
-                        previous_limit = max_output_tokens
-                        max_output_tokens = affordable_tokens
+                    if 512 <= affordable_tokens < request_max_tokens:
+                        previous_limit = request_max_tokens
+                        request_max_tokens = affordable_tokens
                         log(
                             f"OpenRouter balance cannot afford {previous_limit} output tokens; "
-                            f"retrying {model_id} once at the reported {max_output_tokens}-token ceiling."
+                            f"retrying {model_id} once at the reported {request_max_tokens}-token ceiling."
                         )
                         continue
                 log(f"OpenRouter model {model_id} failed (HTTP {status or 'network'}): {detail or type(exc).__name__}")
