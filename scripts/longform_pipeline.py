@@ -1592,7 +1592,7 @@ def _generate_text(prompt,system,model):
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable, Manus has no usable account/task, and all configured free OpenCode models failed; "
+            "Gemini is unavailable under the zero-cost policy, Manus has no usable account/task, and all configured free OpenCode models failed; "
             "paid providers remain disabled."
         )
 
@@ -1925,8 +1925,9 @@ def revise_narrative_with_manus(
                 f"{str(source.get('url') or '')[:120]} {excerpt}"
             )
         prompt = (
-            "ROLE: DOCUMENTARY SCRIPT EDITOR. Rewrite the complete narration. Fix these review findings; "
-            "remove repeated claims rather than paraphrasing them. Each movement must add a distinct fact, "
+            "ROLE: DOCUMENTARY SCRIPT EDITOR. Rewrite the complete narration. Fix these review findings. "
+            "MANDATORY REPETITION CONTROL: keep one complete explanation at its strongest point and DELETE every redundant restatement. "
+            "Remove repeated claims rather than paraphrasing them. Each movement must add a distinct fact, "
             "consequence, decision, timeline or perspective. Replace deleted repetition only with supported "
             "new details; otherwise shorten rather than pad. Preserve attribution and uncertainty. Use only "
             "the supplied sources; never invent names, dates, numbers, quotations, motives or causal links. "
