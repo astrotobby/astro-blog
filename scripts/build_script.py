@@ -12,6 +12,7 @@ import os
 import re
 
 from common import load_config, log, read_json, write_json
+from editorial_pacing import sentence_aware_word_slices
 
 # Niche -> (signal words that detect it in the post, curated relevant hashtags).
 # Hashtags are chosen to MATCH the content niche instead of dumping a fixed set.
@@ -849,20 +850,16 @@ def _has_stat(text: str) -> bool:
 
 
 def _segment_narration(narration: str, n: int) -> list:
-    """Split the narration into n segments proportional to word count.
-    Returns a list of (segment_text, word_count) tuples."""
-    words = narration.split()
-    total = len(words)
-    base = total // n
-    remainder = total % n
-    segments = []
-    idx = 0
-    for i in range(n):
-        count = base + (1 if i < remainder else 0)
-        seg = " ".join(words[idx:idx + count])
-        segments.append(seg)
-        idx += count
-    return segments
+    """Split narration into balanced segments, preferring complete spoken sentences.
+
+    The shared word-index ranges are also used by generate_video.scene_windows,
+    so each stock-footage brief and its timed scene refer to the same spoken beat.
+    """
+    words = str(narration or "").split()
+    return [
+        " ".join(words[start:end])
+        for start, end in sentence_aware_word_slices(narration, n)
+    ]
 
 
 def _classify_scene(i: int, n: int, segment: str, narration: str) -> str:
