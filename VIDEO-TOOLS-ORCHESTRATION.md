@@ -164,6 +164,15 @@ Source: [10 GitHub Repos That Will Kill Every Subscription You Still Pay For](ht
 
 Only SearXNG and Firecrawl create new production adapters from this list. The rest are either already present, belong to operator tooling rather than production, duplicate an existing service, require hardware/rights review, or conflict with a strict long-form contract. No additional renderer, scheduler, uploader, voice provider or duplicate state ledger is introduced.
 
+## Free LLM gateway fallback
+
+The long-form text-generation chain can optionally use two additional OpenAI-compatible gateways:
+
+- **Experiential Labs**: set the repository Actions secret to `EXPLABS_API_KEY` (or the supported aliases `EXPERIENTIAL_API_KEY` / `EXPERIENTIAL_API`). Runtime discovery calls `GET https://api.experientiallabs.ai/v1/models` and only sends model IDs ending in `:free` to `/chat/completions`.
+- **xKiro**: set `XKIRO_API_KEY` (or alias `XKIRO_API`). Runtime discovery calls `GET https://api.xkiro.com/v1/models` and only sends models whose live `access_tier` is `free` to `/chat/completions`.
+
+The adapters are placed after the Manus fallback and before OpenRouter/OpenCode so an exhausted provider does not block a healthy one. Actions preflight checks the available catalogue and makes a short inference request before relying on either route. Optional repository variables `EXPLABS_FREE_MODELS` and `XKIRO_FREE_MODELS` can change the candidate order, but the live free-tier check remains mandatory. The adapters use the existing `requests` dependency and do not add a new package or silently switch to paid models.
+
 ## Acceptance criteria
 
 1. Default workflow passes preflight with only FFmpeg and ffprobe installed.
