@@ -143,6 +143,96 @@ class LongformResearchQualityTests(unittest.TestCase):
         self.assertEqual(row["article_text"], "")
         self.assertFalse(longform_pipeline._is_substantive_article_text(row["article_text"]))
 
+    def test_searxng_results_are_candidates_not_full_text_evidence(self):
+        from unittest.mock import patch
+
+        response = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "results": [
+                    {
+                        "title": "A supported news headline",
+                        "url": "https://publisher.example/news/story",
+                        "content": "A short search result snippet only.",
+                        "publishedDate": 1798228800,
+                        "engines": ["example-news"],
+                    }
+                ]
+            },
+        })()
+        with patch.object(longform_pipeline, "env", side_effect=lambda name, default="": (
+            "https://search.example" if name == "SEARXNG_BASE_URL" else default
+        )), patch.object(longform_pipeline.requests, "get", return_value=response) as get:
+            rows = longform_pipeline.searxng_feed("test story")
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_provider"], "searxng")
+        self.assertEqual(rows[0]["publisher"], "publisher.example")
+        self.assertEqual(rows[0]["article_text"], "")
+        self.assertIn("2026-", rows[0]["published_at"])
+        self.assertEqual(get.call_args.args[0], "https://search.example/search")
+        self.assertEqual(get.call_args.kwargs["params"]["format"], "json")
+        self.assertEqual(get.call_args.kwargs["params"]["categories"], "news")
+
+    def test_searxng_is_disabled_without_an_owned_instance_url(self):
+        from unittest.mock import patch
+
+        with patch.object(longform_pipeline, "env", return_value=""), patch.object(
+            longform_pipeline.requests, "get"
+        ) as get:
+            self.assertEqual(longform_pipeline.searxng_feed("test story"), [])
+        get.assert_not_called()
+
+    def test_firecrawl_returns_fulltext_and_metadata_when_explicitly_enabled(self):
+        from unittest.mock import patch
+
+        substantive = self._substantive_report("Publisher")
+        response = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "success": True,
+                "data": {
+                    "markdown": substantive,
+                    "metadata": {
+                        "title": "A verified Publisher story",
+                        "publishedTime": "2026-12-20T10:00:00Z",
+                        "sourceURL": "https://publisher.example/story",
+                    },
+                },
+            },
+        })()
+        values = {
+            "FIRECRAWL_ENABLED": "true",
+            "FIRECRAWL_BASE_URL": "https://firecrawl.example",
+            "FIRECRAWL_API_KEY": "test-key",
+        }
+        with patch.object(longform_pipeline, "env", side_effect=lambda name, default="": values.get(name, default)), patch.object(
+            longform_pipeline.requests, "post", return_value=response
+        ) as post:
+            result = longform_pipeline._firecrawl_reader_extract(
+                "https://publisher.example/story"
+            )
+
+        self.assertEqual(result["article_text"], substantive)
+        self.assertEqual(result["title"], "A verified Publisher story")
+        self.assertEqual(result["published_at"], "2026-12-20T10:00:00+00:00")
+        self.assertEqual(post.call_args.args[0], "https://firecrawl.example/v2/scrape")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
+
+    def test_firecrawl_is_disabled_without_explicit_opt_in(self):
+        from unittest.mock import patch
+
+        with patch.object(longform_pipeline, "env", return_value="false"), patch.object(
+            longform_pipeline.requests, "post"
+        ) as post:
+            self.assertEqual(
+                longform_pipeline._firecrawl_reader_extract(
+                    "https://publisher.example/story"
+                ),
+                {},
+            )
+        post.assert_not_called()
+
     def test_manus_missing_source_details_is_candidate_quality_refusal(self):
         error = RuntimeError(
             "Manus structured output failed: The message contains the lead headline but not the "
