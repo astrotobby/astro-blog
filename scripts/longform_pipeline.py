@@ -2115,7 +2115,7 @@ def _generate_text(prompt,system,model):
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable; Manus, Experiential free routes, xKiro free routes, OpenRouter and configured free OpenCode models have no usable route; "
+            "Gemini is unavailable; the zero-cost policy has no usable Manus, Experiential free, xKiro free, OpenRouter or free OpenCode route; "
             "paid Anthropic providers remain disabled."
         )
 
