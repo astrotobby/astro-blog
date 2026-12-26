@@ -6,6 +6,11 @@ Use the 22 supplied repositories as a coordinated production toolset, not as 22 
 
 The implementation registers every supplied repository in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, and adds optional WhisperX forced alignment to scripts/generate_video.py. The Edit Labs AI editorial methods now share sentence-aware word-index boundaries between scene/B-roll planning and FFmpeg scene timing, preventing visual cuts from landing in the middle of a spoken thought. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
 
+## Optional research adapters
+
+- **SearXNG** (SEARXNG_BASE_URL) can add up to three bounded news searches per channel run. It is disabled when the variable is empty. Search results are candidate links only; the pipeline still resolves the publisher page, verifies its title/date, extracts substantive text and requires independent corroboration.
+- **Firecrawl** (FIRECRAWL_ENABLED=true) is an opt-in full-text recovery path after direct publisher extraction and the unauthenticated Jina Reader. Configure FIRECRAWL_API_KEY for the hosted service or FIRECRAWL_BASE_URL for an owned instance. It is disabled by default; hosted-service usage may consume plan credits. Its Markdown never bypasses headline matching, publication-date checks, source independence or the minimum evidence gate.
+- Both adapters add no Python package dependency. SearXNG and Firecrawl results remain untrusted source inputs; the existing source bundle and editorial review decide what can be narrated.
 ## Production workflow
 
 ~~~text
