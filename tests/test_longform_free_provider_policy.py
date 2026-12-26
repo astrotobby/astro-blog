@@ -23,6 +23,28 @@ from longform_pipeline import (  # noqa: E402
 
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
+
+    def setUp(self):
+        # Provider-policy tests must never inherit live workflow credentials.
+        # Keep Manus/OpenRouter disabled here; their fallback order is covered
+        # by dedicated tests with mocked provider responses.
+        self.provider_env = patch.dict(os.environ, {
+            "MANUS_API_KEY": "",
+            "MANUS_API_KEY_1": "",
+            "MANUS_API_KEY_2": "",
+            "MANUS_API_KEY_3": "",
+            "MANUS_API_KEY_4": "",
+            "OPENROUTER_API_KEY": "",
+        })
+        self.provider_env.start()
+        self.addCleanup(self.provider_env.stop)
+        self.manus_configured = patch(
+            "longform_pipeline.manus_pool.ManusPool.is_configured",
+            return_value=False,
+        )
+        self.manus_configured.start()
+        self.addCleanup(self.manus_configured.stop)
+
     def test_publisher_jsonld_article_body_is_extracted(self):
         payload = {
             "@context": "https://schema.org",
