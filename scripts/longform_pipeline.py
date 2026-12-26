@@ -1442,6 +1442,107 @@ def _generate_with_manus_fallback(prompt, system, model, purpose="text-generatio
         return ""
 
 
+OPENROUTER_REQUEST_TIMEOUT = (
+    10,
+    max(45, min(int(os.environ.get("OPENROUTER_REQUEST_TIMEOUT", "180")), 600)),
+)
+
+
+def _openrouter_model_ids(configured: str) -> list[str]:
+    """Return ordered, unique OpenRouter model IDs from an explicit list."""
+    models = []
+    for value in str(configured or "").split(","):
+        model_id = value.strip()
+        if model_id and model_id not in models:
+            models.append(model_id)
+    return models
+
+
+def _generate_with_openrouter(prompt, system=""):
+    """Use OpenRouter after Manus; keep model choice and spend limits in repository vars."""
+    api_key = env("OPENROUTER_API_KEY")
+    if not api_key:
+        return ""
+    models = _openrouter_model_ids(env(
+        "OPENROUTER_FALLBACK_MODELS",
+        env("OPENROUTER_MODEL", "openrouter/auto") + ",openrouter/free",
+    ))
+    if not models:
+        log("OpenRouter key is configured but no fallback model is enabled.")
+        return ""
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    timeout = OPENROUTER_REQUEST_TIMEOUT
+    for model_id in models[:4]:
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model_id,
+                        "messages": [
+                            {"role": "system", "content": str(system or "Follow the user's instructions exactly. Use only supplied evidence; do not invent facts.")},
+                            {"role": "user", "content": str(prompt)},
+                        ],
+                        "max_tokens": 11000,
+                        "temperature": 0.4,
+                    },
+                    timeout=timeout,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                choices = payload.get("choices") or []
+                message = (choices[0].get("message") or {}) if choices else {}
+                content = message.get("content", "")
+                if isinstance(content, list):
+                    output = "".join(
+                        str(part.get("text") or "")
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") in ("text", None)
+                    ).strip()
+                else:
+                    output = str(content or "").strip()
+                if not output:
+                    raise RuntimeError("OpenRouter returned an empty chat completion")
+                actual_model = str(payload.get("model") or model_id)
+                usage = payload.get("usage") or {}
+                tokens = usage.get("total_tokens")
+                suffix = f"; total_tokens={tokens}" if tokens is not None else ""
+                log(f"OpenRouter completed long-form text generation via {actual_model}{suffix}.")
+                return output
+            except requests.RequestException as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                retryable = status in (408, 425, 429, 500, 502, 503, 504) or status is None
+                if retryable and attempt == 0:
+                    retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
+                    try:
+                        delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 3.0
+                    except (TypeError, ValueError):
+                        delay = 3.0
+                    log(f"OpenRouter model {model_id} unavailable (HTTP {status or 'network'}); retrying once in {delay:.0f}s.")
+                    time_module.sleep(delay)
+                    continue
+                detail = ""
+                response_obj = getattr(exc, "response", None)
+                if response_obj is not None:
+                    try:
+                        detail = str((response_obj.json().get("error") or {}).get("message") or response_obj.text or "")
+                    except Exception:
+                        detail = str(getattr(response_obj, "text", "") or "")
+                detail = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[REDACTED]", detail)[:240]
+                log(f"OpenRouter model {model_id} failed (HTTP {status or 'network'}): {detail or type(exc).__name__}")
+                break
+            except Exception as exc:
+                detail = re.sub(r"(?i)(?:sk-or-v1-)[A-Fa-f0-9]{8,}", "[REDACTED]", str(exc))[:220]
+                log(f"OpenRouter model {model_id} failed ({type(exc).__name__}: {detail}); trying next route.")
+                break
+    return ""
+
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
@@ -1508,7 +1609,7 @@ def _generate_text(prompt,system,model):
             if status in (401,403,429,500,502,503,504) or status is None:
                 fallback_error=primary_error
                 if status in (401,403):
-                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to free providers")
+                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to Manus/OpenRouter/free fallbacks")
                 else:
                     for fallback_model in fallback_models:
                         log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
@@ -1523,6 +1624,9 @@ def _generate_text(prompt,system,model):
                 )
                 if manus_output:
                     return manus_output
+                openrouter_output=_generate_with_openrouter(prompt,system)
+                if openrouter_output:
+                    return openrouter_output
                 opencode_output=_generate_with_free_opencode(prompt,system)
                 if opencode_output:
                     return opencode_output
@@ -1588,11 +1692,14 @@ def _generate_text(prompt,system,model):
         )
         if manus_output:
             return manus_output
+        openrouter_output=_generate_with_openrouter(prompt,system)
+        if openrouter_output:
+            return openrouter_output
         free_output=_generate_with_free_opencode(prompt,system)
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable under the zero-cost policy, Manus has no usable account/task, and all configured free OpenCode models failed; "
+            "Gemini is unavailable, Manus and OpenRouter have no usable route, and all configured free OpenCode models failed (zero-cost Claude/Anthropic policy remains enforced); "
             "paid providers remain disabled."
         )
 
