@@ -296,6 +296,61 @@ class LLMAuthenticationTests(unittest.TestCase):
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             self.assertTrue(pipeline._has_text_provider_configured())
 
+    def test_openrouter_defaults_to_free_route_even_when_auto_is_configured(self):
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+            "ALLOW_PAID_OPENROUTER_FALLBACK": "false",
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "provider/free-model",
+                "choices": [{"message": {"content": "Free-only response"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 900},
+            },
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response) as post:
+                output = pipeline._generate_with_openrouter("user request", "system instructions")
+        self.assertEqual(output, "Free-only response")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "openrouter/free")
+
+    def test_openrouter_retries_truncated_free_completion_with_lower_token_ceiling(self):
+        values = {
+            "OPENROUTER_API_KEY": "test-openrouter-key",
+            "OPENROUTER_MODEL": "openrouter/auto",
+            "OPENROUTER_FALLBACK_MODELS": "",
+            "ALLOW_PAID_OPENROUTER_FALLBACK": "false",
+            "OPENROUTER_MAX_TOKENS": "4096",
+            "OPENROUTER_TRUNCATION_RETRY_MAX_TOKENS": "3072",
+        }
+        truncated = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "provider/free-model",
+                "choices": [{"message": {"content": "partial"}, "finish_reason": "length"}],
+                "usage": {"completion_tokens": 4096, "total_tokens": 5000},
+            },
+        )
+        complete = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "provider/free-model",
+                "choices": [{"message": {"content": "Complete script"}, "finish_reason": "stop"}],
+                "usage": {"completion_tokens": 2800, "total_tokens": 3600},
+            },
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[truncated, complete]) as post:
+                output = pipeline._generate_with_openrouter("user request", "system instructions")
+        self.assertEqual(output, "Complete script")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["model"], "openrouter/free")
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["max_tokens"], 4096)
+        self.assertEqual(post.call_args_list[1].kwargs["json"]["max_tokens"], 3072)
+
     def test_openrouter_returns_chat_completion_and_uses_bearer_secret(self):
         values = {
             "OPENROUTER_API_KEY": "test-openrouter-key",
