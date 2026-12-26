@@ -1804,6 +1804,143 @@ def _generate_with_openrouter(prompt, system=""):
     return ""
 
 
+def _compatible_chat_text(payload) -> str:
+    """Extract text from an OpenAI-compatible chat completion response."""
+    choices = payload.get("choices") if isinstance(payload, dict) else []
+    message = (choices[0].get("message") or {}) if choices else {}
+    value = message.get("content", "")
+    if isinstance(value, list):
+        return "".join(
+            str(part.get("text") or "")
+            for part in value
+            if isinstance(part, dict) and part.get("type") in ("text", None)
+        ).strip()
+    return str(value or "").strip()
+
+
+def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt, system):
+    """Try only model IDs already verified as free by the provider's live catalogue."""
+    for model_id in list(dict.fromkeys(model_ids))[:8]:
+        try:
+            response = requests.post(
+                base_url.rstrip("/") + "/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "model": model_id,
+                    "messages": [
+                        {"role": "system", "content": str(system or "")},
+                        {"role": "user", "content": str(prompt or "")},
+                    ],
+                },
+                timeout=(10, 120),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            output = _compatible_chat_text(payload)
+            if not output:
+                log(f"{provider} free model {model_id} returned an empty completion; trying the next free route.")
+                continue
+            usage = payload.get("usage") if isinstance(payload, dict) else {}
+            total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            suffix = f"; total_tokens={total_tokens}" if total_tokens is not None else ""
+            log(f"{provider} completed long-form text generation via free model {model_id}{suffix}.")
+            return output
+        except requests.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            # Do not emit provider response bodies: they may contain account or request data.
+            log(f"{provider} free model {model_id} unavailable (HTTP {status or 'network'}); trying the next verified free route.")
+        except Exception as exc:
+            log(f"{provider} free model {model_id} failed ({type(exc).__name__}); trying the next verified free route.")
+    return ""
+
+
+def _generate_with_experiential(prompt, system=""):
+    """Use Experiential Labs only through catalogue-listed :free routes."""
+    api_key = env("EXPLABS_API_KEY")
+    if not api_key:
+        return ""
+    base_url = "https://api.experientiallabs.ai/v1"
+    preferred = _openrouter_model_ids(env(
+        "EXPLABS_FREE_MODELS",
+        "deepseek-v4.1-flash-uncensored:free,deepseek-v4.1-flash-1214-uncensored:free,gpt-6-luna:free",
+    ))
+    try:
+        response = requests.get(
+            base_url + "/models",
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=(10, 25),
+        )
+        response.raise_for_status()
+        rows = response.json().get("data") or []
+        available = {
+            str(item.get("id") or "").strip()
+            for item in rows
+            if isinstance(item, dict) and str(item.get("id") or "").strip().endswith(":free")
+        }
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        log(f"Experiential free-model catalogue unavailable (HTTP {status or type(exc).__name__}); skipping this route.")
+        return ""
+    models = [model_id for model_id in preferred if model_id in available]
+    if not models:
+        log("Experiential key is present, but its callable catalogue exposes none of the configured free-only model routes.")
+        return ""
+    return _compatible_gateway_generate(
+        "Experiential",
+        base_url,
+        api_key,
+        models,
+        prompt,
+        system,
+    )
+
+
+def _generate_with_xkiro(prompt, system=""):
+    """Use xKiro only for models whose live catalogue explicitly marks access_tier=free."""
+    api_key = env("XKIRO_API_KEY")
+    if not api_key:
+        return ""
+    base_url = "https://api.xkiro.com/v1"
+    preferred = _openrouter_model_ids(env(
+        "XKIRO_FREE_MODELS",
+        "qwen/qwen3.8-max:free,qwen/qwen3.7-plus:free,qwen/qwen3.6-plus:free,qwen/qwen3.5-plus:free,qwen/qwen3.8-omni-flash:free,stealth/crux-alpha:free,recursive/flint-v1.1:free,cohere/command-a-reasoning,cohere/north-mini-code",
+    ))
+    try:
+        response = requests.get(
+            base_url + "/models",
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=(10, 25),
+        )
+        response.raise_for_status()
+        rows = response.json().get("data") or []
+        available = {
+            str(item.get("id") or "").strip()
+            for item in rows
+            if isinstance(item, dict)
+            and str(item.get("access_tier") or "").strip().casefold() == "free"
+        }
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        log(f"xKiro free-model catalogue unavailable (HTTP {status or type(exc).__name__}); skipping this route.")
+        return ""
+    models = [model_id for model_id in preferred if model_id in available]
+    if not models:
+        log("xKiro key is present, but no configured model is marked free in its live catalogue.")
+        return ""
+    return _compatible_gateway_generate(
+        "xKiro",
+        base_url,
+        api_key,
+        models,
+        prompt,
+        system,
+    )
+
+
 def _generate_text(prompt,system,model):
     """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
@@ -1885,6 +2022,12 @@ def _generate_text(prompt,system,model):
                 )
                 if manus_output:
                     return manus_output
+                experiential_output=_generate_with_experiential(prompt,system)
+                if experiential_output:
+                    return experiential_output
+                xkiro_output=_generate_with_xkiro(prompt,system)
+                if xkiro_output:
+                    return xkiro_output
                 openrouter_output=_generate_with_openrouter(prompt,system)
                 if openrouter_output:
                     return openrouter_output
@@ -1953,6 +2096,12 @@ def _generate_text(prompt,system,model):
         )
         if manus_output:
             return manus_output
+        experiential_output=_generate_with_experiential(prompt,system)
+        if experiential_output:
+            return experiential_output
+        xkiro_output=_generate_with_xkiro(prompt,system)
+        if xkiro_output:
+            return xkiro_output
         openrouter_output=_generate_with_openrouter(prompt,system)
         if openrouter_output:
             return openrouter_output
@@ -1960,8 +2109,8 @@ def _generate_text(prompt,system,model):
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable; zero-cost policy for Claude/Anthropic remains enforced, Manus and OpenRouter have no usable route, and all configured free OpenCode models failed; "
-            "paid providers remain disabled."
+            "Gemini is unavailable; Manus, Experiential free routes, xKiro free routes, OpenRouter and configured free OpenCode models have no usable route; "
+            "paid Anthropic providers remain disabled."
         )
 
     oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
@@ -2573,6 +2722,8 @@ def _has_text_provider_configured():
         for name in (
             "GEMINI_API_KEY",
             "OPENROUTER_API_KEY",
+            "EXPLABS_API_KEY",
+            "XKIRO_API_KEY",
             "FREELLMAPI_API_KEY",
             "OPENCODE_API_KEY",
             "CLAUDE_CODE_OAUTH_TOKEN",
