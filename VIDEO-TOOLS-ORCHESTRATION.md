@@ -4,7 +4,7 @@
 
 Use the 22 supplied repositories as a coordinated production toolset, not as 22 competing renderers. The existing FFmpeg-first pipeline remains the deterministic production engine. Agent tools handle research, planning and specialist work; local desktop apps are optional editorial/capture lanes; additional renderers are selected only when a project genuinely benefits from them.
 
-The implementation registers every supplied repository in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, and adds optional WhisperX forced alignment to scripts/generate_video.py. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
+The implementation registers every supplied repository in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, and adds optional WhisperX forced alignment to scripts/generate_video.py. The Edit Labs AI editorial methods now share sentence-aware word-index boundaries between scene/B-roll planning and FFmpeg scene timing, preventing visual cuts from landing in the middle of a spoken thought. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
 
 ## Production workflow
 
