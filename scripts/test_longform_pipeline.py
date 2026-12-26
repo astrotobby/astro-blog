@@ -2098,6 +2098,7 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fake-explabs-key")
         self.assertEqual(post.call_args.args[0], "https://api.experientiallabs.ai/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-v4.1-flash-uncensored:free")
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 6000)
 
     def test_xkiro_uses_only_models_marked_free_by_live_catalogue(self):
         values = {
