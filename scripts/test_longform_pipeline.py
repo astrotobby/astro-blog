@@ -161,6 +161,42 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertIn("Do not call tools", command[-1])
         self.assertEqual(run.call_args.kwargs["timeout"], pipeline.OPENCODE_REQUEST_TIMEOUT)
 
+    def test_gemini_outage_uses_manus_before_opencode(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+            "GEMINI_FALLBACK_MODELS": "",
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/deepseek-v4.1-flash-free",
+        }
+        unavailable = pipeline.requests.Response()
+        unavailable.status_code = 401
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=unavailable):
+                with patch.object(pipeline, "_generate_with_manus_fallback", return_value="Manus script JSON") as manus:
+                    with patch.object(pipeline, "_generate_with_free_opencode") as opencode:
+                        output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "Manus script JSON")
+        manus.assert_called_once_with("prompt", "system", "unused-model", purpose="gemini-failure")
+        opencode.assert_not_called()
+
+    def test_no_gemini_uses_manus_before_opencode(self):
+        values = {
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "true",
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/deepseek-v4.1-flash-free",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_with_manus_fallback", return_value="Manus script JSON") as manus:
+                with patch.object(pipeline, "_generate_with_free_opencode") as opencode:
+                    output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "Manus script JSON")
+        manus.assert_called_once_with("prompt", "system", "unused-model", purpose="gemini-unconfigured")
+        opencode.assert_not_called()
+
     def test_gemini_outage_falls_back_to_freellmapi_before_anthropic(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
@@ -350,7 +386,7 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_manus_engagement_revision_gets_explicit_repetition_cleanup_instructions(self):
-        narration = " ".join(["original"] * 1500)
+        narration = " ".join(["original"] * 1100)
         revised = " ".join(["revised"] * 1500)
         calls = []
         class FakePool:
@@ -391,6 +427,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertIn("Seattle arena readiness versus Las Vegas site uncertainty", prompt)
         self.assertEqual(schema["required"], ["narration"])
         self.assertLess(len(prompt.split()), 4500)
+        self.assertLessEqual(len(prompt), pipeline.manus_pool.MAX_MANUS_PROMPT_CHARS)
 
     def test_manus_engagement_revision_returns_none_when_no_account_is_eligible(self):
         class EmptyPool:
