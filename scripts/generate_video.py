@@ -3193,9 +3193,94 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
 
 
 
+_VIDEO_ENCODER_CACHE = {}
+
+
+def _video_encoder_candidates():
+    """Return encoder preference; CPU x264 always remains the safe fallback."""
+    requested = env("VIDEO_ENCODER", "auto").strip().lower()
+    candidates = {
+        "auto": ("h264_nvenc", "h264_qsv", "h264_amf", "libx264"),
+        "nvidia": ("h264_nvenc", "libx264"),
+        "nvenc": ("h264_nvenc", "libx264"),
+        "intel": ("h264_qsv", "libx264"),
+        "qsv": ("h264_qsv", "libx264"),
+        "amd": ("h264_amf", "libx264"),
+        "amf": ("h264_amf", "libx264"),
+        "cpu": ("libx264",),
+        "libx264": ("libx264",),
+    }
+    if requested not in candidates:
+        log(f"Unknown VIDEO_ENCODER={requested!r}; using automatic hardware detection.")
+        requested = "auto"
+    return candidates[requested]
+
+
+def _encoder_quality_args(encoder, profile="final"):
+    """Use encoder-specific quality controls with a consistent 1080p target."""
+    if encoder == "h264_nvenc":
+        preset = "p2" if profile == "preview" else "p5"
+        quality = "19" if profile == "preview" else "18"
+        return ["-c:v", encoder, "-preset", preset, "-rc", "vbr", "-cq", quality, "-b:v", "0"]
+    if encoder == "h264_qsv":
+        quality = "20" if profile == "preview" else "18"
+        return ["-c:v", encoder, "-preset", "veryfast" if profile == "preview" else "medium",
+                "-global_quality", quality]
+    if encoder == "h264_amf":
+        quality = "20" if profile == "preview" else "18"
+        return ["-c:v", encoder, "-quality", "speed" if profile == "preview" else "quality",
+                "-rc", "cqp", "-qp_i", quality, "-qp_p", quality]
+    if profile == "preview":
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16"]
+    if profile == "story":
+        return ["-c:v", "libx264", "-preset", "medium", "-crf", "19"]
+    return ["-c:v", "libx264", "-preset", "slow", "-crf", "18"]
+
+
+def _select_video_encoder():
+    """Probe actual encoder execution; never trust codec listing as GPU availability."""
+    cached = _VIDEO_ENCODER_CACHE.get("selected")
+    if cached:
+        return cached
+    candidates = _video_encoder_candidates()
+    for encoder in candidates:
+        if encoder == "libx264":
+            _VIDEO_ENCODER_CACHE["selected"] = encoder
+            log("FFmpeg encoder selected: libx264 (CPU fallback).")
+            return encoder
+        try:
+            probe = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.08",
+                    "-frames:v", "1", "-an", "-pix_fmt", "yuv420p",
+                    *_encoder_quality_args(encoder, "preview"),
+                    "-f", "null", "-",
+                ],
+                capture_output=True,
+                timeout=12,
+                check=False,
+            )
+            if probe.returncode == 0:
+                _VIDEO_ENCODER_CACHE["selected"] = encoder
+                log(f"FFmpeg hardware encoder selected after live probe: {encoder}.")
+                return encoder
+            detail = (probe.stderr or b"").decode("utf-8", errors="replace")[-220:]
+            log(f"FFmpeg encoder {encoder} unavailable on this runner; trying the next option. {detail}")
+        except Exception as exc:
+            log(f"FFmpeg encoder {encoder} probe failed ({type(exc).__name__}); trying the next option.")
+    _VIDEO_ENCODER_CACHE["selected"] = "libx264"
+    return "libx264"
+
+
+def _video_encoder_args(profile="final"):
+    encoder = _select_video_encoder()
+    return _encoder_quality_args(encoder, profile)
+
+
 def _encode_args(fps):
-    return ["-r", str(fps), "-pix_fmt", "yuv420p", "-an", "-c:v", "libx264",
-            "-preset", "veryfast", "-crf", "16"]
+    return ["-r", str(fps), "-pix_fmt", "yuv420p", "-an",
+            *_video_encoder_args("preview")]
 
 
 def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_duration=None):
@@ -3671,7 +3756,7 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
            # Efficient high-quality 1080p master: slower x264 encoding improves
            # compression at the same visual quality. CRF controls quality while
            # maxrate/bufsize prevent unusually complex scenes bloating the upload.
-           "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-maxrate", "12M",
+           *_video_encoder_args("final"), "-maxrate", "12M",
            "-bufsize", "24M", "-profile:v", "high",
            "-pix_fmt", "yuv420p", "-r", str(fps), "-g", str(fps * 2),
            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
@@ -3688,6 +3773,22 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     tag = "" if name == "vertical" else "_yt"
     render_started = time.monotonic()
     voice, duration, word_timings, provider = make_voice(narration, cfg, tag)
+    # VEED Clean Audio is an explicitly enabled, credit-consuming optional pass.
+    # It is accepted only when the duration remains aligned with the original Edge
+    # TTS word boundaries; otherwise the untouched source narration stays in use.
+    try:
+        from external_providers import clean_audio_with_veed
+        cleaned_voice = clean_audio_with_veed(voice)
+        if cleaned_voice:
+            cleaned_duration = ffprobe_duration(cleaned_voice)
+            if cleaned_duration > 0.25 and abs(cleaned_duration - duration) <= 0.25:
+                voice = cleaned_voice
+                duration = cleaned_duration
+                log("VEED cleaned narration accepted; original Edge TTS word timings retained.")
+            else:
+                log("VEED audio duration changed or failed validation; preserving original Edge TTS narration.")
+    except Exception as exc:
+        log(f"VEED audio cleanup skipped ({type(exc).__name__}); preserving original Edge TTS narration.")
     log(f"Narration synthesis completed in {time.monotonic() - render_started:.1f}s ({provider}, {duration:.1f}s speech)")
     if cfg["video"].get("captions"):
         if not word_timings_valid(word_timings, narration):
@@ -3743,7 +3844,7 @@ def make_story_cut(vertical, duration):
     run(["ffmpeg", "-y", "-v", "error", "-i", str(vertical), "-t", f"{STORY_MAX_SECONDS}",
          "-vf", f"fade=t=out:st={fade_start}:d=1.2",
          "-af", f"afade=t=out:st={fade_start}:d=1.2",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-maxrate", "12M",
+         *_video_encoder_args("story"), "-maxrate", "12M",
          "-bufsize", "24M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
          "-movflags", "+faststart", str(out)])
     log(f"story cut {STORY_MAX_SECONDS:.0f}s -> {out.name}")
