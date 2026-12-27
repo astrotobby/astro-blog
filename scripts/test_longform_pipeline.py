@@ -847,7 +847,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertIn("1,600-1,750 spoken words", repair_prompt)
         self.assertIn("VERIFIED SOURCE BUNDLE:", repair_prompt)
         self.assertIn("Verified timeline, named participants", repair_prompt)
-        self.assertIn("prior factual narration", repair_prompt)
+        self.assertIn("prior prior prior", repair_prompt)
         self.assertIn("CURRENT EDITED CANDIDATE TO REPAIR (1083 words)", repair_prompt)
         self.assertIn("Do not repeat the thesis", repair_prompt)
         self.assertEqual(words, 1650)
