@@ -946,7 +946,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         )
         self.assertEqual(words, 1650)
         self.assertEqual(revised, recovered_edit.strip())
-        self.assertNotIn("\\n", revised)
+        self.assertNotIn("\n", revised)
 
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
         short_edit = "concise " * 1083
