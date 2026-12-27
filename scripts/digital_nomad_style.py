@@ -73,6 +73,20 @@ unbranded production contract.
 """.strip()
 
 
+def manus_editorial_directive() -> str:
+    """Compact style instruction that fits the Manus API's bounded prompt budget."""
+    return (
+        "DIJITOL NOMAD STYLE: create a curiosity-led animated technology explainer about AI, "
+        "software, coding, agents or workflow automation. Anchor it in one specific, verified "
+        "real-world scenario; explain the mechanism with plain-English analogies and concrete "
+        "steps; build escalating examples, trade-offs and a satisfying practical payoff. Add a "
+        "meaningful reveal or mini-payoff every 45–60 seconds. Use a conversational male-narrator "
+        "voice, precise curiosity-led titles and clear cause/effect. No hype, fake experts, invented "
+        "demos, quotes, benchmarks, features or outcomes. Do not copy another channel's wording, "
+        "characters or artwork; do not drift into dating or self-improvement."
+    )
+
+
 def _metadata_value(prompt: str, key: str) -> str:
     match = re.search(rf"(?:^|\|){re.escape(key)}:([^|]*)", str(prompt or ""))
     return re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
