@@ -1363,11 +1363,12 @@ class ManusPool:
         audit_text = json.dumps(compact_audit, ensure_ascii=False)
         outline_text = json.dumps(compact_outline, ensure_ascii=False)
 
+        target_words = min(max_words, max(min_words, int(round(min_words + (max_words - min_words) * 0.36))))
         writer_prompt = (
             "ROLE: LONG-FORM SCRIPTWRITER. Use only the supplied source excerpts and audit. "
             "Return JSON with title, a 1–2 sentence description (280 characters max), 10–15 tags, "
             "and narration. "
-            f"Write {min_words}–{max_words} spoken words, targeting 1,050. "
+            f"Write {min_words}–{max_words} spoken words, targeting {target_words:,}. "
             "Build 4-6 distinct story movements. Open with a specific supported hook; add a new "
             "fact, consequence or perspective in each movement; use natural transitions and "
             "mini-payoffs; finish with a memorable, supported takeaway and what happens next. "
