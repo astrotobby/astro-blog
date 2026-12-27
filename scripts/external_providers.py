@@ -278,6 +278,172 @@ def veed_clean_audio_from_url(audio_url: str, output_path: str | Path) -> Path:
     return destination
 
 
+def veed_reframe_from_url(
+    video_url: str,
+    output_path: str | Path,
+    *,
+    source_duration_seconds: float,
+    captions: str = "none",
+    accent_color: str | None = None,
+) -> dict[str, Any]:
+    """Reframe an existing landscape short to 9:16 through VEED's Reframe API.
+
+    This is an opt-in short-form lane only. It never edits the 16:9 long-form
+    master. Captions default to none so the pipeline can apply its own validated
+    word-level caption track after reframing.
+    """
+    if _env("VEED_REFRAME_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError("VEED Reframe is disabled")
+    api_key = _env("VEED_API_KEY")
+    if not api_key:
+        raise RuntimeError("VEED_API_KEY is not configured")
+    if not str(video_url).startswith(("https://", "http://")):
+        raise ValueError("VEED Reframe requires a public HTTP(S) video URL")
+    duration = float(source_duration_seconds)
+    if duration <= 0 or duration > 600:
+        raise ValueError("VEED Reframe accepts source clips up to 600 seconds")
+    if captions not in {"none", "clean", "boxed", "highlight", "pill"}:
+        raise ValueError("Unsupported VEED Reframe caption style")
+    try:
+        max_usd = float(_env("VEED_REFRAME_MAX_USD", "0"))
+    except ValueError as exc:
+        raise ValueError("VEED_REFRAME_MAX_USD must be a valid dollar amount") from exc
+    if max_usd <= 0:
+        raise RuntimeError("Set a positive VEED_REFRAME_MAX_USD ceiling before using Reframe")
+    billed_minutes = max(1, int((duration + 59.999) // 60))
+    estimated_usd = billed_minutes * 0.50
+    if estimated_usd > max_usd:
+        raise RuntimeError(
+            f"VEED Reframe estimate ${estimated_usd:.2f} exceeds configured ceiling ${max_usd:.2f}"
+        )
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    request_body: dict[str, Any] = {
+        "video_url": video_url,
+        "captions": captions,
+    }
+    if accent_color and captions in {"highlight", "pill"}:
+        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent_color):
+            raise ValueError("VEED Reframe accent_color must be #RRGGBB")
+        request_body["accent_color"] = accent_color
+
+    submitted = requests.post(
+        f"{VEED_BASE_URL}/reframe",
+        headers=headers,
+        json=request_body,
+        timeout=(10, 90),
+    )
+    submitted.raise_for_status()
+    submit_data = submitted.json().get("data") or {}
+    job_id = str(submit_data.get("job_id") or "").strip()
+    if not job_id:
+        raise RuntimeError("VEED Reframe returned no job_id")
+
+    try:
+        poll_seconds = max(3.0, min(float(_env("VEED_POLL_SECONDS", "10")), 30.0))
+        timeout_seconds = max(60.0, min(float(_env("VEED_JOB_TIMEOUT_SECONDS", "1200")), 3600.0))
+    except ValueError:
+        poll_seconds, timeout_seconds = 10.0, 1200.0
+    deadline = time.monotonic() + timeout_seconds
+    result_data: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        time.sleep(poll_seconds)
+        status_response = requests.get(
+            f"{VEED_BASE_URL}/reframe/{job_id}",
+            headers=headers,
+            timeout=(10, 60),
+        )
+        status_response.raise_for_status()
+        payload = status_response.json()
+        result_data = payload.get("data") or {}
+        status = str(result_data.get("status") or "").upper()
+        if status in {"FAILED", "ERROR", "CANCELLED"}:
+            error = result_data.get("error") or {}
+            raise RuntimeError(
+                f"VEED Reframe job {job_id} ended with {status}: "
+                f"{str(error.get('message') or error.get('code') or '')[:180]}"
+            )
+        if status == "COMPLETED":
+            break
+    else:
+        raise TimeoutError(f"VEED Reframe job {job_id} exceeded {timeout_seconds:.0f}s")
+
+    result = result_data.get("result") or {}
+    video = result.get("video") or {}
+    download_url = str(video.get("url") or "").strip()
+    if not download_url.startswith(("https://", "http://")):
+        raise RuntimeError("VEED Reframe completed but returned no video URL")
+    downloaded = requests.get(download_url, timeout=(10, 240))
+    downloaded.raise_for_status()
+    destination = Path(output_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(downloaded.content)
+    if destination.stat().st_size < 10_000:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError("VEED Reframe returned an empty or invalid MP4")
+
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        probe = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of", "json", str(destination),
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        streams = json.loads(probe.stdout).get("streams") or []
+        if not streams or int(streams[0].get("height", 0)) <= int(streams[0].get("width", 0)):
+            destination.unlink(missing_ok=True)
+            raise RuntimeError("VEED Reframe output failed 9:16 portrait validation")
+
+    return {
+        "job_id": job_id,
+        "output_path": str(destination),
+        "estimated_usd": estimated_usd,
+        "credits_estimated": submit_data.get("credits_estimated"),
+        "credits_charged": result_data.get("credits_charged"),
+        "status": "COMPLETED",
+        "duration_seconds": duration,
+        "captions": captions,
+    }
+
+
+def reframe_short_with_veed(
+    video_path: str | Path,
+    output_path: str | Path,
+    *,
+    captions: str = "none",
+) -> dict[str, Any] | None:
+    """Upload a local short to ContentStudio, then run VEED's optional Reframe."""
+    if _env("VEED_REFRAME_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
+        return None
+    source = Path(video_path)
+    if not source.is_file() or source.stat().st_size == 0:
+        raise RuntimeError(f"Short-form source is missing or empty: {source}")
+    # ffprobe is required to estimate cost before submitting the paid job.
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("ffprobe is required to estimate VEED Reframe cost before submission")
+    probe = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(source)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    duration = float(probe.stdout.strip())
+    if duration <= 0 or duration > 600:
+        raise RuntimeError("VEED Reframe source must be between 0 and 600 seconds")
+    uploaded = contentstudio_upload_media(source)
+    return veed_reframe_from_url(
+        uploaded["url"],
+        output_path,
+        source_duration_seconds=duration,
+        captions=captions,
+    )
+
+
 def clean_audio_with_veed(audio_path: str | Path) -> Path | None:
     """Optionally clean narration, using ContentStudio as durable media ingress.
 
