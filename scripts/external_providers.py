@@ -73,7 +73,7 @@ def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-fo
             },
             {"role": "user", "content": str(prompt or "")},
         ],
-        "max_tokens": max_tokens,
+        "max_completion_tokens": max_tokens,
     }
     try:
         response = requests.post(
@@ -125,7 +125,7 @@ def groq_healthcheck() -> dict[str, Any]:
             json={
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply with exactly READY."}],
-                "max_tokens": 12,
+                "max_completion_tokens": 12,
             },
             timeout=(10, 45),
         )
