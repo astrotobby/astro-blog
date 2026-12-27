@@ -1997,14 +1997,6 @@ def _generate_text(prompt,system,model):
                 )
                 if manus_output:
                     return manus_output
-                try:
-                    from external_providers import generate_with_groq
-                    groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
-                except Exception as groq_error:
-                    log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to existing providers.")
-                    groq_output = ""
-                if groq_output:
-                    return groq_output
                 xkiro_output=_generate_with_xkiro(prompt,system)
                 if xkiro_output:
                     return xkiro_output
@@ -2045,6 +2037,15 @@ def _generate_text(prompt,system,model):
                     except Exception as free_error:
                         log(f"FreeLLMAPI fallback unavailable: {type(free_error).__name__}: {str(free_error)[:300]}")
 
+                try:
+                    from external_providers import generate_with_groq
+                    groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
+                except Exception as groq_error:
+                    log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to paid fallbacks.")
+                    groq_output = ""
+                if groq_output:
+                    return groq_output
+
                 allow_paid_anthropic=env("ALLOW_PAID_ANTHROPIC_FALLBACK","false").strip().lower()=="true"
                 anthropic_key=env("ANTHROPIC_API_KEY") if allow_paid_anthropic else ""
                 if anthropic_key:
@@ -2076,14 +2077,6 @@ def _generate_text(prompt,system,model):
         )
         if manus_output:
             return manus_output
-        try:
-            from external_providers import generate_with_groq
-            groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
-        except Exception as groq_error:
-            log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to existing providers.")
-            groq_output = ""
-        if groq_output:
-            return groq_output
         xkiro_output=_generate_with_xkiro(prompt,system)
         if xkiro_output:
             return xkiro_output
@@ -2093,9 +2086,17 @@ def _generate_text(prompt,system,model):
         free_output=_generate_with_free_opencode(prompt,system)
         if free_output:
             return free_output
+        try:
+            from external_providers import generate_with_groq
+            groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
+        except Exception as groq_error:
+            log(f"Groq fallback adapter failed ({type(groq_error).__name__}); no usable free route remains.")
+            groq_output = ""
+        if groq_output:
+            return groq_output
         raise RuntimeError(
-            "Gemini is unavailable; the zero-cost policy has no usable Manus, xKiro free, OpenRouter or free OpenCode route; "
-            "paid Anthropic providers remain disabled."
+            "Gemini is unavailable; no usable free Manus, xKiro, OpenRouter or OpenCode route responded, "
+            "and the opt-in budgeted Groq route was not usable; paid Anthropic remains disabled."
         )
 
     oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
