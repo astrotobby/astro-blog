@@ -32,7 +32,7 @@ class VideoToolRegistryTests(unittest.TestCase):
     def test_every_requested_repository_is_registered_once(self):
         registry = video_toolchain.load_registry()
         repositories = [row["repository"] for row in registry["tools"]]
-        self.assertEqual(len(repositories), 32)
+        self.assertEqual(len(repositories), 33)
         self.assertEqual(set(repositories), EXPECTED_REPOSITORIES)
         self.assertEqual(len(repositories), len(set(repositories)))
 
