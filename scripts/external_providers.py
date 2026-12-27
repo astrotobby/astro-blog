@@ -233,6 +233,300 @@ def groq_healthcheck() -> dict[str, Any]:
         return {"configured": True, "ready": False, "model": model, "reason": f"HTTP {status or 'network'}: {_safe_error(exc)}"}
 
 
+
+CONTENTSTUDIO_MCP_DEFAULT_URL = "https://mcp.contentstudio.io/mcp"
+
+
+def _contentstudio_mcp_message(response) -> dict[str, Any]:
+    """Decode JSON or Server-Sent Events returned by the MCP Streamable HTTP transport."""
+    try:
+        payload = response.json()
+        if isinstance(payload, dict):
+            return payload
+    except Exception:
+        pass
+    raw = str(getattr(response, "text", "") or "")
+    messages = []
+    for event in re.split(r"\r?\n\r?\n", raw):
+        data_lines = [
+            line[5:].lstrip()
+            for line in event.splitlines()
+            if line.startswith("data:")
+        ]
+        if not data_lines:
+            continue
+        candidate = "\n".join(data_lines).strip()
+        if not candidate or candidate == "[DONE]":
+            continue
+        try:
+            decoded = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(decoded, dict):
+            messages.append(decoded)
+    if messages:
+        return messages[-1]
+    raise RuntimeError("ContentStudio MCP returned neither a JSON-RPC response nor an SSE data event")
+
+
+def _contentstudio_mcp_request(
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    request_id: int | None = 1,
+    session_id: str = "",
+) -> tuple[dict[str, Any], str]:
+    """Send one JSON-RPC request to ContentStudio's documented Streamable HTTP MCP endpoint."""
+    api_key = _env("CONTENTSTUDIO_API_KEY") or _env("CONTENTSTUDIO_MCP_API_KEY")
+    if not api_key:
+        raise RuntimeError("CONTENTSTUDIO_API_KEY is required for ContentStudio MCP")
+    endpoint = _env("CONTENTSTUDIO_MCP_URL", CONTENTSTUDIO_MCP_DEFAULT_URL).strip()
+    if not endpoint.startswith("https://"):
+        raise RuntimeError("ContentStudio MCP URL must use HTTPS")
+    headers = {
+        "X-API-Key": api_key,
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-03-26",
+    }
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    body: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if request_id is not None:
+        body["id"] = request_id
+    if params is not None:
+        body["params"] = params
+    response = requests.post(endpoint, headers=headers, json=body, timeout=(10, 75))
+    response.raise_for_status()
+    returned_session = str(response.headers.get("Mcp-Session-Id") or session_id)
+    if response.status_code in {202, 204} or not str(getattr(response, "text", "") or "").strip():
+        return {}, returned_session
+    message = _contentstudio_mcp_message(response)
+    error = message.get("error")
+    if error:
+        detail = str(error.get("message") or error.get("code") or "JSON-RPC request failed")
+        raise RuntimeError("ContentStudio MCP " + method + " failed: " + detail[:240])
+    return message, returned_session
+
+
+def _contentstudio_mcp_tools() -> list[dict[str, Any]]:
+    """Initialize an MCP session and discover text-generation tools instead of guessing endpoint names."""
+    initialize = {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "astro-blog-longform", "version": "1.0.0"},
+    }
+    message, session_id = _contentstudio_mcp_request("initialize", initialize, request_id=1)
+    if not isinstance(message.get("result"), dict):
+        raise RuntimeError("ContentStudio MCP initialization returned no result")
+    _contentstudio_mcp_request(
+        "notifications/initialized", request_id=None, session_id=session_id
+    )
+    message, session_id = _contentstudio_mcp_request(
+        "tools/list", {}, request_id=2, session_id=session_id
+    )
+    tools = ((message.get("result") or {}).get("tools") or [])
+    if not isinstance(tools, list):
+        raise RuntimeError("ContentStudio MCP tools/list returned an invalid tool catalogue")
+    return [item for item in tools if isinstance(item, dict)]
+
+
+def _contentstudio_text_tool(tools: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Select a genuine text-writing/chat tool; exclude posting, captions, media and image/video tools."""
+    excluded = ("post", "schedule", "publish", "caption", "hashtag", "image", "video", "media", "analytics")
+    candidates = []
+    for tool in tools:
+        name = str(tool.get("name") or "").strip()
+        description = str(tool.get("description") or "").strip()
+        haystack = (name + " " + description).casefold()
+        if any(token in haystack for token in excluded):
+            continue
+        if not any(token in haystack for token in ("text", "write", "writer", "content", "chat", "generate", "article")):
+            continue
+        schema = tool.get("inputSchema") or {}
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(properties, dict):
+            continue
+        has_prompt = "messages" in properties or any(
+            key.casefold() in {
+                "prompt", "user_prompt", "input", "message", "query", "instruction",
+                "instructions", "request", "text", "content", "brief",
+            }
+            for key in properties
+        )
+        if not has_prompt:
+            continue
+        score = 0
+        if any(token in name.casefold() for token in ("chat", "write", "generate", "content")):
+            score += 10
+        if any(token in haystack for token in ("long-form", "article", "write content", "generate text", "ai chat")):
+            score += 5
+        candidates.append((score, tool))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1] if candidates else None
+
+
+def _contentstudio_text_arguments(
+    tool: dict[str, Any], prompt: str, system: str, max_words: int
+) -> dict[str, Any] | None:
+    """Map a script prompt to the discovered tool schema and reject unknown required inputs."""
+    schema = tool.get("inputSchema") or {}
+    properties = schema.get("properties") or {}
+    required = schema.get("required") or []
+    if not isinstance(properties, dict):
+        return None
+    arguments: dict[str, Any] = {}
+    prompt_keys = {
+        "prompt", "user_prompt", "input", "message", "query", "instruction",
+        "instructions", "request", "text", "content", "brief",
+    }
+    system_keys = {"system", "system_prompt", "system_instruction", "context"}
+    word_keys = {"max_words", "word_limit", "max_output_words", "target_words"}
+    for key, spec in properties.items():
+        normalized = str(key).casefold()
+        field_type = spec.get("type") if isinstance(spec, dict) else None
+        if normalized == "messages":
+            arguments[key] = [
+                {"role": "system", "content": str(system or "")},
+                {"role": "user", "content": str(prompt or "")},
+            ]
+        elif normalized in prompt_keys and field_type in (None, "string"):
+            arguments[key] = str(prompt or "")
+        elif normalized in system_keys and field_type in (None, "string"):
+            arguments[key] = str(system or "")
+        elif normalized in word_keys and field_type in (None, "integer", "number"):
+            arguments[key] = max_words
+        elif normalized in {"workspace_id", "workspaceid"}:
+            arguments[key] = _env("CONTENTSTUDIO_WORKSPACE_ID")
+        elif normalized in {"model", "model_id"} and _env("CONTENTSTUDIO_AI_TEXT_MODEL"):
+            arguments[key] = _env("CONTENTSTUDIO_AI_TEXT_MODEL")
+        elif normalized in {"mode", "content_type", "type"}:
+            enum = spec.get("enum") if isinstance(spec, dict) else None
+            if isinstance(enum, list):
+                choice = next((x for x in enum if str(x).casefold() in {"content", "text", "article", "chat"}), None)
+                if choice is not None:
+                    arguments[key] = choice
+    if any(key not in arguments for key in required):
+        return None
+    return arguments
+
+
+def _contentstudio_mcp_extract_text(result: dict[str, Any]) -> str:
+    if result.get("isError"):
+        raise RuntimeError("ContentStudio MCP text tool reported an error")
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        for key in ("script", "text", "output", "content", "response", "message", "result"):
+            value = structured.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    blocks = result.get("content") or []
+    texts = []
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and block.get("type") == "text":
+                value = str(block.get("text") or "").strip()
+                if value:
+                    texts.append(value)
+    return "\n".join(texts).strip()
+
+
+def contentstudio_ai_text_healthcheck() -> dict[str, Any]:
+    """Discover whether this ContentStudio workspace exposes an MCP text-writing tool."""
+    enabled = _env("CONTENTSTUDIO_AI_TEXT_ENABLED", "false").strip().casefold() in {"1", "true", "yes", "on"}
+    if not enabled:
+        return {"configured": bool(_env("CONTENTSTUDIO_API_KEY")), "ready": False, "reason": "AI text route is not explicitly enabled"}
+    if not (_env("CONTENTSTUDIO_API_KEY") or _env("CONTENTSTUDIO_MCP_API_KEY")):
+        return {"configured": False, "ready": False, "reason": "ContentStudio API key is missing"}
+    try:
+        tools = _contentstudio_mcp_tools()
+        selected = _contentstudio_text_tool(tools)
+        return {
+            "configured": True,
+            "ready": bool(selected),
+            "tool": str(selected.get("name")) if selected else "",
+            "reason": "" if selected else "MCP catalogue exposes no supported text-writing tool",
+        }
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return {
+            "configured": True,
+            "ready": False,
+            "reason": f"MCP discovery failed (HTTP {status or type(exc).__name__})",
+        }
+
+
+def generate_with_contentstudio_ai_text(
+    prompt: str, system: str = "", *, purpose: str = "long-form script"
+) -> str:
+    """Use ContentStudio AI Studio only when its MCP catalogue exposes a real text-writing tool.
+
+    The API does not assume a REST text-generation endpoint. It discovers supported
+    tools from the documented MCP server at runtime and safely skips if none exists.
+    """
+    if _env("CONTENTSTUDIO_AI_TEXT_ENABLED", "false").strip().casefold() not in {"1", "true", "yes", "on"}:
+        return ""
+    try:
+        max_words = int(_env("CONTENTSTUDIO_AI_TEXT_MAX_WORDS", "2200"))
+    except (TypeError, ValueError):
+        LOGGER.warning("ContentStudio AI text max-word limit is invalid; skipping the credit-metered route.")
+        return ""
+    if max_words <= 0:
+        LOGGER.warning("ContentStudio AI text max-word limit must be positive; skipping the route.")
+        return ""
+    api_key = _env("CONTENTSTUDIO_API_KEY") or _env("CONTENTSTUDIO_MCP_API_KEY")
+    if not api_key:
+        return ""
+    try:
+        tools = _contentstudio_mcp_tools()
+        tool = _contentstudio_text_tool(tools)
+        if not tool:
+            LOGGER.info("ContentStudio MCP exposes no text-writing tool; continuing to the next script provider.")
+            return ""
+        arguments = _contentstudio_text_arguments(tool, prompt, system, max_words)
+        if arguments is None:
+            LOGGER.info("ContentStudio MCP text tool requires unsupported inputs; continuing to the next provider.")
+            return ""
+        initialize = {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "astro-blog-longform", "version": "1.0.0"},
+        }
+        _, session_id = _contentstudio_mcp_request("initialize", initialize, request_id=11)
+        _contentstudio_mcp_request(
+            "notifications/initialized", request_id=None, session_id=session_id
+        )
+        message, session_id = _contentstudio_mcp_request(
+            "tools/call",
+            {"name": str(tool.get("name")), "arguments": arguments},
+            request_id=12,
+            session_id=session_id,
+        )
+        result = message.get("result") or {}
+        output = _contentstudio_mcp_extract_text(result)
+        if not output:
+            LOGGER.warning("ContentStudio MCP text tool returned no usable text for %s.", purpose)
+            return ""
+        words = len(re.findall(r"\b[\w'-]+\b", output))
+        if words > max_words:
+            LOGGER.warning(
+                "ContentStudio MCP output exceeded its %s-word ceiling (%s words); discarding it.",
+                max_words, words,
+            )
+            return ""
+        LOGGER.info(
+            "ContentStudio AI text tool %s returned %s words for %s.",
+            tool.get("name"), words, purpose,
+        )
+        return output
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        LOGGER.warning(
+            "ContentStudio AI text generation unavailable (HTTP %s / %s); continuing to the next provider.",
+            status or "provider", type(exc).__name__,
+        )
+        return ""
+
 def _contentstudio_headers(api_key: str | None = None) -> dict[str, str]:
     key = api_key or _env("CONTENTSTUDIO_API_KEY")
     if not key:
