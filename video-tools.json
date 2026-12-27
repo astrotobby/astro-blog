@@ -27,6 +27,7 @@
     "script_generation_providers": [
       "Gemini Flash-Lite only after a successful Free Tier live inference preflight",
       "Four-account Manus Lite pool when at least one account is credit-eligible and idle",
+      "Experiential Labs only for models whose live catalogue lists a :free model ID",
       "xKiro only for models whose live catalogue reports access_tier=free",
       "OpenRouter openrouter/free route after successful live inference",
       "OpenCode free chat model allowlist; try all ten registered model IDs",
@@ -443,6 +444,20 @@
       "license": "MIT SDK; API service terms and pricing apply",
       "longform_usage": "allowed_source_grounded_text_generation",
       "decision": "Groq Chat Completions is a paid text provider and stays disabled unless ALLOW_GROQ_API=true. The production adapter enforces a per-process GROQ_MAX_RUN_USD ceiling (workflow default $0.25), estimates each request before sending, reconciles reported token usage, and logs cumulative spend. It receives the verified source bundle and cannot bypass evidence, word-count or engagement gates."
+    },
+    {
+      "id": "experiential-labs",
+      "repository": "Experiential Labs OpenAI-compatible API",
+      "stage": [
+        "script_generation",
+        "story_qa",
+        "editorial_revision"
+      ],
+      "route": "optional_free_text_provider_fallback",
+      "probe": "env:EXPLABS_API_KEY",
+      "license": "Hosted provider gateway; verify current API and model terms",
+      "longform_usage": "allowed_source_grounded_text_generation_only_for_live_catalogue_free_models",
+      "decision": "The adapter queries https://api.experientiallabs.ai/v1/models, intersects the configured EXPLABS_FREE_MODELS allowlist with live catalogue entries whose IDs end in :free, and sends chat completions only to those free models. A paid or unverified model is never used. The route is included after Manus and before xKiro and can be skipped without affecting remaining providers."
     },
     {
       "id": "contentstudio",
