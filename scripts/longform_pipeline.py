@@ -2630,7 +2630,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
                 repair_prompt, system, model_override=repair_model
             )
             candidate = strip_video_brand_names(candidate or "")
-            candidate = re.sub(r"\\s+", " ", candidate).strip()
+            candidate = re.sub(r"\s+", " ", candidate).strip()
             candidate_words = narration_word_count(candidate)
             log(
                 f"Source-grounded length repair via {repair_model} returned "
@@ -2640,7 +2640,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
                 repaired, repaired_words = candidate, candidate_words
                 break
             repair_prompt += (
-                f"\\n\\nPREVIOUS REPAIR ATTEMPT RETURNED ONLY {candidate_words} WORDS. "
+                f"\n\nPREVIOUS REPAIR ATTEMPT RETURNED ONLY {candidate_words} WORDS. "
                 f"That is invalid. Produce the complete spoken narration in "
                 f"{MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} words now. Do not return "
                 "a refusal, classification, summary, outline, or explanation."
@@ -2649,7 +2649,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             candidate = _generate_text(repair_prompt, system, model)
             candidate = strip_video_brand_names(candidate or "")
-            candidate = re.sub(r"\\s+", " ", candidate).strip()
+            candidate = re.sub(r"\s+", " ", candidate).strip()
             candidate_words = narration_word_count(candidate)
             log(
                 "Curated FreeLLMAPI repair models did not produce an accepted script; "
