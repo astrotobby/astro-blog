@@ -2625,6 +2625,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
         ][:3]
         repaired = ""
         repaired_words = 0
+        best_repair_words = 0
         for repair_model in repair_models:
             candidate = _generate_with_freellmapi(
                 repair_prompt, system, model_override=repair_model
@@ -2632,6 +2633,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
             candidate = strip_video_brand_names(candidate or "")
             candidate = re.sub(r"\s+", " ", candidate).strip()
             candidate_words = narration_word_count(candidate)
+            best_repair_words = max(best_repair_words, candidate_words)
             log(
                 f"Source-grounded length repair via {repair_model} returned "
                 f"{candidate_words} words."
@@ -2651,6 +2653,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
             candidate = strip_video_brand_names(candidate or "")
             candidate = re.sub(r"\s+", " ", candidate).strip()
             candidate_words = narration_word_count(candidate)
+            best_repair_words = max(best_repair_words, candidate_words)
             log(
                 "Curated FreeLLMAPI repair models did not produce an accepted script; "
                 f"the configured free-provider chain returned {candidate_words} words."
@@ -2661,7 +2664,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             raise RuntimeError(
                 f"Engagement revision produced {words} words; curated source-grounded "
-                f"repair chain produced {repaired_words} words; expected "
+                f"repair chain produced {best_repair_words} words; expected "
                 f"{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
             )
         log(
