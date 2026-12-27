@@ -56,7 +56,8 @@ class VideoToolRegistryTests(unittest.TestCase):
         registry = video_toolchain.load_registry()
         by_id = {row["id"]: row for row in registry["tools"]}
         self.assertEqual(by_id["groq"]["route"], "optional_text_provider_fallback")
-        self.assertEqual(by_id["contentstudio"]["route"], "optional_external_api")
+        self.assertEqual(by_id["contentstudio"]["route"], "optional_mcp_text_provider_and_external_api")
+        self.assertIn("CONTENTSTUDIO_AI_TEXT_ENABLED=true", by_id["contentstudio"]["decision"])
         self.assertEqual(by_id["veed"]["route"], "optional_credit_metered_api")
         self.assertEqual(by_id["auto-editor"]["longform_usage"], "excluded_from_strict_longform")
         self.assertEqual(by_id["pyscenedetect"]["longform_usage"], "read_only_scene_analysis")
