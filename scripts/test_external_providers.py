@@ -145,6 +145,20 @@ class ContentStudioTests(unittest.TestCase):
         self.assertTrue(request.call_args_list[0].args[0] == "POST")
         self.assertIn("/estimate", request.call_args_list[0].args[1])
 
+    def test_ai_video_refuses_submission_when_estimate_has_no_credit_value(self):
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            "CONTENTSTUDIO_AI_VIDEO_ENABLED": "true",
+            "CONTENTSTUDIO_AI_VIDEO_MAX_CREDITS": "20",
+            "CONTENTSTUDIO_VIDEO_MODEL": "model-x",
+        }, clear=False):
+            with patch.object(providers, "contentstudio_request", return_value={"data": {"estimated_seconds": 10}}) as request:
+                with self.assertRaisesRegex(RuntimeError, "no credit amount"):
+                    providers.contentstudio_generate_video("test scene")
+        self.assertEqual(request.call_count, 1)
+        self.assertIn("/estimate", request.call_args.args[1])
+
     def test_social_post_is_created_as_draft_only(self):
         with patch.dict(os.environ, {
             "CONTENTSTUDIO_DRAFTS_ENABLED": "true",
