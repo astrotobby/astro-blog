@@ -2715,10 +2715,14 @@ def _has_text_provider_configured():
         )
     ):
         return True
+    try:
+        groq_budget = float(env("GROQ_MAX_RUN_USD", "0.25") or "0")
+    except (TypeError, ValueError):
+        groq_budget = 0.0
     return (
         bool(env("GROQ_API_KEY"))
         and env("ALLOW_GROQ_API", "false").strip().lower() == "true"
-        and float(env("GROQ_MAX_RUN_USD", "0.25") or "0") > 0
+        and groq_budget > 0
     )
 
 
