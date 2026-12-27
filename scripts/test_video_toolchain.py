@@ -24,7 +24,7 @@ EXPECTED_REPOSITORIES = {
     "trycua/cua", "WyattBlue/auto-editor", "ggml-org/whisper.cpp",
     "Breakthrough/PySceneDetect", "vvigot/demucs", "OHF-Voice/piper1-gpl",
     "kajisho5/ffmpeg-skill", "jub0t/Concat", "groq/groq-python",
-    "ContentStudio API", "VEED API",
+    "ContentStudio API", "VEED API", "Experiential Labs OpenAI-compatible API",
 }
 
 
