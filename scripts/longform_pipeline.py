@@ -1965,7 +1965,7 @@ def _generate_with_xkiro(prompt, system=""):
 
 
 
-def _generate_with_freellmapi(prompt, system=""):
+def _generate_with_freellmapi(prompt, system="", model_override=None):
     """Call the optional FreeLLMAPI sidecar; retry only explicit transient upstream responses."""
     api_key = env("FREELLMAPI_API_KEY")
     if not api_key:
@@ -1973,7 +1973,7 @@ def _generate_with_freellmapi(prompt, system=""):
     base_url = env("FREELLMAPI_BASE_URL", "http://127.0.0.1:3001/v1").rstrip("/")
     if not base_url.endswith("/v1"):
         base_url += "/v1"
-    model_id = env("FREELLMAPI_MODEL", "auto:smart").strip() or "auto:smart"
+    model_id = str(model_override or env("FREELLMAPI_MODEL", "auto:smart")).strip() or "auto:smart"
     try:
         max_tokens = int(env("FREELLMAPI_MAX_TOKENS", "4096"))
     except (TypeError, ValueError):
@@ -2606,14 +2606,65 @@ CURRENT EDITED CANDIDATE TO REPAIR ({words} words):
 Return the complete spoken narration only. No headings, lists, markdown, URLs,
 stage directions, channel branding, creator sign-off, or editing notes.
 """
-        repaired = _generate_text(repair_prompt, system, model)
-        repaired = strip_video_brand_names(repaired)
-        repaired = re.sub(r"\s+", " ", repaired).strip()
-        repaired_words = narration_word_count(repaired)
+        # Do not send long-form repair to a generic "reliable" alias: it may
+        # select a guard/classifier model that returns only a moderation label.
+        # Use a short, curated list of verified text-generation models, then one
+        # final policy-controlled provider-chain attempt if those are unavailable.
+        default_repair_models = (
+            "ovh/Mistral-Small-3.2-24B-Instruct-2506",
+            "ovh/Meta-Llama-3_3-70B-Instruct",
+            "ovh/gpt-oss-20b",
+        )
+        configured_repair_models = env(
+            "FREELLMAPI_REPAIR_MODELS", ",".join(default_repair_models)
+        )
+        repair_models = [
+            item.strip()
+            for item in str(configured_repair_models or "").split(",")
+            if item.strip()
+        ][:3]
+        repaired = ""
+        repaired_words = 0
+        best_repair_words = 0
+        for repair_model in repair_models:
+            candidate = _generate_with_freellmapi(
+                repair_prompt, system, model_override=repair_model
+            )
+            candidate = strip_video_brand_names(candidate or "")
+            candidate = re.sub(r"\s+", " ", candidate).strip()
+            candidate_words = narration_word_count(candidate)
+            best_repair_words = max(best_repair_words, candidate_words)
+            log(
+                f"Source-grounded length repair via {repair_model} returned "
+                f"{candidate_words} words."
+            )
+            if MIN_LONGFORM_WORDS <= candidate_words <= MAX_LONGFORM_WORDS:
+                repaired, repaired_words = candidate, candidate_words
+                break
+            repair_prompt += (
+                f"\n\nPREVIOUS REPAIR ATTEMPT RETURNED ONLY {candidate_words} WORDS. "
+                f"That is invalid. Produce the complete spoken narration in "
+                f"{MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} words now. Do not return "
+                "a refusal, classification, summary, outline, or explanation."
+            )
+
+        if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
+            candidate = _generate_text(repair_prompt, system, model)
+            candidate = strip_video_brand_names(candidate or "")
+            candidate = re.sub(r"\s+", " ", candidate).strip()
+            candidate_words = narration_word_count(candidate)
+            best_repair_words = max(best_repair_words, candidate_words)
+            log(
+                "Curated FreeLLMAPI repair models did not produce an accepted script; "
+                f"the configured free-provider chain returned {candidate_words} words."
+            )
+            if MIN_LONGFORM_WORDS <= candidate_words <= MAX_LONGFORM_WORDS:
+                repaired, repaired_words = candidate, candidate_words
+
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             raise RuntimeError(
-                f"Engagement revision produced {words} words and source-grounded "
-                f"length repair produced {repaired_words} words; expected "
+                f"Engagement revision produced {words} words; curated source-grounded "
+                f"repair chain produced {best_repair_words} words; expected "
                 f"{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
             )
         log(

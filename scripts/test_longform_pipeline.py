@@ -881,9 +881,12 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
             "publisher": "Example Publisher",
             "article_text": "Verified timeline, named participants, documented consequences and unresolved issues.",
         }]
-        with patch.object(
-            pipeline, "_generate_text", side_effect=[short_edit, repaired_edit]
-        ) as generate:
+        with (
+            patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
+            patch.object(
+                pipeline, "_generate_text", side_effect=[short_edit, repaired_edit]
+            ) as generate,
+        ):
             revised, words = pipeline.improve_narrative_engagement(
                 original,
                 "A verified story",
@@ -907,15 +910,59 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertLessEqual(words, pipeline.MAX_LONGFORM_WORDS)
         self.assertNotIn("\n", revised)
 
+    def test_length_repair_skips_guard_output_and_uses_curated_text_models(self):
+        short_edit = "concise " * 650
+        recovered_edit = "supported " * 1650
+        source = [{
+            "title": "Primary report",
+            "publisher": "Example Publisher",
+            "article_text": "Verified timeline, named participants and documented consequences.",
+        }]
+        with (
+            patch.object(pipeline, "env", side_effect=lambda name, default=None: default),
+            patch.object(pipeline, "_generate_text", return_value=short_edit) as generate,
+            patch.object(
+                pipeline, "_generate_with_freellmapi",
+                side_effect=["This is a guard response.", recovered_edit],
+            ) as free_provider,
+        ):
+            revised, words = pipeline.improve_narrative_engagement(
+                "prior " * 1700,
+                "A verified story",
+                source,
+                ["Remove repeated middle summaries."],
+                "free-model",
+                "Use only verified evidence.",
+                review={"overall": 7.7},
+                revision=1,
+            )
+
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(free_provider.call_count, 2)
+        self.assertEqual(
+            free_provider.call_args_list[0].kwargs["model_override"],
+            "ovh/Mistral-Small-3.2-24B-Instruct-2506",
+        )
+        self.assertEqual(
+            free_provider.call_args_list[1].kwargs["model_override"],
+            "ovh/Meta-Llama-3_3-70B-Instruct",
+        )
+        self.assertEqual(words, 1650)
+        self.assertEqual(revised, recovered_edit.strip())
+        self.assertNotIn("\n", revised)
+
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
         short_edit = "concise " * 1083
         still_short = "incomplete " * 1000
-        with patch.object(
-            pipeline, "_generate_text", side_effect=[short_edit, still_short]
-        ) as generate:
+        with (
+            patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
+            patch.object(
+                pipeline, "_generate_text", side_effect=[short_edit, still_short]
+            ) as generate,
+        ):
             with self.assertRaisesRegex(
                 RuntimeError,
-                "Engagement revision produced 1083 words and source-grounded length repair produced 1000 words",
+                "Engagement revision produced 1083 words; curated source-grounded repair chain produced 1000 words",
             ):
                 pipeline.improve_narrative_engagement(
                     "prior " * 1700,
