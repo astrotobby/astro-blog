@@ -125,7 +125,7 @@ def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-fo
         if projected_usd > remaining:
             LOGGER.warning(
                 "Groq %s skipped: conservative request estimate $%.5f exceeds "
-                "remaining per-run budget $%.5f (cap $%.2f).",
+                "remaining per-run budget $%.5f (cap $%.5f).",
                 purpose, projected_usd, max(0.0, remaining), budget_usd,
             )
             return ""
