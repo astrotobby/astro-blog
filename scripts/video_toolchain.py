@@ -30,6 +30,7 @@ STRICT_LONGFORM_TOOLS = {
     "whisper-cpp",
     "pyscenedetect",
     "groq",
+    "experiential-labs",
     "veed",
     "contentstudio",
     "ffmpeg-skill",
@@ -40,7 +41,7 @@ SHORTFORM_TOOLS = {
     "opencode", "agent-reach", "rea-video", "rea", "yt-dlp", "obs-studio",
     "ffmpeg", "faster-whisper", "whisperx", "whisper-cpp", "pyscenedetect",
     "auto-editor", "demucs", "piper", "ffmpeg-skill", "concat",
-    "groq", "contentstudio", "veed", "hyperframes", "remotion",
+    "groq", "experiential-labs", "contentstudio", "veed", "hyperframes", "remotion",
     "remotion-skills", "remocn", "desktop-kit", "tesseract", "artcraft",
     "craft-anything", "scarlet", "animate", "blender-mcp", "t3code", "cua",
 }
