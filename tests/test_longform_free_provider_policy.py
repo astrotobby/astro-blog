@@ -18,6 +18,7 @@ from longform_pipeline import (  # noqa: E402
     _generate_text,
     configure_reliable_longform_render,
     _has_sufficient_longform_evidence,
+    _has_text_provider_configured,
     _structured_article_body,
 )
 
@@ -44,6 +45,39 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         )
         self.manus_configured.start()
         self.addCleanup(self.manus_configured.stop)
+
+    def test_groq_key_without_paid_opt_in_does_not_count_as_ready_provider(self):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+            "ANTHROPIC_API_KEY": "",
+            "GROQ_API_KEY": "configured-test-key",
+            "ALLOW_GROQ_API": "false",
+            "GROQ_MAX_RUN_USD": "0.25",
+        }, clear=False):
+            self.assertFalse(_has_text_provider_configured())
+
+    def test_groq_requires_explicit_opt_in_and_positive_budget(self):
+        base = {
+            "GEMINI_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+            "ANTHROPIC_API_KEY": "",
+            "GROQ_API_KEY": "configured-test-key",
+        }
+        with patch.dict(os.environ, {**base, "ALLOW_GROQ_API": "true", "GROQ_MAX_RUN_USD": "0"}):
+            self.assertFalse(_has_text_provider_configured())
+        with patch.dict(os.environ, {**base, "ALLOW_GROQ_API": "true", "GROQ_MAX_RUN_USD": "not-a-number"}):
+            self.assertFalse(_has_text_provider_configured())
+        with patch.dict(os.environ, {**base, "ALLOW_GROQ_API": "true", "GROQ_MAX_RUN_USD": "0.25"}):
+            self.assertTrue(_has_text_provider_configured())
 
     def test_publisher_jsonld_article_body_is_extracted(self):
         payload = {
