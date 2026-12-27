@@ -511,8 +511,9 @@ class LLMAuthenticationTests(unittest.TestCase):
                     output = pipeline._generate_text("prompt", "system", "unused-model")
         self.assertEqual(output, "FreeLLMAPI script JSON")
         self.assertEqual(post.call_count, 3)
-        self.assertEqual(post.call_args.kwargs["timeout"], pipeline.FREELLMAPI_REQUEST_TIMEOUT)
+        self.assertEqual(post.call_args.kwargs["timeout"], (10, 285))
         call = post.call_args
+        self.assertEqual(call.kwargs["json"]["max_tokens"], 4096)
         self.assertEqual(call.args[0], "http://127.0.0.1:3001/v1/chat/completions")
         self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer test-local-profile-key")
         self.assertEqual(call.kwargs["json"]["model"], "auto:smart")
