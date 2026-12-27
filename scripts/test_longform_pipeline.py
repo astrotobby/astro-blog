@@ -820,9 +820,9 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertNotIn("\n", revised)
 
     def test_short_free_provider_revision_gets_source_grounded_length_repair(self):
-        short_edit = "concise edit " * 1083
-        repaired_edit = "supported expanded narration " * 1650
-        original = "prior factual narration " * 1700
+        short_edit = "concise " * 1083
+        repaired_edit = "supported " * 1650
+        original = "prior " * 1700
         sources = [{
             "title": "Primary report",
             "publisher": "Example Publisher",
@@ -850,13 +850,13 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertIn("prior factual narration", repair_prompt)
         self.assertIn("CURRENT EDITED CANDIDATE TO REPAIR (1083 words)", repair_prompt)
         self.assertIn("Do not repeat the thesis", repair_prompt)
-        self.assertEqual(words, 1650 * 3)
+        self.assertEqual(words, 1650)
         self.assertLessEqual(words, pipeline.MAX_LONGFORM_WORDS)
         self.assertNotIn("\n", revised)
 
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
-        short_edit = "concise edit " * 1083
-        still_short = "repaired but incomplete " * 500
+        short_edit = "concise " * 1083
+        still_short = "incomplete " * 1000
         with patch.object(
             pipeline, "_generate_text", side_effect=[short_edit, still_short]
         ) as generate:
@@ -865,7 +865,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
                 "Engagement revision produced 1083 words and source-grounded length repair produced 1000 words",
             ):
                 pipeline.improve_narrative_engagement(
-                    "prior factual narration " * 1700,
+                    "prior " * 1700,
                     "A verified story",
                     [{"title": "Primary report", "article_text": "Verified evidence."}],
                     ["Remove repetition."],
