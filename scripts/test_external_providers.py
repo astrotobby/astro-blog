@@ -31,6 +31,16 @@ class _Response:
 
 
 class GroqProviderTests(unittest.TestCase):
+    def setUp(self):
+        with providers._GROQ_USAGE_LOCK:
+            providers._GROQ_USAGE.update({
+                "spent_usd": 0.0,
+                "reserved_usd": 0.0,
+                "calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            })
+
     def test_groq_is_skipped_without_key(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
             with patch.object(providers.requests, "post") as post:
@@ -53,6 +63,45 @@ class GroqProviderTests(unittest.TestCase):
         self.assertEqual(output, "A grounded script.")
         self.assertIn("/chat/completions", post.call_args.args[0])
         self.assertEqual(post.call_args.kwargs["json"]["model"], "openai/gpt-oss-120b")
+
+    def test_groq_paid_route_is_disabled_by_default(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key", "ALLOW_GROQ_API": "false"}, clear=False):
+            with patch.object(providers.requests, "post") as post:
+                self.assertEqual(providers.generate_with_groq("prompt"), "")
+                post.assert_not_called()
+
+    def test_groq_run_budget_blocks_request_before_submission(self):
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "test-key",
+            "ALLOW_GROQ_API": "true",
+            "GROQ_MAX_RUN_USD": "0.00001",
+            "GROQ_MAX_OUTPUT_TOKENS": "512",
+        }, clear=False):
+            with patch.object(providers.requests, "post") as post:
+                self.assertEqual(providers.generate_with_groq("write"), "")
+                post.assert_not_called()
+        self.assertEqual(providers.groq_usage_snapshot()["calls"], 0)
+
+    def test_groq_actual_token_spend_limits_further_requests(self):
+        response = _Response({
+            "model": "openai/gpt-oss-120b",
+            "choices": [{"finish_reason": "stop", "message": {"content": "Grounded output."}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 512, "total_tokens": 1512},
+        })
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "test-key",
+            "ALLOW_GROQ_API": "true",
+            "GROQ_MAX_RUN_USD": "0.001",
+            "GROQ_MAX_OUTPUT_TOKENS": "512",
+        }, clear=False):
+            with patch.object(providers.requests, "post", return_value=response) as post:
+                self.assertEqual(providers.generate_with_groq("prompt"), "Grounded output.")
+                self.assertEqual(providers.generate_with_groq("prompt"), "")
+        self.assertEqual(post.call_count, 1)
+        usage = providers.groq_usage_snapshot()
+        self.assertEqual(usage["calls"], 1)
+        self.assertGreater(usage["spent_usd"], 0)
+        self.assertEqual(usage["reserved_usd"], 0)
 
     def test_groq_truncated_response_is_rejected(self):
         response = _Response({
