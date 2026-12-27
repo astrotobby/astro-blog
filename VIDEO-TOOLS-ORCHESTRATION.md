@@ -166,12 +166,11 @@ Only SearXNG and Firecrawl create new production adapters from this list. The re
 
 ## Free LLM gateway fallback
 
-The long-form text-generation chain can optionally use two additional OpenAI-compatible gateways:
+The long-form text-generation chain can optionally use xKiro as an OpenAI-compatible free-model gateway:
 
-- **Experiential Labs**: set the repository Actions secret to `EXPLABS_API_KEY` (or the supported aliases `EXPERIENTIAL_API_KEY` / `EXPERIENTIAL_API`). Runtime discovery calls `GET https://api.experientiallabs.ai/v1/models` and only sends model IDs ending in `:free` to `/chat/completions`.
 - **xKiro**: set `XKIRO_API_KEY` (or alias `XKIRO_API`). Runtime discovery calls `GET https://api.xkiro.com/v1/models` and only sends models whose live `access_tier` is `free` to `/chat/completions`.
 
-The adapters are placed after the Manus fallback and before OpenRouter/OpenCode so an exhausted provider does not block a healthy one. Actions preflight checks the available catalogue and makes a short inference request before relying on either route. Optional repository variables `EXPLABS_FREE_MODELS` and `XKIRO_FREE_MODELS` can change the candidate order, but the live free-tier check remains mandatory. The adapters use the existing `requests` dependency and do not add a new package or silently switch to paid models.
+The adapter sits after Manus and before OpenRouter/OpenCode. Actions preflight checks the live model catalogue and makes a short inference request before relying on the route. The optional repository variable `XKIRO_FREE_MODELS` controls candidate order, but the live free-tier check remains mandatory. The adapter uses the existing `requests` dependency and does not silently switch to paid models.
 
 ## Acceptance criteria
 
