@@ -2095,8 +2095,8 @@ def _generate_text(prompt,system,model):
         if groq_output:
             return groq_output
         raise RuntimeError(
-            "Gemini is unavailable; no usable free Manus, xKiro, OpenRouter or OpenCode route responded, "
-            "and the opt-in budgeted Groq route was not usable; paid Anthropic remains disabled."
+            "Gemini is unavailable; the zero-cost policy has no usable free Manus, xKiro, OpenRouter or OpenCode route. "
+            "The explicitly budgeted Groq route was disabled, unavailable or exhausted; paid Anthropic remains disabled."
         )
 
     oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
