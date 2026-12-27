@@ -11,10 +11,12 @@ from __future__ import annotations
 import logging
 import mimetypes
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -52,33 +54,96 @@ def _chat_text(payload: dict[str, Any]) -> str:
     return str(value or "").strip()
 
 
-def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-form script") -> str:
-    """Generate script/review text with Groq's OpenAI-compatible chat endpoint.
+_GROQ_USAGE = {
+    "spent_usd": 0.0,
+    "reserved_usd": 0.0,
+    "calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+}
+_GROQ_USAGE_LOCK = threading.Lock()
 
-    Returns an empty string when Groq is not enabled or unavailable, allowing
-    the existing provider chain to continue without masking the root error.
+
+def groq_usage_snapshot() -> dict[str, Any]:
+    """Return non-secret per-process Groq spend and token totals."""
+    with _GROQ_USAGE_LOCK:
+        return dict(_GROQ_USAGE)
+
+
+def _groq_prices() -> tuple[float, float]:
+    """Groq USD per-million-token rates; configurable if the model pricing changes."""
+    try:
+        input_price = float(_env("GROQ_INPUT_PRICE_PER_MILLION_USD", "0.33"))
+        output_price = float(_env("GROQ_OUTPUT_PRICE_PER_MILLION_USD", "0.71"))
+    except ValueError as exc:
+        raise ValueError("Groq token prices must be numeric USD-per-million-token values") from exc
+    if input_price < 0 or output_price < 0:
+        raise ValueError("Groq token prices cannot be negative")
+    return input_price, output_price
+
+
+def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-form script") -> str:
+    """Generate text with Groq under an explicit per-process USD spend ceiling.
+
+    Groq is a paid API. The route is disabled unless ALLOW_GROQ_API=true, and
+    each request must fit within GROQ_MAX_RUN_USD after a conservative estimate
+    of input tokens and the configured maximum output tokens. Actual usage is
+    reconciled from the response when available.
     """
     api_key = _env("GROQ_API_KEY")
-    if not api_key or _env("ALLOW_GROQ_API", "true").lower() not in {"1", "true", "yes", "on"}:
+    if not api_key or _env("ALLOW_GROQ_API", "false").lower() not in {"1", "true", "yes", "on"}:
         return ""
+    try:
+        budget_usd = float(_env("GROQ_MAX_RUN_USD", "0.25"))
+    except ValueError:
+        LOGGER.error("Groq is enabled but GROQ_MAX_RUN_USD is not numeric; refusing the paid request.")
+        return ""
+    if budget_usd <= 0:
+        LOGGER.warning("Groq is enabled but GROQ_MAX_RUN_USD is zero; refusing the paid request.")
+        return ""
+
     model = _env("GROQ_MODEL", "openai/gpt-oss-120b")
     try:
         max_tokens = int(_env("GROQ_MAX_OUTPUT_TOKENS", "12000"))
     except ValueError:
         max_tokens = 12000
     max_tokens = max(512, min(max_tokens, 32768))
-    body = {
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": str(system or "Use only the supplied evidence. Do not invent facts."),
-            },
-            {"role": "user", "content": str(prompt or "")},
-        ],
-        "max_completion_tokens": max_tokens,
-    }
     try:
+        input_price, output_price = _groq_prices()
+    except ValueError as exc:
+        LOGGER.error("%s; refusing the paid Groq request.", exc)
+        return ""
+
+    prompt_chars = len(str(system or "")) + len(str(prompt or ""))
+    # Three characters/token deliberately overestimates typical prose/JSON input.
+    estimated_input_tokens = max(1, math.ceil(prompt_chars / 3.0))
+    projected_usd = (
+        estimated_input_tokens * input_price + max_tokens * output_price
+    ) / 1_000_000
+    with _GROQ_USAGE_LOCK:
+        remaining = budget_usd - _GROQ_USAGE["spent_usd"] - _GROQ_USAGE["reserved_usd"]
+        if projected_usd > remaining:
+            LOGGER.warning(
+                "Groq %s skipped: conservative request estimate $%.5f exceeds "
+                "remaining per-run budget $%.5f (cap $%.2f).",
+                purpose, projected_usd, max(0.0, remaining), budget_usd,
+            )
+            return ""
+        _GROQ_USAGE["reserved_usd"] += projected_usd
+
+    settled = False
+    try:
+        body = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": str(system or "Use only the supplied evidence. Do not invent facts."),
+                },
+                {"role": "user", "content": str(prompt or "")},
+            ],
+            "max_completion_tokens": max_tokens,
+        }
         response = requests.post(
             f"{GROQ_BASE_URL}/chat/completions",
             headers={
@@ -91,20 +156,43 @@ def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-fo
         )
         response.raise_for_status()
         payload = response.json()
+        usage = payload.get("usage") or {}
+        try:
+            prompt_tokens = int(usage.get("prompt_tokens") or estimated_input_tokens)
+            completion_tokens = int(usage.get("completion_tokens") or max_tokens)
+        except (TypeError, ValueError):
+            prompt_tokens, completion_tokens = estimated_input_tokens, max_tokens
+        actual_usd = (
+            max(0, prompt_tokens) * input_price
+            + max(0, completion_tokens) * output_price
+        ) / 1_000_000
+        with _GROQ_USAGE_LOCK:
+            _GROQ_USAGE["reserved_usd"] = max(0.0, _GROQ_USAGE["reserved_usd"] - projected_usd)
+            _GROQ_USAGE["spent_usd"] += actual_usd
+            _GROQ_USAGE["calls"] += 1
+            _GROQ_USAGE["prompt_tokens"] += max(0, prompt_tokens)
+            _GROQ_USAGE["completion_tokens"] += max(0, completion_tokens)
+        settled = True
+
         choices = payload.get("choices") or []
         finish_reason = str((choices[0] or {}).get("finish_reason") or "").casefold() if choices else ""
         if finish_reason in {"length", "max_tokens"}:
-            LOGGER.warning("Groq %s output was truncated at the configured token limit; discarding it.", purpose)
+            LOGGER.warning(
+                "Groq %s output was truncated and discarded; estimated billed cost $%.5f.",
+                purpose, actual_usd,
+            )
             return ""
         output = _chat_text(payload)
         if not output:
-            LOGGER.warning("Groq returned an empty completion for %s.", purpose)
+            LOGGER.warning("Groq returned an empty completion for %s; estimated billed cost $%.5f.", purpose, actual_usd)
             return ""
         actual_model = str(payload.get("model") or model)
-        usage = payload.get("usage") or {}
         total_tokens = usage.get("total_tokens")
         suffix = f"; total_tokens={total_tokens}" if total_tokens is not None else ""
-        LOGGER.info("Groq completed %s via %s%s.", purpose, actual_model, suffix)
+        LOGGER.info(
+            "Groq completed %s via %s%s; request cost estimated $%.5f; per-run spend $%.5f/$%.2f.",
+            purpose, actual_model, suffix, actual_usd, groq_usage_snapshot()["spent_usd"], budget_usd,
+        )
         return output
     except requests.RequestException as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -113,6 +201,10 @@ def generate_with_groq(prompt: str, system: str = "", *, purpose: str = "long-fo
     except Exception as exc:
         LOGGER.warning("Groq generation failed for %s (%s): %s", purpose, type(exc).__name__, _safe_error(exc))
         return ""
+    finally:
+        if not settled:
+            with _GROQ_USAGE_LOCK:
+                _GROQ_USAGE["reserved_usd"] = max(0.0, _GROQ_USAGE["reserved_usd"] - projected_usd)
 
 
 def groq_healthcheck() -> dict[str, Any]:
