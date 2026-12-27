@@ -289,5 +289,103 @@ class VeedProviderTests(unittest.TestCase):
                 upload.assert_not_called()
 
 
+class ContentStudioMCPTextTests(unittest.TestCase):
+    def setUp(self):
+        self.tool = {
+            "name": "ai_studio_chat",
+            "description": "Chat with AI Studio to generate and refine long-form text content",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string"},
+                    "system_prompt": {"type": "string"},
+                    "max_words": {"type": "integer"},
+                },
+                "required": ["prompt"],
+            },
+        }
+
+    def test_disabled_contentstudio_ai_text_route_does_not_call_mcp(self):
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "false",
+            "CONTENTSTUDIO_API_KEY": "test-key",
+        }, clear=False):
+            with patch.object(providers, "_contentstudio_mcp_tools") as discover:
+                self.assertEqual(
+                    providers.generate_with_contentstudio_ai_text("script prompt", "system"),
+                    "",
+                )
+                discover.assert_not_called()
+
+    def test_healthcheck_only_accepts_discovered_text_writing_tools(self):
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "true",
+            "CONTENTSTUDIO_API_KEY": "test-key",
+        }, clear=False):
+            with patch.object(providers, "_contentstudio_mcp_tools", return_value=[
+                {"name": "images_generate", "description": "Generate an image from a prompt",
+                 "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}}}},
+                self.tool,
+            ]):
+                result = providers.contentstudio_ai_text_healthcheck()
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["tool"], "ai_studio_chat")
+
+    def test_generation_uses_discovered_mcp_schema_and_enforces_word_ceiling(self):
+        generated = " ".join(["supported"] * 80)
+        response = {
+            "result": {
+                "content": [{"type": "text", "text": generated}],
+            }
+        }
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "true",
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_AI_TEXT_MAX_WORDS": "100",
+        }, clear=False):
+            with patch.object(providers, "_contentstudio_mcp_tools", return_value=[self.tool]):
+                with patch.object(
+                    providers, "_contentstudio_mcp_request",
+                    side_effect=[
+                        ({"result": {}}, "session-test"),
+                        ({}, "session-test"),
+                        (response, "session-test"),
+                    ],
+                ) as call:
+                    output = providers.generate_with_contentstudio_ai_text(
+                        "Write a 1,500-word source-grounded script.",
+                        "Use the documentary style.",
+                        purpose="test script",
+                    )
+        self.assertEqual(output, generated)
+        self.assertEqual(call.call_args_list[2].args[0], "tools/call")
+        args = call.call_args_list[2].args[1]
+        self.assertEqual(args["name"], "ai_studio_chat")
+        self.assertEqual(args["arguments"]["prompt"], "Write a 1,500-word source-grounded script.")
+        self.assertEqual(args["arguments"]["system_prompt"], "Use the documentary style.")
+        self.assertEqual(args["arguments"]["max_words"], 100)
+
+    def test_over_limit_contentstudio_output_is_discarded(self):
+        generated = " ".join(["word"] * 101)
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "true",
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_AI_TEXT_MAX_WORDS": "100",
+        }, clear=False):
+            with patch.object(providers, "_contentstudio_mcp_tools", return_value=[self.tool]):
+                with patch.object(
+                    providers, "_contentstudio_mcp_request",
+                    side_effect=[
+                        ({"result": {}}, "session-test"),
+                        ({}, "session-test"),
+                        ({"result": {"content": [{"type": "text", "text": generated}]}}, "session-test"),
+                    ],
+                ):
+                    self.assertEqual(
+                        providers.generate_with_contentstudio_ai_text("prompt", "system"),
+                        "",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
