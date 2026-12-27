@@ -618,7 +618,17 @@ def contentstudio_generate_video(prompt: str, *, duration_seconds: int = 5, aspe
         },
     )
     estimate_data = estimate.get("data") or estimate
-    estimated_credits = int(estimate_data.get("estimated_credits") or estimate_data.get("credits") or 0)
+    estimate_value = estimate_data.get("estimated_credits")
+    if estimate_value is None:
+        estimate_value = estimate_data.get("credits")
+    if estimate_value is None:
+        raise RuntimeError("ContentStudio estimate returned no credit amount; refusing paid video generation")
+    try:
+        estimated_credits = int(estimate_value)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("ContentStudio estimate returned an invalid credit amount") from exc
+    if estimated_credits < 0:
+        raise RuntimeError("ContentStudio estimate returned a negative credit amount")
     if estimated_credits > budget:
         raise RuntimeError(f"ContentStudio estimate {estimated_credits} credits exceeds configured ceiling {budget}")
     submission = contentstudio_request(
