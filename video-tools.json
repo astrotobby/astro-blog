@@ -467,7 +467,7 @@
       "probe": "env:VEED_API_KEY",
       "license": "Proprietary API; usage credits/pricing apply",
       "longform_usage": "optional_audio_cleanup_only",
-      "decision": "Optional Clean Audio for narration and optional Reframe for short-form portrait conversion. Both are opt-in and credit-metered; Reframe estimates $0.50/min rounded up and enforces a configurable job ceiling. Strict long-form must retain the original 16:9 master and fixed Edge TTS; Shorts should keep the project's own word-level captions (VEED captions default to none)."
+      "decision": "Optional Clean Audio at $0.0125 per billed minute, with a positive VEED_CLEAN_AUDIO_MAX_USD ceiling (scheduler default $0.25), and optional Reframe at $0.50 per billed minute with VEED_REFRAME_MAX_USD. Both are opt-in and credit-metered; Reframe is Shorts-only. Strict long-form keeps the original 16:9 master, fixed Edge TTS and word timings."
     }
   ]
 }
