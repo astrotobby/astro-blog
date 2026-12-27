@@ -2,8 +2,7 @@
 title: "AI Models Crack Millennium Prize Math Problems Sparking AGI Debate"
 description: "Recent breakthroughs in AI solving major mathematics problems are fueling intense discussions across the tech industry about whether we have reached AGI."
 pubDate: 2026-12-27
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic abstract technology data"
+image: "https://images.pexels.com/photos/30547567/pexels-photo-30547567.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, research, llm, tech-news]
 author: "Astro Tobby"
 ---
