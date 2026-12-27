@@ -2,9 +2,9 @@
 
 ## Objective
 
-Use the 22 supplied repositories as a coordinated production toolset, not as 22 competing renderers. The existing FFmpeg-first pipeline remains the deterministic production engine. Agent tools handle research, planning and specialist work; local desktop apps are optional editorial/capture lanes; additional renderers are selected only when a project genuinely benefits from them.
+Use the registered production tools as a coordinated production toolset, not as 22 competing renderers. The existing FFmpeg-first pipeline remains the deterministic production engine. Agent tools handle research, planning and specialist work; local desktop apps are optional editorial/capture lanes; additional renderers are selected only when a project genuinely benefits from them.
 
-The implementation registers every supplied repository in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, and adds optional WhisperX forced alignment to scripts/generate_video.py. The Edit Labs AI editorial methods now share sentence-aware word-index boundaries between scene/B-roll planning and FFmpeg scene timing, preventing visual cuts from landing in the middle of a spoken thought. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
+The implementation registers the selected media tools and external APIs in video-tools.json, exposes runtime capability checks through scripts/video_toolchain.py, adds optional WhisperX forced alignment, Groq text generation, VEED audio cleanup, ContentStudio media/draft integrations, and hardware-aware FFmpeg encoding. The Edit Labs AI editorial methods now share sentence-aware word-index boundaries between scene/B-roll planning and FFmpeg scene timing, preventing visual cuts from landing in the middle of a spoken thought. WhisperX is disabled by default. Native TTS alignment remains preferred; faster-whisper remains the fallback.
 
 ## Optional research adapters
 
@@ -55,13 +55,18 @@ OpenCode coordinator + .agents/skills/video-production
 - Never replace a missing source with a still, slideshow, Ken Burns move, synthetic scene, animated card, motion graphic, frozen frame or loop.
 - The long-form renderer's existing motion-required and no-repeat checks remain authoritative. It already disables motion cards and synthetic placeholders; this integration does not weaken those checks.
 - Male narration and the configured voice policy remain unchanged.
-- Word-level caption timing follows this order: native TTS alignment, optional WhisperX forced alignment, then faster-whisper.
+- Word-level caption timing follows this order: native TTS alignment, optional WhisperX forced alignment, then faster-whisper. whisper.cpp is only an independent transcript-verification route, not the caption timing authority.
+- Groq is a source-grounded script-generation fallback; it does not bypass independent-source checks, word-count bounds, or the engagement score gate.
+- VEED Clean Audio is opt-in and credit-metered. It may only replace narration audio after the output is downloaded and duration-validated; the fixed Andrew voice and original word timing remain authoritative.
+- ContentStudio can ingest media and create non-publishing social drafts. Its AI video clips are synthetic and are not accepted as strict long-form visual sources.
 - Keep the final render in FFmpeg. WhisperX only improves timing; it does not alter the approved narration or add speaker labels.
 
 ### Short-form / product explainer
 
 - FFmpeg still assembles and validates the final master.
 - HyperFrames is already integrated via scripts/motion_cards.py; use it for short-form data/key-point motion inserts when allowed by the profile.
+- Auto-Editor is for source clips/short-form only, never for the locked narration. PySceneDetect is read-only shot-boundary analysis. Demucs is optional source-audio separation. Piper is optional preview speech only. Concat is a local review/editor handoff.
+- FFmpeg selects NVENC, QSV or AMF only after a real encode probe; otherwise it automatically uses libx264. No GPU is assumed on hosted runners.
 - Remotion/Remocn, Animate, Blender MCP, ArtCraft, Tesseract and Desktop Kit are optional specialist lanes. Use them only when the brief benefits from code animation, procedural animation, 3D or a deliberately simulated product UI.
 - Never represent simulated desktop UI as a real screen capture. Use OBS for genuine application walkthroughs.
 
