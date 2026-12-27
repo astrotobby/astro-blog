@@ -1980,11 +1980,48 @@ def _generate_with_freellmapi(prompt, system=""):
         max_tokens = 4096
     max_tokens = max(512, min(max_tokens, 12000))
     try:
-        max_attempts = int(env("FREELLMAPI_MAX_ATTEMPTS", "3"))
+        max_attempts = int(env("FREELLMAPI_MAX_ATTEMPTS", "4"))
     except (TypeError, ValueError):
-        max_attempts = 3
-    max_attempts = max(1, min(max_attempts, 4))
+        max_attempts = 4
+    max_attempts = max(1, min(max_attempts, 5))
     transient_statuses = {408, 429, 500, 502, 503, 504}
+
+    def retry_delay(response, attempt):
+        """Honor upstream Retry-After; otherwise use longer bounded backoff for rate limits."""
+        headers = getattr(response, "headers", {}) or {}
+        retry_after = str(headers.get("Retry-After") or "").strip()
+        if retry_after:
+            try:
+                requested = float(retry_after)
+            except (TypeError, ValueError):
+                try:
+                    retry_at = email.utils.parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    requested = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    requested = 0
+            if requested > 0:
+                try:
+                    maximum = int(env("FREELLMAPI_RETRY_MAX_DELAY_SECONDS", "300"))
+                except (TypeError, ValueError):
+                    maximum = 300
+                maximum = max(1, min(maximum, 900))
+                return min(float(maximum), max(1.0, requested))
+
+        status = getattr(response, "status_code", None)
+        default_base = 15 if status == 429 else 5
+        try:
+            base = float(env("FREELLMAPI_RETRY_BASE_DELAY_SECONDS", str(default_base)))
+        except (TypeError, ValueError):
+            base = float(default_base)
+        base = max(1.0, min(base, 120.0))
+        try:
+            maximum = int(env("FREELLMAPI_RETRY_MAX_DELAY_SECONDS", "300"))
+        except (TypeError, ValueError):
+            maximum = 300
+        maximum = max(1, min(maximum, 900))
+        return min(float(maximum), base * (2 ** max(0, attempt - 1)))
 
     for attempt in range(1, max_attempts + 1):
         try:
@@ -2011,10 +2048,11 @@ def _generate_with_freellmapi(prompt, system=""):
                 status = getattr(response, "status_code", None)
                 if status not in transient_statuses or attempt >= max_attempts:
                     raise
-                delay = min(2 ** attempt, 8)
+                delay = retry_delay(response, attempt)
                 log(
                     f"FreeLLMAPI transient HTTP {status}; retrying attempt "
-                    f"{attempt + 1}/{max_attempts} after {delay}s."
+                    f"{attempt + 1}/{max_attempts} after {delay:.0f}s "
+                    f"({'upstream Retry-After' if str((getattr(response, 'headers', {}) or {}).get('Retry-After') or '').strip() else 'bounded backoff'})."
                 )
                 time_module.sleep(delay)
                 continue

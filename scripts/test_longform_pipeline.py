@@ -543,7 +543,60 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(output, "Recovered script JSON")
         self.assertEqual(post.call_count, 2)
         self.assertEqual(post.call_args.kwargs["timeout"], (10, 600))
-        sleep.assert_called_once_with(2)
+        sleep.assert_called_once_with(5)
+
+    def test_freellmapi_honors_upstream_retry_after_on_429(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen3-8B",
+            "FREELLMAPI_MAX_ATTEMPTS": "4",
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "600",
+        }
+        rate_limited = pipeline.requests.Response()
+        rate_limited.status_code = 429
+        rate_limited.headers["Retry-After"] = "17"
+        rate_limited.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=rate_limited)
+        )
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Recovered after provider cooldown"}}]},
+            headers={"X-Routed-Via": "aihorde/Qwen3-8B"},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[rate_limited, success]) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("review prompt", "system")
+        self.assertEqual(output, "Recovered after provider cooldown")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(17.0)
+
+    def test_freellmapi_uses_longer_bounded_backoff_for_429_without_retry_after(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen3-8B",
+            "FREELLMAPI_MAX_ATTEMPTS": "4",
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "600",
+        }
+        rate_limited = pipeline.requests.Response()
+        rate_limited.status_code = 429
+        rate_limited.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=rate_limited)
+        )
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Recovered on fourth request"}}]},
+            headers={"X-Routed-Via": "aihorde/Qwen3-8B"},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[rate_limited] * 3 + [success]) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("review prompt", "system")
+        self.assertEqual(output, "Recovered on fourth request")
+        self.assertEqual(post.call_count, 4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [15.0, 30.0, 60.0])
 
     def test_freellmapi_does_not_retry_permanent_401(self):
         values = {
