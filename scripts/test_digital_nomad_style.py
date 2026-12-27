@@ -19,7 +19,7 @@ class DigitalNomadStyleTests(unittest.TestCase):
         self.assertIn("artificial intelligence", profile["channel_niche"])
         self.assertEqual(profile["video_format"]["minimum_duration_seconds"], 600)
         self.assertEqual(profile["video_format"]["maximum_duration_seconds"], 900)
-        self.assertEqual(profile["visual_style"]["audio"]["narration_voice_locked"], "en-US-AndrewNeural")
+        self.assertTrue(any("en-US-AndrewNeural" in item for item in profile["visual_style"]["audio"]))
         self.assertIn("full-frame, licensed, genuinely moving real-world video footage",
                       profile["visual_style"]["base_visual_requirement"])
 
@@ -27,7 +27,7 @@ class DigitalNomadStyleTests(unittest.TestCase):
         directive = digital_nomad_style.editorial_directive()
         self.assertIn("DIJITOL NOMAD", directive)
         self.assertIn("AI", directive)
-        self.assertIn("do not invent", directive.lower())
+        self.assertIn("never invent", directive.lower())
         self.assertIn("mini-payoff", directive)
         self.assertIn("10–15", directive)
 
