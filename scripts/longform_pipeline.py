@@ -3087,7 +3087,7 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
           "source_urls":[row.get("url","") for row in sources if row.get("url")]}
     category=build_script.detect_topic_category(post)
     result = {"post":post,"hook":narration[:180].split(".")[0],"narration":narration,"narration_yt":narration,
-      "scene_prompts":build_script.make_scenes(post,cfg,narration),"topic_category":category,
+      "scene_prompts":build_script.make_scenes(post,cfg,narration,aspect="16:9"),"topic_category":category,
       "grade":build_script.TOPIC_VISUAL_PROFILES[category]["grade"],
       "platform":{"yt_title":package["title"],"yt_desc":package["description"],"hashtags":package["tags"],
                   "pinned_comment":promotion.get("pinned_comment","") if promotion else ""},
