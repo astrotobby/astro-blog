@@ -58,7 +58,8 @@ OpenCode coordinator + .agents/skills/video-production
 - Word-level caption timing follows this order: native TTS alignment, optional WhisperX forced alignment, then faster-whisper. whisper.cpp is only an independent transcript-verification route, not the caption timing authority.
 - Groq is a source-grounded script-generation fallback; it does not bypass independent-source checks, word-count bounds, or the engagement score gate.
 - VEED Clean Audio is opt-in and credit-metered. It may only replace narration audio after the output is downloaded and duration-validated; the fixed Andrew voice and original word timing remain authoritative.
-- ContentStudio can ingest media and create non-publishing social drafts. Its AI video clips are synthetic and are not accepted as strict long-form visual sources.
+- VEED Reframe is an optional Shorts-only landscape-to-portrait operation. It requires an explicit positive VEED_REFRAME_MAX_USD ceiling; the adapter estimates $0.50 per billed minute (rounded up) before submitting, downloads and checks portrait output, and leaves captions off so the project can apply its validated word-level captions. It never modifies the strict 16:9 long-form master.
+- ContentStudio can ingest media and create non-publishing social drafts. Its AI video clips are synthetic and are not accepted as strict long-form visual sources. Groq is the actual text-generation API; ContentStudio is used for its documented media, AI-video and social-post APIs rather than pretending it is a script-writing endpoint.
 - Keep the final render in FFmpeg. WhisperX only improves timing; it does not alter the approved narration or add speaker labels.
 
 ### Short-form / product explainer
