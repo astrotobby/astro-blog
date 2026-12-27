@@ -587,8 +587,9 @@ def clean_audio_with_veed(audio_path: str | Path) -> Path | None:
         output = veed_clean_audio_from_url(uploaded["url"], cleaned_path)
         LOGGER.info(
             "VEED cleaned narration downloaded successfully (ContentStudio media id %s); "
-            "estimated audio-cleaning charge ${estimated_usd:.4f}.",
+            "estimated audio-cleaning charge $%.4f.",
             uploaded.get("media_id") or "unknown",
+            estimated_usd,
         )
         return output
     except Exception as exc:
