@@ -30,7 +30,7 @@ class LLMJsonParsingTests(unittest.TestCase):
 
 
 class LLMAuthenticationTests(unittest.TestCase):
-    def test_gemini_interactions_uses_secret_header_and_extracts_model_text(self):
+    def test_gemini_generate_content_uses_secret_header_and_extracts_model_text(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
             "ALLOW_GEMINI_API": "true",
@@ -39,16 +39,27 @@ class LLMAuthenticationTests(unittest.TestCase):
         }
         response = SimpleNamespace(
             raise_for_status=lambda: None,
-            json=lambda: {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "generated text"}]}]},
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": "generated text"}]}}]},
         )
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline.requests, "post", return_value=response) as post:
                 output = pipeline._generate_text("prompt", "system", "unused-anthropic-model")
         self.assertEqual(output, "generated text")
         self.assertEqual(post.call_args.kwargs["headers"]["x-goog-api-key"], "test-gemini-key")
-        self.assertEqual(post.call_args.kwargs["json"]["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(
+            post.call_args.args[0],
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        )
+        self.assertEqual(
+            post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"],
+            "prompt",
+        )
+        self.assertEqual(
+            post.call_args.kwargs["json"]["systemInstruction"]["parts"][0]["text"],
+            "system",
+        )
+        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 11000)
         self.assertEqual(post.call_args.kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
-        self.assertFalse(post.call_args.kwargs["json"]["store"])
 
     def test_gemini_retries_503_then_falls_back_to_supported_model(self):
         values = {
@@ -63,7 +74,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         unavailable.headers["Retry-After"] = "1"
         success = SimpleNamespace(
             raise_for_status=lambda: None,
-            json=lambda: {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "fallback text"}]}]},
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": "fallback text"}]}}]},
         )
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline.requests, "post", side_effect=[unavailable, unavailable, success]) as post:
@@ -88,7 +99,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         unavailable.status_code = 503
         success = SimpleNamespace(
             raise_for_status=lambda: None,
-            json=lambda: {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "Flash-Lite fallback text"}]}]},
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": "Flash-Lite fallback text"}]}}]},
         )
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline.requests, "post", side_effect=[unavailable, unavailable, success]) as post:
