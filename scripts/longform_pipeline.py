@@ -2701,12 +2701,11 @@ def _is_manus_source_evidence_refusal(error: BaseException) -> bool:
 
 
 def _has_text_provider_configured():
-    """Recognize every provider used by _generate_text, including OpenRouter."""
-    return any(
+    """Recognize ready text providers; Groq is paid and requires explicit opt-in."""
+    if any(
         env(name)
         for name in (
             "GEMINI_API_KEY",
-            "GROQ_API_KEY",
             "OPENROUTER_API_KEY",
             "XKIRO_API_KEY",
             "FREELLMAPI_API_KEY",
@@ -2714,6 +2713,12 @@ def _has_text_provider_configured():
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_API_KEY",
         )
+    ):
+        return True
+    return (
+        bool(env("GROQ_API_KEY"))
+        and env("ALLOW_GROQ_API", "false").strip().lower() == "true"
+        and float(env("GROQ_MAX_RUN_USD", "0.25") or "0") > 0
     )
 
 
