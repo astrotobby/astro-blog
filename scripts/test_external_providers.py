@@ -237,6 +237,48 @@ class VeedProviderTests(unittest.TestCase):
             self.assertTrue(output_path.is_file())
             self.assertEqual(post.call_args.kwargs["json"]["captions"], "none")
 
+    def test_veed_clean_audio_respects_cost_ceiling_before_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "voice.wav"
+            source.write_bytes(b"audio-data" * 2048)
+            with patch.dict(os.environ, {
+                "VEED_API_KEY": "test-key",
+                "VEED_CLEAN_AUDIO_ENABLED": "true",
+                "VEED_CLEAN_AUDIO_MAX_USD": "0.10",
+                "CONTENTSTUDIO_API_KEY": "test-key",
+                "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            }, clear=False):
+                with patch.object(providers.shutil, "which", return_value="ffprobe"):
+                    with patch.object(
+                        providers.subprocess, "run",
+                        return_value=Mock(stdout="900", returncode=0),
+                    ):
+                        with patch.object(providers, "contentstudio_upload_media") as upload:
+                            result = providers.clean_audio_with_veed(source)
+            self.assertIsNone(result)
+            upload.assert_not_called()
+
+    def test_veed_clean_audio_requires_a_positive_cost_ceiling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "voice.wav"
+            source.write_bytes(b"audio-data" * 2048)
+            with patch.dict(os.environ, {
+                "VEED_API_KEY": "test-key",
+                "VEED_CLEAN_AUDIO_ENABLED": "true",
+                "VEED_CLEAN_AUDIO_MAX_USD": "0",
+                "CONTENTSTUDIO_API_KEY": "test-key",
+                "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            }, clear=False):
+                with patch.object(providers.shutil, "which", return_value="ffprobe"):
+                    with patch.object(
+                        providers.subprocess, "run",
+                        return_value=Mock(stdout="60", returncode=0),
+                    ):
+                        with patch.object(providers, "contentstudio_upload_media") as upload:
+                            result = providers.clean_audio_with_veed(source)
+            self.assertIsNone(result)
+            upload.assert_not_called()
+
     def test_veed_cleaning_is_disabled_by_default(self):
         env = dict(os.environ)
         env.pop("VEED_CLEAN_AUDIO_ENABLED", None)
