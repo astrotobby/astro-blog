@@ -1536,7 +1536,7 @@ def _generate_with_free_opencode(prompt, system=""):
 
 
 FREE_GEMINI_MODEL_IDS = frozenset({
-    # Google AI Studio Free Tier text models supported by the Interactions API.
+    # Google AI Studio Free Tier text models supported by the Developer API generateContent endpoint.
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 })
@@ -1929,26 +1929,34 @@ def _generate_text(prompt,system,model):
 
         def call_gemini(model_id, attempts=GEMINI_MAX_ATTEMPTS):
             last_error=None
+            request_body={
+                "contents":[{"role":"user","parts":[{"text":prompt}]}],
+                "generationConfig":{"maxOutputTokens":11000},
+            }
+            if system:
+                request_body["systemInstruction"]={"parts":[{"text":system}]}
             for attempt in range(attempts):
                 try:
                     response=requests.post(
-                        "https://generativelanguage.googleapis.com/v1beta/interactions",
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
                         headers=headers,
-                        json={"model":model_id,"input":prompt,"system_instruction":system,"store":False,
-                              "generation_config":{"max_output_tokens":11000,"thinking_level":"low"}},
+                        json=request_body,
                         timeout=GEMINI_REQUEST_TIMEOUT,
                     )
                     response.raise_for_status()
                     payload=response.json()
                     output_parts=[]
-                    for step in payload.get("steps",[]):
-                        if step.get("type")=="model_output":
-                            output_parts.extend(part.get("text","") for part in step.get("content",[]) if part.get("type")=="text")
-                    if not output_parts:
-                        output_parts.extend(part.get("text","") for part in payload.get("outputs",[]) if part.get("type")=="text")
-                    output="\n".join(part for part in output_parts if part).strip()
+                    for candidate in payload.get("candidates",[]):
+                        candidate_content=candidate.get("content") or {}
+                        for part in candidate_content.get("parts",[]):
+                            if isinstance(part,dict) and part.get("text"):
+                                output_parts.append(str(part["text"]))
+                    output="\\n".join(part for part in output_parts if part).strip()
                     if not output:
-                        raise RuntimeError("Gemini Interactions API returned no text output")
+                        prompt_feedback=payload.get("promptFeedback") or {}
+                        block_reason=prompt_feedback.get("blockReason")
+                        detail=f" (prompt blocked: {block_reason})" if block_reason else ""
+                        raise RuntimeError("Gemini generateContent returned no text output"+detail)
                     return output
                 except requests.RequestException as exc:
                     last_error=exc
@@ -1972,7 +1980,7 @@ def _generate_text(prompt,system,model):
             if status in (401,403,429,500,502,503,504) or status is None:
                 fallback_error=primary_error
                 if status in (401,403):
-                    log(f"Gemini credentials rejected (HTTP {status}); skipping Gemini model retries and moving to Manus/OpenRouter/free fallbacks")
+                    log(f"Gemini generateContent credentials rejected (HTTP {status}); skipping Gemini model retries and moving to Manus/xKiro/OpenRouter/free fallbacks")
                 else:
                     for fallback_model in fallback_models:
                         log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
