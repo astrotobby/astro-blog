@@ -115,6 +115,64 @@ class ContentStudioTests(unittest.TestCase):
 
 
 class VeedProviderTests(unittest.TestCase):
+    def test_reframe_estimated_cost_is_checked_before_paid_submission(self):
+        with patch.dict(os.environ, {
+            "VEED_API_KEY": "test-key",
+            "VEED_REFRAME_ENABLED": "true",
+            "VEED_REFRAME_MAX_USD": "0.50",
+        }, clear=False):
+            with patch.object(providers.requests, "post") as post:
+                with self.assertRaisesRegex(RuntimeError, "exceeds configured ceiling"):
+                    providers.veed_reframe_from_url(
+                        "https://cdn.example/video.mp4",
+                        "unused.mp4",
+                        source_duration_seconds=61,
+                    )
+                post.assert_not_called()
+
+    def test_reframe_downloads_completed_vertical_video_without_burning_captions(self):
+        class DownloadResponse:
+            def __init__(self, payload=None, content=b"v" * 12000):
+                self._payload = payload
+                self.content = content
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return self._payload
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "short_vertical.mp4"
+            status = DownloadResponse({
+                "data": {
+                    "job_id": "job-456",
+                    "status": "COMPLETED",
+                    "result": {"video": {"url": "https://cdn.example/vertical.mp4"}},
+                    "credits_charged": 50,
+                }
+            })
+            download = DownloadResponse()
+            with patch.dict(os.environ, {
+                "VEED_API_KEY": "test-key",
+                "VEED_REFRAME_ENABLED": "true",
+                "VEED_REFRAME_MAX_USD": "0.50",
+                "VEED_POLL_SECONDS": "3",
+            }, clear=False):
+                with patch.object(providers.requests, "post", return_value=DownloadResponse({
+                    "data": {"job_id": "job-456", "status": "PROCESSING", "credits_estimated": 50}
+                })) as post:
+                    with patch.object(providers.requests, "get", side_effect=[status, download]):
+                        with patch.object(providers.time, "sleep"):
+                            with patch.object(providers.shutil, "which", return_value=None):
+                                result = providers.veed_reframe_from_url(
+                                    "https://cdn.example/source.mp4",
+                                    output_path,
+                                    source_duration_seconds=58,
+                                )
+            self.assertEqual(result["status"], "COMPLETED")
+            self.assertEqual(result["estimated_usd"], 0.50)
+            self.assertTrue(output_path.is_file())
+            self.assertEqual(post.call_args.kwargs["json"]["captions"], "none")
+
     def test_veed_cleaning_is_disabled_by_default(self):
         env = dict(os.environ)
         env.pop("VEED_CLEAN_AUDIO_ENABLED", None)
