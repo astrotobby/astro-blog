@@ -82,9 +82,13 @@ class LLMAuthenticationTests(unittest.TestCase):
                     output = pipeline._generate_text("prompt", "system", "unused-model")
         self.assertEqual(output, "fallback text")
         self.assertEqual(post.call_count, 3)
-        self.assertEqual([c.kwargs["json"]["model"] for c in post.call_args_list], [
-            "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
-        ])
+        self.assertEqual(
+            [
+                call.args[0].split("/models/", 1)[1].split(":generateContent", 1)[0]
+                for call in post.call_args_list
+            ],
+            ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        )
         self.assertEqual(sleep.call_count, 1)
 
     def test_gemini_fallback_models_try_flash_lite_candidates_in_order(self):
@@ -107,7 +111,10 @@ class LLMAuthenticationTests(unittest.TestCase):
                     output = pipeline._generate_text("prompt", "system", "unused-model")
         self.assertEqual(output, "Flash-Lite fallback text")
         self.assertEqual(
-            [call.kwargs["json"]["model"] for call in post.call_args_list],
+            [
+                call.args[0].split("/models/", 1)[1].split(":generateContent", 1)[0]
+                for call in post.call_args_list
+            ],
             ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         )
         self.assertEqual(post.call_args_list[2].kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
