@@ -2072,34 +2072,6 @@ class VisualManifestGateTests(unittest.TestCase):
 
 
 class LLMGatewayFallbackTests(unittest.TestCase):
-    def test_experiential_uses_only_catalogue_listed_free_models(self):
-        values = {
-            "EXPLABS_API_KEY": "fake-explabs-key",
-            "EXPLABS_FREE_MODELS": "paid-model,deepseek-v4.1-flash-uncensored:free",
-        }
-        catalogue = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"data": [
-                {"id": "paid-model"},
-                {"id": "deepseek-v4.1-flash-uncensored:free"},
-            ]},
-        )
-        completion = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"choices": [{"message": {"content": "Experiential free completion"}}]},
-            headers={},
-        )
-        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline.requests, "get", return_value=catalogue) as get:
-                with patch.object(pipeline.requests, "post", return_value=completion) as post:
-                    output = pipeline._generate_with_experiential("prompt", "system")
-        self.assertEqual(output, "Experiential free completion")
-        self.assertEqual(get.call_args.args[0], "https://api.experientiallabs.ai/v1/models")
-        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fake-explabs-key")
-        self.assertEqual(post.call_args.args[0], "https://api.experientiallabs.ai/v1/chat/completions")
-        self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-v4.1-flash-uncensored:free")
-        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 6000)
-
     def test_xkiro_uses_only_models_marked_free_by_live_catalogue(self):
         values = {
             "XKIRO_API_KEY": "fake-xkiro-key",
@@ -2143,44 +2115,25 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         self.assertEqual(output, "")
         post.assert_not_called()
 
-    def test_experiential_does_not_call_chat_completions_for_unlisted_model(self):
-        values = {
-            "EXPLABS_API_KEY": "fake-explabs-key",
-            "EXPLABS_FREE_MODELS": "paid-model",
-        }
-        catalogue = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"data": [{"id": "paid-model"}]},
-        )
-        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline.requests, "get", return_value=catalogue):
-                with patch.object(pipeline.requests, "post") as post:
-                    output = pipeline._generate_with_experiential("prompt", "system")
-        self.assertEqual(output, "")
-        post.assert_not_called()
-
-    def test_unconfigured_gemini_tries_new_free_gateways_before_openrouter(self):
+    def test_unconfigured_gemini_tries_xkiro_before_openrouter(self):
         values = {
             "ALLOW_GEMINI_API": "false",
             "GEMINI_API_KEY": "",
-            "EXPLABS_API_KEY": "fake-explabs-key",
-            "XKIRO_API_KEY": "",
+            "XKIRO_API_KEY": "fake-xkiro-key",
             "OPENROUTER_API_KEY": "fake-openrouter-key",
             "OPENCODE_API_KEY": "fake-opencode-key",
         }
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
-                with patch.object(pipeline, "_generate_with_experiential", return_value="Experiential text") as experiential:
-                    with patch.object(pipeline, "_generate_with_xkiro") as xkiro:
-                        with patch.object(pipeline, "_generate_with_openrouter") as openrouter:
-                            output = pipeline._generate_text("prompt", "system", "unused")
-        self.assertEqual(output, "Experiential text")
-        experiential.assert_called_once()
-        xkiro.assert_not_called()
+                with patch.object(pipeline, "_generate_with_xkiro", return_value="xKiro text") as xkiro:
+                    with patch.object(pipeline, "_generate_with_openrouter") as openrouter:
+                        output = pipeline._generate_text("prompt", "system", "unused")
+        self.assertEqual(output, "xKiro text")
+        xkiro.assert_called_once()
         openrouter.assert_not_called()
 
-    def test_text_provider_guard_recognizes_each_new_gateway_key(self):
-        for name in ("EXPLABS_API_KEY", "XKIRO_API_KEY"):
+    def test_text_provider_guard_recognizes_xkiro_key(self):
+        for name in ("XKIRO_API_KEY",):
             with self.subTest(name=name), patch.dict("os.environ", {name: "dummy-test-key"}, clear=True):
                 self.assertTrue(pipeline._has_text_provider_configured())
 
