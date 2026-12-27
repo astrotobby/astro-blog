@@ -24,7 +24,8 @@ This is an agent/editorial layer over the existing renderer, not a second video 
 
 Do not install or invoke another renderer because a skill mentions it. Use
 `scripts/video_toolchain.py`, the existing FFmpeg publisher, and the current provenance, visual-history,
-upload-idempotency and channel ledgers.
+upload-idempotency and channel ledgers. The project-adapted `.agents/skills/ffmpeg-skill/SKILL.md`
+contains the safe FFmpeg-skill usage rules.
 
 ## Start with the project contract
 
@@ -43,11 +44,19 @@ Use this profile for long-form YouTube unless the owner explicitly changes the f
 - Keep the existing AI_GEMS_LONGFORM_REQUIRE_MOTION gate, footage history, perceptual duplicate detection and per-scene source-duration checks intact.
 - Do not enable HyperFrames cards, Remotion, Desktop Kit, ArtCraft, Animate, Blender or other synthetic scene sources for this profile.
 - Preserve male narration, the selected voice policy, exact master audio, word-level captions and no channel/project branding.
-- Word timing order: valid native TTS alignment; WhisperX only when WHISPERX_ENABLED=true; faster-whisper fallback.
+- Word timing order: valid native TTS alignment; WhisperX only when WHISPERX_ENABLED=true; faster-whisper fallback. whisper.cpp may be used for transcript verification only; its segment transcript is not accepted as word-level caption alignment.
+- Groq is an optional source-grounded script provider after Manus; all narrative evidence, word-count, editorial and source checks remain mandatory.
+- VEED Clean Audio is optional and credit-metered. It may only replace the audio file after download and strict duration validation; otherwise preserve the original Andrew TTS file.
+- ContentStudio may receive a verified YouTube link for a non-publishing draft. Its AI-video generation is prohibited as a visual source for strict long-form.
 
 ## Short-form and explicit explainers\n\nBefore selecting tools, run `python scripts/video_toolchain.py --plan --profile shortform` and use only the tools required by the brief.
 
-- FFmpeg remains the final renderer and validator.
+- FFmpeg remains the final renderer and validator. It probes NVENC/QSV/AMF hardware encoders at runtime and falls back to libx264 when the actual encoder probe fails.
+- Auto-Editor is an optional source-footage trimming lane; never apply silence/um removal to the locked long-form narration.
+- PySceneDetect is read-only shot-boundary analysis; it does not replace the footage-motion or duplicate checks.
+- Demucs is optional source-audio stem separation. Piper is local TTS for previews or unlocked formats only; it never replaces the fixed long-form narrator.
+- Concat is a workstation review/editor handoff, not a CI renderer or publishing system.
+- The ffmpeg-skill agent instructions are adapted at `.agents/skills/ffmpeg-skill/SKILL.md`.
 - HyperFrames is already integrated for approved motion-card slots. Use it only when the output profile allows motion graphics.
 - Remotion/Remocn are for React compositions and reusable motion components.
 - Desktop Kit creates simulated desktop/app UI, never real screen capture.
