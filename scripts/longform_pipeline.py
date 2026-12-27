@@ -1951,7 +1951,7 @@ def _generate_text(prompt,system,model):
                         for part in candidate_content.get("parts",[]):
                             if isinstance(part,dict) and part.get("text"):
                                 output_parts.append(str(part["text"]))
-                    output="\\n".join(part for part in output_parts if part).strip()
+                    output="\n".join(part for part in output_parts if part).strip()
                     if not output:
                         prompt_feedback=payload.get("promptFeedback") or {}
                         block_reason=prompt_feedback.get("blockReason")
