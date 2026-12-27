@@ -3720,7 +3720,8 @@ def master_voice(voice_path, tag=""):
 
 
 def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, scene_assets,
-             hook_text, total_duration, grade=None):
+             hook_text, total_duration, grade=None, style_profile=None,
+             scene_prompts=None, scene_windows=None):
     """Grade the montage, burn animated captions, then mix and master the audio."""
     fps = cfg.get("video", {}).get("fps", 30)
     inputs = ["-i", str(Path(video_path).resolve()), "-i", str(Path(voice_path).resolve())]
@@ -3732,6 +3733,25 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
         ass = write_ass_captions(word_timings, size, OUT / f"captions_{size['w']}x{size['h']}.ass", cfg)
         fonts = Path(os.path.relpath(FONT_DIR, OUT)).as_posix()
         video_chain.append(f"subtitles={ass.name}:fontsdir={fonts}")
+    if style_profile == "dijitol_nomad_animated_tech_explainer":
+        try:
+            from digital_nomad_style import build_overlay_filters
+            overlays = build_overlay_filters(
+                list(scene_prompts or []),
+                list(scene_windows or []),
+                int(size["w"]),
+                int(size["h"]),
+                OUT,
+                enabled=True,
+                max_overlays=8,
+            )
+            video_chain.extend(overlays)
+            log(f"DIJITOL NOMAD animated explainer callouts enabled: {len(overlays) // 4} timed annotations.")
+        except Exception as style_error:
+            raise RuntimeError(
+                f"DIJITOL NOMAD style overlays failed; refusing an inconsistent style render: "
+                f"{type(style_error).__name__}: {str(style_error)[:180]}"
+            ) from style_error
     filters = [f"[0:v]{','.join(video_chain)},format=yuv420p[vout]"]
 
     total = f"{total_duration:.3f}"
@@ -3824,8 +3844,13 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
         montage = presented
     captions = word_timings if cfg["video"].get("captions") else None
     final_started = time.monotonic()
-    finalize(montage, voiced, captions, music, size, final_path, cfg, scene_assets,
-             script.get("hook"), total, grade=script.get("grade"))
+    finalize(
+        montage, voiced, captions, music, size, final_path, cfg, scene_assets,
+        script.get("hook"), total, grade=script.get("grade"),
+        style_profile=script.get("style_profile"),
+        scene_prompts=script.get("scene_prompts"),
+        scene_windows=windows,
+    )
     log(f"Final video encode completed in {time.monotonic() - final_started:.1f}s")
     log(f"Total {name} render time: {time.monotonic() - render_started:.1f}s")
     return final_path, total, word_timings, provider
