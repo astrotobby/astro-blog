@@ -22,7 +22,18 @@
       "agent-reach",
       "rea-video",
       "rea"
-    ]
+    ],
+    "hardware_encoder_policy": "FFmpeg probes actual encoder execution before selecting NVENC, QSV or AMF. If unavailable or a probe fails, always fall back to libx264; hosted runners are not assumed to have a GPU.",
+    "script_generation_providers": [
+      "Gemini when live-valid",
+      "Manus when credit-eligible",
+      "Groq when explicitly configured",
+      "xKiro free-only",
+      "OpenRouter free-only",
+      "OpenCode free models",
+      "existing explicitly-enabled fallbacks"
+    ],
+    "external_api_rules": "ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice."
   },
   "tools": [
     {
@@ -322,6 +333,140 @@
       "license": "Verify upstream repository license and bundled provider terms",
       "longform_usage": "review_automation_only",
       "decision": "On-demand GUI automation for local editors and Blender/OBS review; not a render dependency. Keep one browser/session at a time."
+    },
+    {
+      "id": "auto-editor",
+      "repository": "WyattBlue/auto-editor",
+      "stage": [
+        "editing",
+        "silence_detection"
+      ],
+      "route": "optional_shortform_editing",
+      "probe": "command:auto-editor",
+      "license": "MIT",
+      "longform_usage": "excluded_from_strict_longform",
+      "decision": "Use for short-form source trimming and pause detection only. Never run on the locked Edge TTS long-form narration; it could alter pacing and word alignment."
+    },
+    {
+      "id": "whisper-cpp",
+      "repository": "ggml-org/whisper.cpp",
+      "stage": [
+        "transcription",
+        "transcript_verification"
+      ],
+      "route": "optional_cpu_transcription",
+      "probe": "command:whisper-cli",
+      "license": "MIT",
+      "longform_usage": "transcript_verification_only",
+      "decision": "CPU-friendly independent transcript check. Its JSON segment/token output is not treated as validated word alignment; WhisperX/faster-whisper remain caption timing sources."
+    },
+    {
+      "id": "pyscenedetect",
+      "repository": "Breakthrough/PySceneDetect",
+      "stage": [
+        "scene_analysis",
+        "visual_qa"
+      ],
+      "route": "optional_read_only_analysis",
+      "probe": "python:scenedetect",
+      "license": "BSD-3-Clause",
+      "longform_usage": "read_only_scene_analysis",
+      "decision": "Inspect source footage for shot boundaries and scene changes. It does not modify clips, replace the visual motion gate, or introduce stills."
+    },
+    {
+      "id": "demucs",
+      "repository": "vvigot/demucs",
+      "stage": [
+        "audio",
+        "stem_separation"
+      ],
+      "route": "optional_audio_repair",
+      "probe": "python:demucs",
+      "license": "MIT",
+      "longform_usage": "excluded_from_locked_narration",
+      "decision": "Optional stem separation for source audio or short-form audio repair. Do not use to replace or regenerate the locked long-form male narration."
+    },
+    {
+      "id": "piper",
+      "repository": "OHF-Voice/piper1-gpl",
+      "stage": [
+        "speech_synthesis",
+        "local_preview"
+      ],
+      "route": "optional_local_tts",
+      "probe": "command:piper",
+      "license": "GPL-3.0; voice models have separate licenses",
+      "longform_usage": "excluded_from_strict_longform_voice",
+      "decision": "Optional local narration previews and non-locked formats only. Strict long-form continues to require en-US-AndrewNeural; never silently substitute Piper."
+    },
+    {
+      "id": "ffmpeg-skill",
+      "repository": "kajisho5/ffmpeg-skill",
+      "stage": [
+        "agent_authoring",
+        "editing",
+        "qa"
+      ],
+      "route": "agent_skill",
+      "probe": "path:.agents/skills/ffmpeg-skill/SKILL.md",
+      "license": "MIT",
+      "longform_usage": "guided_edits_only_preserve_project_gates",
+      "decision": "Agent editing and verification guidance layered over the existing FFmpeg renderer. No second uploader, duplicate ledger, or bypass of strict footage/voice/caption/QA contracts."
+    },
+    {
+      "id": "concat",
+      "repository": "jub0t/Concat",
+      "stage": [
+        "human_review",
+        "nle_handoff",
+        "local_editing"
+      ],
+      "route": "optional_local_editor",
+      "probe": "command:concat",
+      "license": "AGPL-3.0",
+      "longform_usage": "local_review_and_edit_handoff_only",
+      "decision": "Optional workstation editor and MCP handoff. Not installed in hosted CI and not the production renderer; verify AGPL obligations before distributing modified builds."
+    },
+    {
+      "id": "groq",
+      "repository": "groq/groq-python",
+      "stage": [
+        "script_generation",
+        "story_qa",
+        "editorial_revision"
+      ],
+      "route": "optional_text_provider_fallback",
+      "probe": "env:GROQ_API_KEY",
+      "license": "MIT SDK; API service terms and pricing apply",
+      "longform_usage": "allowed_source_grounded_text_generation",
+      "decision": "Groq Chat Completions is an optional script-generation fallback after Manus and before existing gateways. It receives only the validated source bundle and does not bypass word-count, evidence, or engagement gates."
+    },
+    {
+      "id": "contentstudio",
+      "repository": "ContentStudio API",
+      "stage": [
+        "social_distribution",
+        "media_ingest",
+        "optional_ai_video"
+      ],
+      "route": "optional_external_api",
+      "probe": "env:CONTENTSTUDIO_API_KEY",
+      "license": "Commercial SaaS API; account plan and credit usage apply",
+      "longform_usage": "social_draft_and_media_ingest_only",
+      "decision": "Use its media library for optional VEED input, AI-video endpoints only in explicitly synthetic-capable profiles with credit estimation/caps, and social drafts only after YouTube verification. Never publish a social post automatically."
+    },
+    {
+      "id": "veed",
+      "repository": "VEED API",
+      "stage": [
+        "audio_cleanup",
+        "video_processing"
+      ],
+      "route": "optional_credit_metered_api",
+      "probe": "env:VEED_API_KEY",
+      "license": "Proprietary API; usage credits/pricing apply",
+      "longform_usage": "optional_audio_cleanup_only",
+      "decision": "Optional Clean Audio pass. Strict long-form keeps the original Andrew TTS file unless a completed output is downloaded and duration-validated; this API is not a script-generation provider."
     }
   ]
 }
