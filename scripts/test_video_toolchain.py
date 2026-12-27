@@ -56,6 +56,7 @@ class VideoToolRegistryTests(unittest.TestCase):
         registry = video_toolchain.load_registry()
         by_id = {row["id"]: row for row in registry["tools"]}
         self.assertEqual(by_id["groq"]["route"], "optional_text_provider_fallback")
+        self.assertEqual(by_id["experiential-labs"]["route"], "optional_free_text_provider_fallback")
         self.assertEqual(by_id["contentstudio"]["route"], "optional_mcp_text_provider_and_external_api")
         self.assertIn("CONTENTSTUDIO_AI_TEXT_ENABLED=true", by_id["contentstudio"]["decision"])
         self.assertEqual(by_id["veed"]["route"], "optional_credit_metered_api")
@@ -72,7 +73,7 @@ class VideoToolRegistryTests(unittest.TestCase):
     def test_strict_longform_includes_safe_optional_tools_but_excludes_editors_and_voice_substitutes(self):
         plan = video_toolchain.build_production_plan("strict-longform")
         selected = {row["id"] for row in plan["selected_tools"]}
-        for tool_id in {"groq", "veed", "contentstudio", "pyscenedetect", "whisper-cpp", "ffmpeg-skill"}:
+        for tool_id in {"groq", "experiential-labs", "veed", "contentstudio", "pyscenedetect", "whisper-cpp", "ffmpeg-skill"}:
             self.assertIn(tool_id, selected)
         for tool_id in {"auto-editor", "demucs", "piper", "concat"}:
             self.assertNotIn(tool_id, selected)
@@ -80,7 +81,7 @@ class VideoToolRegistryTests(unittest.TestCase):
     def test_shortform_plan_contains_optional_media_utilities(self):
         plan = video_toolchain.build_production_plan("shortform")
         selected = {row["id"] for row in plan["selected_tools"]}
-        for tool_id in {"auto-editor", "demucs", "piper", "concat", "groq", "contentstudio", "veed", "whisper-cpp", "pyscenedetect"}:
+        for tool_id in {"auto-editor", "demucs", "piper", "concat", "groq", "experiential-labs", "contentstudio", "veed", "whisper-cpp", "pyscenedetect"}:
             self.assertIn(tool_id, selected)
 
     def test_core_preflight_requires_ffmpeg_and_ffprobe_only(self):
