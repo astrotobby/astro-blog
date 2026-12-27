@@ -1966,7 +1966,7 @@ def _generate_with_xkiro(prompt, system=""):
 
 
 def _generate_with_freellmapi(prompt, system=""):
-    """Call the optional FreeLLMAPI sidecar and return empty on provider failure."""
+    """Call the optional FreeLLMAPI sidecar; retry only explicit transient upstream responses."""
     api_key = env("FREELLMAPI_API_KEY")
     if not api_key:
         return ""
@@ -1980,41 +1980,68 @@ def _generate_with_freellmapi(prompt, system=""):
         max_tokens = 4096
     max_tokens = max(512, min(max_tokens, 12000))
     try:
-        response = requests.post(
-            base_url + "/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            json={
-                "model": model_id,
-                "messages": [
-                    {"role": "system", "content": str(system or "")},
-                    {"role": "user", "content": str(prompt or "")},
-                ],
-                "max_tokens": max_tokens,
-            },
-            timeout=freellmapi_request_timeout(),
-        )
-        response.raise_for_status()
-        output = _compatible_chat_text(response.json())
-        if not output:
-            log("FreeLLMAPI returned an empty completion; trying the next provider.")
-            return ""
-        payload = response.json()
-        routed_via = response.headers.get("X-Routed-Via") or payload.get("_routed_via")
-        if isinstance(routed_via, dict):
-            routed_via = (
-                str(routed_via.get("platform", "unknown")) + "/"
-                + str(routed_via.get("model", "unknown"))
+        max_attempts = int(env("FREELLMAPI_MAX_ATTEMPTS", "3"))
+    except (TypeError, ValueError):
+        max_attempts = 3
+    max_attempts = max(1, min(max_attempts, 4))
+    transient_statuses = {408, 429, 500, 502, 503, 504}
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            response = requests.post(
+                base_url + "/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "model": model_id,
+                    "messages": [
+                        {"role": "system", "content": str(system or "")},
+                        {"role": "user", "content": str(prompt or "")},
+                    ],
+                    "max_tokens": max_tokens,
+                },
+                timeout=freellmapi_request_timeout(),
             )
-        log(f"FreeLLMAPI completed generation via {routed_via or model_id}.")
-        return output
-    except Exception as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        log(f"FreeLLMAPI unavailable (HTTP {status or type(exc).__name__}); continuing to the next provider.")
-        return ""
+            try:
+                response.raise_for_status()
+            except requests.HTTPError:
+                status = getattr(response, "status_code", None)
+                if status not in transient_statuses or attempt >= max_attempts:
+                    raise
+                delay = min(2 ** attempt, 8)
+                log(
+                    f"FreeLLMAPI transient HTTP {status}; retrying attempt "
+                    f"{attempt + 1}/{max_attempts} after {delay}s."
+                )
+                time_module.sleep(delay)
+                continue
+
+            output = _compatible_chat_text(response.json())
+            if not output:
+                log("FreeLLMAPI returned an empty completion; trying the next provider.")
+                return ""
+            payload = response.json()
+            routed_via = response.headers.get("X-Routed-Via") or payload.get("_routed_via")
+            if isinstance(routed_via, dict):
+                routed_via = (
+                    str(routed_via.get("platform", "unknown")) + "/"
+                    + str(routed_via.get("model", "unknown"))
+                )
+            log(f"FreeLLMAPI completed generation via {routed_via or model_id}.")
+            return output
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log(f"FreeLLMAPI unavailable (HTTP {status or type(exc).__name__}); continuing to the next provider.")
+            return ""
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log(f"FreeLLMAPI unavailable (HTTP {status or type(exc).__name__}); continuing to the next provider.")
+            return ""
+
+    return ""
 
 
 def _generate_with_claude_code_subscription(prompt, system, model):
