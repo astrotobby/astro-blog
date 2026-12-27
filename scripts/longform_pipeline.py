@@ -1475,7 +1475,7 @@ def _generate_with_free_opencode(prompt, system=""):
     if preferred and preferred in FREE_OPENCODE_MODEL_IDS:
         models.append(preferred)
     models.extend(model for model in configured_models if model not in models)
-    max_models=max(1,min(int(env("OPENCODE_MAX_FREE_MODEL_ATTEMPTS","3")),5))
+    max_models=max(1,min(int(env("OPENCODE_MAX_FREE_MODEL_ATTEMPTS","10")),10))
     models=models[:max_models]
     if not models:
         log("No explicitly free OpenCode model is configured; refusing any paid model fallback")
@@ -1908,224 +1908,305 @@ def _generate_with_xkiro(prompt, system=""):
     )
 
 
-def _generate_text(prompt,system,model):
-    """Generate text through Gemini, Claude Code subscription OAuth, or Anthropic API.
 
-    Gemini is the preferred production path. Claude Code OAuth and the Anthropic Console
-    API remain available as explicit fallbacks. API keys and OAuth tokens are never logged.
+def _generate_with_freellmapi(prompt, system=""):
+    """Call the optional FreeLLMAPI sidecar and return empty on provider failure."""
+    api_key = env("FREELLMAPI_API_KEY")
+    if not api_key:
+        return ""
+    base_url = env("FREELLMAPI_BASE_URL", "http://127.0.0.1:3001/v1").rstrip("/")
+    if not base_url.endswith("/v1"):
+        base_url += "/v1"
+    model_id = env("FREELLMAPI_MODEL", "auto:smart").strip() or "auto:smart"
+    try:
+        max_tokens = int(env("FREELLMAPI_MAX_TOKENS", "8500"))
+    except (TypeError, ValueError):
+        max_tokens = 8500
+    max_tokens = max(512, min(max_tokens, 12000))
+    try:
+        response = requests.post(
+            base_url + "/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "model": model_id,
+                "messages": [
+                    {"role": "system", "content": str(system or "")},
+                    {"role": "user", "content": str(prompt or "")},
+                ],
+                "max_tokens": max_tokens,
+            },
+            timeout=FREELLMAPI_REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        output = _compatible_chat_text(response.json())
+        if not output:
+            log("FreeLLMAPI returned an empty completion; trying the next provider.")
+            return ""
+        payload = response.json()
+        routed_via = response.headers.get("X-Routed-Via") or payload.get("_routed_via")
+        if isinstance(routed_via, dict):
+            routed_via = (
+                str(routed_via.get("platform", "unknown")) + "/"
+                + str(routed_via.get("model", "unknown"))
+            )
+        log(f"FreeLLMAPI completed generation via {routed_via or model_id}.")
+        return output
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        log(f"FreeLLMAPI unavailable (HTTP {status or type(exc).__name__}); continuing to the next provider.")
+        return ""
+
+
+def _generate_with_claude_code_subscription(prompt, system, model):
+    """Use Claude Code subscription OAuth only after explicit repository-variable opt-in."""
+    if env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK", "false").strip().lower() != "true":
+        return ""
+    oauth = env("CLAUDE_CODE_OAUTH_TOKEN")
+    if not oauth:
+        return ""
+    executable = shutil.which("claude")
+    if not executable:
+        log("Claude Code OAuth fallback is enabled but the Claude CLI is unavailable.")
+        return ""
+    child_env = os.environ.copy()
+    child_env.pop("ANTHROPIC_API_KEY", None)
+    child_env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth
+    selected_model = env("CLAUDE_CODE_FALLBACK_MODEL", model).strip() or model
+    command = [
+        executable, "-p", "--model", selected_model, "--output-format", "text",
+        "--append-system-prompt", str(system or ""),
+    ]
+    try:
+        result = subprocess.run(
+            command, input=str(prompt or ""), capture_output=True, text=True,
+            timeout=ANTHROPIC_REQUEST_TIMEOUT, env=child_env,
+        )
+        if result.returncode:
+            detail = re.sub(
+                r"(?i)(?:Bearer\s+|sk-ant-)[A-Za-z0-9._-]{12,}",
+                "[REDACTED]",
+                result.stderr or "",
+            )
+            log(f"Claude Code OAuth fallback failed (exit {result.returncode}): {detail[-280:] or 'no CLI error details'}")
+            return ""
+        output = (result.stdout or "").strip()
+        if not output:
+            log("Claude Code OAuth fallback returned an empty completion.")
+            return ""
+        log(f"Claude Code subscription fallback completed via {selected_model}.")
+        return output
+    except Exception as exc:
+        log(f"Claude Code OAuth fallback unavailable ({type(exc).__name__}); trying the next provider.")
+        return ""
+
+
+def _generate_with_anthropic_api(prompt, system, model):
+    """Use the Anthropic API only after explicit paid-fallback opt-in."""
+    if env("ALLOW_PAID_ANTHROPIC_FALLBACK", "false").strip().lower() != "true":
+        return ""
+    api_key = env("ANTHROPIC_API_KEY")
+    if not api_key:
+        return ""
+    selected_model = env("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-4-5-20250929").strip() or model
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=api_key, timeout=ANTHROPIC_REQUEST_TIMEOUT)
+        response = client.messages.create(
+            model=selected_model,
+            max_tokens=8500,
+            system=str(system or ""),
+            messages=[{"role": "user", "content": str(prompt or "")}],
+        )
+        output = "".join(
+            block.text for block in (response.content or [])
+            if getattr(block, "type", "") == "text" and getattr(block, "text", None)
+        ).strip()
+        if not output:
+            log("Anthropic API fallback returned an empty completion.")
+            return ""
+        log(f"Anthropic API fallback completed via {selected_model}.")
+        return output
+    except Exception as exc:
+        status = getattr(exc, "status_code", None)
+        log(f"Anthropic API fallback unavailable (HTTP {status or type(exc).__name__}); trying the next provider.")
+        return ""
+
+
+def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primary unavailable"):
+    """Try every configured script provider in a deterministic, cost-aware order.
+
+    Free routes are exhausted first. Credit-metered/paid routes are opt-in and sit
+    after the free routes. Each provider is isolated so one malformed response,
+    timeout, quota error or adapter exception cannot abort the remaining chain.
     """
-    gemini_api_enabled=env("ALLOW_GEMINI_API","false").strip().lower()=="true"
-    gemini_key=env("GEMINI_API_KEY") if gemini_api_enabled else ""
-    primary=env("GEMINI_MODEL","gemini-3.5-flash-lite").strip()
+    providers = [
+        ("Manus", lambda: _generate_with_manus_fallback(
+            prompt, system, model, purpose=reason
+        )),
+        ("xKiro", lambda: _generate_with_xkiro(prompt, system)),
+        ("OpenRouter", lambda: _generate_with_openrouter(prompt, system)),
+        ("OpenCode", lambda: _generate_with_free_opencode(prompt, system)),
+        ("FreeLLMAPI", lambda: _generate_with_freellmapi(prompt, system)),
+        ("ContentStudio AI Studio", lambda: (
+            __import__("external_providers").generate_with_contentstudio_ai_text(
+                prompt, system, purpose="long-form script"
+            )
+        )),
+        ("Groq", lambda: (
+            __import__("external_providers").generate_with_groq(
+                prompt, system, purpose="long-form script"
+            )
+        )),
+        ("Claude Code OAuth", lambda: _generate_with_claude_code_subscription(
+            prompt, system, model
+        )),
+        ("Anthropic API", lambda: _generate_with_anthropic_api(
+            prompt, system, model
+        )),
+    ]
+    attempted = []
+    for label, generate in providers:
+        try:
+            output = str(generate() or "").strip()
+        except Exception as exc:
+            log(f"{label} provider raised {type(exc).__name__}; continuing to the next configured provider.")
+            attempted.append(label + ":error")
+            continue
+        if output:
+            log(f"Script generation succeeded through {label} after {reason}.")
+            return output
+        attempted.append(label + ":unavailable")
+    log("Script generation provider chain exhausted: " + ", ".join(attempted))
+    return ""
+
+
+def _generate_text(prompt, system, model):
+    """Generate source-grounded text through Gemini, then every configured fallback.
+
+    Every Gemini error class cascades into the same provider chain. Free routes are
+    exhausted first; ContentStudio AI writing, Groq, Claude Code OAuth and Anthropic
+    are used only through their explicit configuration/credit controls.
+    """
+    gemini_api_enabled = env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
+    gemini_key = env("GEMINI_API_KEY") if gemini_api_enabled else ""
+    primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     if gemini_key and primary not in FREE_GEMINI_MODEL_IDS:
-        log(f"Skipping non-Free-Tier Gemini model {primary}; only approved Flash-Lite models are allowed")
-        gemini_key=""
+        log(f"Skipping non-Free-Tier Gemini model {primary}; only approved Flash-Lite models are allowed.")
+        gemini_key = ""
+
+    gemini_errors = []
     if gemini_key:
-        fallback_config=env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
-        fallback_models=[candidate for candidate in _free_gemini_model_ids(fallback_config) if candidate!=primary]
-        legacy_fallback=_free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", ""))
+        fallback_config = env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
+        fallback_models = [
+            candidate for candidate in _free_gemini_model_ids(fallback_config)
+            if candidate != primary
+        ]
+        legacy_fallback = _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", ""))
         for candidate in legacy_fallback:
-            if candidate!=primary and candidate not in fallback_models:
+            if candidate != primary and candidate not in fallback_models:
                 fallback_models.append(candidate)
-        headers={"x-goog-api-key":gemini_key,"Content-Type":"application/json"}
+        headers = {
+            "x-goog-api-key": gemini_key,
+            "Content-Type": "application/json",
+        }
 
         def call_gemini(model_id, attempts=GEMINI_MAX_ATTEMPTS):
-            last_error=None
-            request_body={
-                "contents":[{"role":"user","parts":[{"text":prompt}]}],
-                "generationConfig":{"maxOutputTokens":11000},
+            last_error = None
+            request_body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": 11000},
             }
             if system:
-                request_body["systemInstruction"]={"parts":[{"text":system}]}
+                request_body["systemInstruction"] = {"parts": [{"text": system}]}
             for attempt in range(attempts):
                 try:
-                    response=requests.post(
+                    response = requests.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
                         headers=headers,
                         json=request_body,
                         timeout=GEMINI_REQUEST_TIMEOUT,
                     )
                     response.raise_for_status()
-                    payload=response.json()
-                    output_parts=[]
-                    for candidate in payload.get("candidates",[]):
-                        candidate_content=candidate.get("content") or {}
-                        for part in candidate_content.get("parts",[]):
-                            if isinstance(part,dict) and part.get("text"):
+                    payload = response.json()
+                    output_parts = []
+                    for candidate in payload.get("candidates", []):
+                        candidate_content = candidate.get("content") or {}
+                        for part in candidate_content.get("parts", []):
+                            if isinstance(part, dict) and part.get("text"):
                                 output_parts.append(str(part["text"]))
-                    output="\n".join(part for part in output_parts if part).strip()
-                    if not output:
-                        prompt_feedback=payload.get("promptFeedback") or {}
-                        block_reason=prompt_feedback.get("blockReason")
-                        detail=f" (prompt blocked: {block_reason})" if block_reason else ""
-                        raise RuntimeError("Gemini generateContent returned no text output"+detail)
-                    return output
+                    output = "\n".join(part for part in output_parts if part).strip()
+                    if output:
+                        log(f"Gemini completed generation via {model_id}.")
+                        return output
+                    prompt_feedback = payload.get("promptFeedback") or {}
+                    block_reason = prompt_feedback.get("blockReason")
+                    detail = f" (prompt blocked: {block_reason})" if block_reason else ""
+                    raise RuntimeError("Gemini generateContent returned no text output" + detail)
                 except requests.RequestException as exc:
-                    last_error=exc
-                    status=getattr(getattr(exc,"response",None),"status_code",None)
-                    retryable=status in (429,500,502,503,504) or status is None
-                    if not retryable or attempt==attempts-1:
+                    last_error = exc
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    retryable = status in (429, 500, 502, 503, 504) or status is None
+                    if not retryable or attempt == attempts - 1:
                         break
-                    retry_after=getattr(getattr(exc,"response",None),"headers",{}).get("Retry-After")
+                    retry_after = getattr(
+                        getattr(exc, "response", None), "headers", {}
+                    ).get("Retry-After")
                     try:
-                        delay=min(30.0,max(1.0,float(retry_after))) if retry_after else 4.0*(2**attempt)
-                    except (TypeError,ValueError):
-                        delay=4.0*(2**attempt)
-                    log(f"Gemini {model_id} temporarily unavailable (HTTP {status or 'network'}); retry {attempt+1}/{attempts-1} in {delay:.0f}s")
+                        delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 4.0 * (2 ** attempt)
+                    except (TypeError, ValueError):
+                        delay = 4.0 * (2 ** attempt)
+                    log(
+                        f"Gemini {model_id} temporarily unavailable (HTTP {status or 'network'}); "
+                        f"retry {attempt + 1}/{attempts - 1} in {delay:.0f}s."
+                    )
                     time_module.sleep(delay)
-            raise last_error
+            if last_error:
+                raise last_error
+            raise RuntimeError(f"Gemini {model_id} returned no usable text")
 
         try:
-            return call_gemini(primary)
-        except Exception as primary_error:
-            status=getattr(getattr(primary_error,"response",None),"status_code",None)
-            if status in (401,403,429,500,502,503,504) or status is None:
-                fallback_error=primary_error
-                if status in (401,403):
-                    log(f"Gemini generateContent credentials rejected (HTTP {status}); skipping Gemini model retries and moving to Manus/xKiro/OpenRouter/free fallbacks")
-                else:
-                    for fallback_model in fallback_models:
-                        log(f"Gemini model {primary} unavailable; trying fallback model {fallback_model}")
-                        try:
-                            return call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
-                        except Exception as gemini_error:
-                            fallback_error=gemini_error
-                            fallback_status=getattr(getattr(gemini_error,"response",None),"status_code",None)
-                            log(f"Gemini fallback {fallback_model} unavailable (HTTP {fallback_status or 'network'}); continuing to next provider")
-                manus_output=_generate_with_manus_fallback(
-                    prompt, system, model, purpose="gemini-failure"
-                )
-                if manus_output:
-                    return manus_output
-                xkiro_output=_generate_with_xkiro(prompt,system)
-                if xkiro_output:
-                    return xkiro_output
-                openrouter_output=_generate_with_openrouter(prompt,system)
-                if openrouter_output:
-                    return openrouter_output
-                opencode_output=_generate_with_free_opencode(prompt,system)
-                if opencode_output:
-                    return opencode_output
-                freellmapi_key=env("FREELLMAPI_API_KEY")
-                if freellmapi_key:
-                    base_url=env("FREELLMAPI_BASE_URL","http://127.0.0.1:3001/v1").rstrip("/")
-                    free_model=env("FREELLMAPI_MODEL","auto:smart")
-                    log(f"Gemini and OpenCode unavailable; trying FreeLLMAPI model {free_model}")
+            output = call_gemini(primary)
+            if output:
+                return output
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
+            log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
+            if status not in (401, 403):
+                for fallback_model in fallback_models:
                     try:
-                        free_response=requests.post(
-                            base_url+"/chat/completions",
-                            headers={"Authorization": f"Bearer {freellmapi_key}", "Content-Type": "application/json"},
-                            json={"model": free_model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}], "max_tokens": 8500},
-                            timeout=FREELLMAPI_REQUEST_TIMEOUT,
+                        output = call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
+                        if output:
+                            return output
+                    except Exception as fallback_error:
+                        fallback_status = getattr(
+                            getattr(fallback_error, "response", None), "status_code", None
                         )
-                        free_response.raise_for_status()
-                        free_payload=free_response.json()
-                        choices=free_payload.get("choices") or []
-                        message=(choices[0].get("message") or {}) if choices else {}
-                        content=message.get("content","")
-                        if isinstance(content,list):
-                            output="".join(str(part.get("text","")) for part in content if isinstance(part,dict) and part.get("type") in ("text",None)).strip()
-                        else:
-                            output=str(content or "").strip()
-                        if not output:
-                            raise RuntimeError("FreeLLMAPI returned an empty completion")
-                        routed_via=free_response.headers.get("X-Routed-Via") or free_payload.get("_routed_via")
-                        if isinstance(routed_via,dict):
-                            routed_via=str(routed_via.get("platform","unknown"))+"/"+str(routed_via.get("model","unknown"))
-                        log(f"FreeLLMAPI completed generation via {routed_via or 'router fallback'}")
-                        return output
-                    except Exception as free_error:
-                        log(f"FreeLLMAPI fallback unavailable: {type(free_error).__name__}: {str(free_error)[:300]}")
-
-                try:
-                    from external_providers import generate_with_groq
-                    groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
-                except Exception as groq_error:
-                    log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to paid fallbacks.")
-                    groq_output = ""
-                if groq_output:
-                    return groq_output
-
-                allow_paid_anthropic=env("ALLOW_PAID_ANTHROPIC_FALLBACK","false").strip().lower()=="true"
-                anthropic_key=env("ANTHROPIC_API_KEY") if allow_paid_anthropic else ""
-                if anthropic_key:
-                    anthropic_model=env("ANTHROPIC_FALLBACK_MODEL","claude-sonnet-4-5-20250929")
-                    log(f"Gemini models unavailable; falling back to Anthropic API model {anthropic_model}")
-                    try:
-                        import anthropic
-                        client=anthropic.Anthropic(api_key=anthropic_key,timeout=ANTHROPIC_REQUEST_TIMEOUT)
-                        response=client.messages.create(
-                            model=anthropic_model,max_tokens=8500,system=system,
-                            messages=[{"role":"user","content":prompt}],
+                        gemini_errors.append(
+                            f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
                         )
-                        output="".join(x.text for x in response.content if getattr(x,"type","")=="text").strip()
-                        if not output:
-                            raise RuntimeError("Anthropic API returned an empty response")
-                        return output
-                    except Exception as anthropic_error:
-                        raise RuntimeError(
-                            "Gemini, OpenCode, FreeLLMAPI and Anthropic fallback all failed: "
-                            f"{type(anthropic_error).__name__}: {str(anthropic_error)[:500]}"
-                        ) from anthropic_error
-                raise RuntimeError(f"Gemini primary and fallback models unavailable (HTTP {status or 'network'} / {getattr(getattr(fallback_error,'response',None),'status_code',None) or 'network'}); no usable OpenCode, FreeLLMAPI or Anthropic fallback configured") from fallback_error
-            raise RuntimeError(f"Gemini generation failed (HTTP {status or 'network'})") from primary_error
+                        log(
+                            f"Gemini fallback {fallback_model} failed "
+                            f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
+                        )
 
-    allow_claude_subscription=env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK","false").strip().lower()=="true"
-    if not gemini_key:
-        manus_output=_generate_with_manus_fallback(
-            prompt, system, model, purpose="gemini-unconfigured"
-        )
-        if manus_output:
-            return manus_output
-        xkiro_output=_generate_with_xkiro(prompt,system)
-        if xkiro_output:
-            return xkiro_output
-        openrouter_output=_generate_with_openrouter(prompt,system)
-        if openrouter_output:
-            return openrouter_output
-        free_output=_generate_with_free_opencode(prompt,system)
-        if free_output:
-            return free_output
-        try:
-            from external_providers import generate_with_groq
-            groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
-        except Exception as groq_error:
-            log(f"Groq fallback adapter failed ({type(groq_error).__name__}); no usable free route remains.")
-            groq_output = ""
-        if groq_output:
-            return groq_output
-        raise RuntimeError(
-            "Gemini is unavailable; the zero-cost policy has no usable free Manus, xKiro, OpenRouter or OpenCode route. "
-            "The explicitly budgeted Groq route was disabled, unavailable or exhausted; paid Anthropic remains disabled."
-        )
-
-    oauth=env("CLAUDE_CODE_OAUTH_TOKEN") if allow_claude_subscription else ""
-    if oauth:
-        executable=shutil.which("claude")
-        if not executable:
-            raise RuntimeError("CLAUDE_CODE_OAUTH_TOKEN is configured but Claude Code CLI is not installed")
-        child_env=os.environ.copy()
-        child_env.pop("ANTHROPIC_API_KEY",None)
-        child_env["CLAUDE_CODE_OAUTH_TOKEN"]=oauth
-        command=[executable,"-p","--model",model,"--output-format","text","--append-system-prompt",system]
-        result=subprocess.run(command,input=prompt,capture_output=True,text=True,timeout=ANTHROPIC_REQUEST_TIMEOUT,env=child_env)
-        if result.returncode:
-            detail=(result.stderr or result.stdout or "no CLI error details")[-700:]
-            raise RuntimeError(f"Claude Code subscription generation failed: {detail}")
-        output=(result.stdout or "").strip()
-        if not output:
-            raise RuntimeError("Claude Code CLI returned an empty response")
+    reason = "Gemini exhausted" if gemini_key else "Gemini unavailable or not configured"
+    output = _generate_with_configured_fallbacks(
+        prompt, system, model, reason=reason
+    )
+    if output:
         return output
-
-    allow_paid_anthropic=env("ALLOW_PAID_ANTHROPIC_FALLBACK","false").strip().lower()=="true"
-    key=env("ANTHROPIC_API_KEY") if allow_paid_anthropic else ""
-    if not key:
-        raise RuntimeError("No free text-generation credential is available; Gemini is unset and paid Claude/Anthropic fallbacks are disabled")
-    import anthropic
-    client=anthropic.Anthropic(api_key=key,timeout=ANTHROPIC_REQUEST_TIMEOUT)
-    response=client.messages.create(model=model,max_tokens=8500,system=system,messages=[{"role":"user","content":prompt}])
-    return "".join(x.text for x in response.content if getattr(x,"type","")=="text").strip()
-
+    detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
+    raise RuntimeError(
+        "All configured long-form script-generation providers were exhausted. "
+        f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
+        "credit budgets and the latest provider availability. The source package was not "
+        "weakened and no unsupported script was fabricated."
+    )
 
 def narration_word_count(text):
     return len(re.findall(r"\b[\w'-]+\b", text))
