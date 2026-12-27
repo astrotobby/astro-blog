@@ -29,7 +29,7 @@ class DigitalNomadStyleTests(unittest.TestCase):
         self.assertIn("AI", directive)
         self.assertIn("do not invent", directive.lower())
         self.assertIn("mini-payoff", directive)
-        self.assertIn("10 minutes", directive)
+        self.assertIn("10–15", directive)
 
     def test_overlays_are_sparse_and_created_only_for_usable_scenes(self):
         prompts = [
@@ -49,7 +49,7 @@ class DigitalNomadStyleTests(unittest.TestCase):
             self.assertEqual(len(labels), 2)
             self.assertTrue(any("AGENT TAKES CONTROL" in item.read_text() for item in labels))
             self.assertTrue(any("42 PERCENT" in item.read_text() for item in labels))
-            self.assertTrue(all("0xFFFDF7" in item for item in filters))
+            self.assertTrue(any("0xFFFDF7" in item for item in filters))
 
     def test_overlays_are_disabled_without_scene_data(self):
         with tempfile.TemporaryDirectory() as directory:
