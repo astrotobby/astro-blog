@@ -819,6 +819,61 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertEqual(words, 1500)
         self.assertNotIn("\n", revised)
 
+    def test_short_free_provider_revision_gets_source_grounded_length_repair(self):
+        short_edit = "concise " * 1083
+        repaired_edit = "supported " * 1650
+        original = "prior " * 1700
+        sources = [{
+            "title": "Primary report",
+            "publisher": "Example Publisher",
+            "article_text": "Verified timeline, named participants, documented consequences and unresolved issues.",
+        }]
+        with patch.object(
+            pipeline, "_generate_text", side_effect=[short_edit, repaired_edit]
+        ) as generate:
+            revised, words = pipeline.improve_narrative_engagement(
+                original,
+                "A verified story",
+                sources,
+                ["Remove repeated middle summaries."],
+                "free-model",
+                "Use only verified evidence.",
+                review={"overall": 6.8},
+                revision=2,
+            )
+
+        self.assertEqual(generate.call_count, 2)
+        repair_prompt = generate.call_args_list[1].args[0]
+        self.assertIn("1,600-1,750 spoken words", repair_prompt)
+        self.assertIn("VERIFIED SOURCE BUNDLE:", repair_prompt)
+        self.assertIn("Verified timeline, named participants", repair_prompt)
+        self.assertIn("prior prior prior", repair_prompt)
+        self.assertIn("CURRENT EDITED CANDIDATE TO REPAIR (1083 words)", repair_prompt)
+        self.assertIn("Do not repeat the thesis", repair_prompt)
+        self.assertEqual(words, 1650)
+        self.assertLessEqual(words, pipeline.MAX_LONGFORM_WORDS)
+        self.assertNotIn("\n", revised)
+
+    def test_free_provider_length_repair_still_rejects_under_minimum(self):
+        short_edit = "concise " * 1083
+        still_short = "incomplete " * 1000
+        with patch.object(
+            pipeline, "_generate_text", side_effect=[short_edit, still_short]
+        ) as generate:
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Engagement revision produced 1083 words and source-grounded length repair produced 1000 words",
+            ):
+                pipeline.improve_narrative_engagement(
+                    "prior " * 1700,
+                    "A verified story",
+                    [{"title": "Primary report", "article_text": "Verified evidence."}],
+                    ["Remove repetition."],
+                    "free-model",
+                    "Use only verified evidence.",
+                )
+        self.assertEqual(generate.call_count, 2)
+
     def test_failed_topic_is_replaced_with_another_corroborated_story(self):
         first = {"title": "First candidate that failed QA", "url": "https://news.example/first"}
         second = {"title": "Second candidate", "url": "https://news.example/second"}
