@@ -553,10 +553,43 @@ def clean_audio_with_veed(audio_path: str | Path) -> Path | None:
         return None
     source = Path(audio_path)
     try:
+        if not source.is_file() or source.stat().st_size == 0:
+            raise RuntimeError("VEED source narration is missing or empty")
+        if source.stat().st_size > 512 * 1024 * 1024:
+            raise RuntimeError("VEED Clean Audio accepts at most 512 MB per audio file")
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise RuntimeError("ffprobe is required to estimate VEED Clean Audio cost before submission")
+        probe = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=nw=1:nk=1", str(source),
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        duration_seconds = float(probe.stdout.strip())
+        if not 0 < duration_seconds <= 1800:
+            raise RuntimeError("VEED Clean Audio source must be between 0 and 30 minutes")
+        try:
+            max_usd = float(_env("VEED_CLEAN_AUDIO_MAX_USD", "0"))
+        except ValueError as exc:
+            raise RuntimeError("VEED_CLEAN_AUDIO_MAX_USD must be a valid dollar amount") from exc
+        if max_usd <= 0:
+            raise RuntimeError("Set a positive VEED_CLEAN_AUDIO_MAX_USD ceiling before enabling audio cleanup")
+        billed_minutes = max(1, int((int(duration_seconds + 0.999) + 59) // 60))
+        estimated_usd = billed_minutes * 0.0125
+        if estimated_usd > max_usd:
+            raise RuntimeError(
+                f"VEED Clean Audio estimate ${estimated_usd:.4f} exceeds configured ceiling ${max_usd:.4f}"
+            )
         uploaded = contentstudio_upload_media(source)
         cleaned_path = source.with_name(f"{source.stem}_veed_cleaned.wav")
         output = veed_clean_audio_from_url(uploaded["url"], cleaned_path)
-        LOGGER.info("VEED cleaned narration downloaded successfully (ContentStudio media id %s).", uploaded.get("media_id") or "unknown")
+        LOGGER.info(
+            "VEED cleaned narration downloaded successfully (ContentStudio media id %s); "
+            "estimated audio-cleaning charge ${estimated_usd:.4f}.",
+            uploaded.get("media_id") or "unknown",
+        )
         return output
     except Exception as exc:
         LOGGER.warning("VEED clean-audio stage failed; preserving original narrator audio (%s): %s", type(exc).__name__, _safe_error(exc))
