@@ -511,12 +511,26 @@ class LLMAuthenticationTests(unittest.TestCase):
                     output = pipeline._generate_text("prompt", "system", "unused-model")
         self.assertEqual(output, "FreeLLMAPI script JSON")
         self.assertEqual(post.call_count, 3)
-        self.assertEqual(post.call_args.kwargs["timeout"], (10, 285))
+        self.assertEqual(post.call_args.kwargs["timeout"], (10, 600))
         call = post.call_args
         self.assertEqual(call.kwargs["json"]["max_tokens"], 4096)
         self.assertEqual(call.args[0], "http://127.0.0.1:3001/v1/chat/completions")
         self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer test-local-profile-key")
         self.assertEqual(call.kwargs["json"]["model"], "auto:smart")
+
+    def test_freellmapi_timeout_is_configurable_and_bounded(self):
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: {
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "720",
+        }.get(name, default)):
+            self.assertEqual(pipeline.freellmapi_request_timeout(), (10, 720))
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: {
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "99999",
+        }.get(name, default)):
+            self.assertEqual(pipeline.freellmapi_request_timeout(), (10, 900))
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: {
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "invalid",
+        }.get(name, default)):
+            self.assertEqual(pipeline.freellmapi_request_timeout(), (10, 600))
 
     def test_gemini_outage_falls_back_to_anthropic_api(self):
         values = {
