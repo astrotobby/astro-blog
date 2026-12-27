@@ -35,13 +35,14 @@ def strip_video_brand_names(value):
 UA = "Mozilla/5.0 (compatible; AstroTobbyLongform/1.0)"
 
 # Bound provider waits so transient model outages cannot occupy a workflow step for hours.
+# AI Horde is volunteer-queued: allow the sidecar's 270s upstream budget to finish.
 GEMINI_REQUEST_TIMEOUT = (10, 75)  # connect, read seconds
 GEMINI_MAX_ATTEMPTS = 2
 GEMINI_FALLBACK_ATTEMPTS = 1
 LONGFORM_AUTO_RETRY_DELAY = timedelta(minutes=30)
 LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 2
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
-FREELLMAPI_REQUEST_TIMEOUT = (10, 75)
+FREELLMAPI_REQUEST_TIMEOUT = (10, 285)
 ANTHROPIC_REQUEST_TIMEOUT = 120
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
@@ -1965,9 +1966,9 @@ def _generate_with_freellmapi(prompt, system=""):
         base_url += "/v1"
     model_id = env("FREELLMAPI_MODEL", "auto:smart").strip() or "auto:smart"
     try:
-        max_tokens = int(env("FREELLMAPI_MAX_TOKENS", "8500"))
+        max_tokens = int(env("FREELLMAPI_MAX_TOKENS", "4096"))
     except (TypeError, ValueError):
-        max_tokens = 8500
+        max_tokens = 4096
     max_tokens = max(512, min(max_tokens, 12000))
     try:
         response = requests.post(
