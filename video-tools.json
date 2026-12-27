@@ -32,7 +32,7 @@
       "OpenRouter openrouter/free route after successful live inference",
       "OpenCode free chat model allowlist; try all ten registered model IDs",
       "FreeLLMAPI disposable sidecar (anonymous OVH and AI Horde only) after catalogue and live inference checks",
-      "ContentStudio AI Studio through dynamically discovered MCP text-writing tools; opt-in and bounded by CONTENTSTUDIO_AI_TEXT_MAX_WORDS",
+      "ContentStudio AI Studio through dynamically discovered MCP text-writing tools; default-enabled in scheduled AI-GEMS only when the ContentStudio API key is configured, with a word ceiling and explicit false override",
       "Groq only when ALLOW_GROQ_API=true and within GROQ_MAX_RUN_USD",
       "Claude Code subscription OAuth only when ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK=true",
       "Anthropic API only when ALLOW_PAID_ANTHROPIC_FALLBACK=true"
@@ -472,7 +472,7 @@
       "probe": "env:CONTENTSTUDIO_API_KEY",
       "license": "Commercial SaaS API; account plan and credit usage apply",
       "longform_usage": "opt-in text-only script generation through discovered MCP writer tools; separate REST routes remain for non-publishing social drafts/media ingress; generated AI video is excluded",
-      "decision": "The optional AI Studio script route dynamically calls the ContentStudio MCP tools/list endpoint and uses only a discovered text-writing tool whose input schema is supported. Enable with CONTENTSTUDIO_AI_TEXT_ENABLED=true and bound word output with CONTENTSTUDIO_AI_TEXT_MAX_WORDS (default 2,200). A missing or unsupported writer cleanly skips to the next provider. REST media library and social draft routes remain separate. AI-video endpoints are for explicitly synthetic-capable profiles with credit estimation/caps and are never strict long-form visual sources."
+      "decision": "The optional AI Studio script route dynamically calls the ContentStudio MCP tools/list endpoint and uses only a discovered text-writing tool whose input schema is supported. The scheduled AI-GEMS workflow defaults CONTENTSTUDIO_AI_TEXT_ENABLED=true when a ContentStudio API key exists; set the variable to false to disable. Bound output with CONTENTSTUDIO_AI_TEXT_MAX_WORDS (default 2,200). A missing or unsupported writer cleanly skips to the next provider. REST media library and social draft routes remain separate. AI-video endpoints are for explicitly synthetic-capable profiles with credit estimation/caps and are never strict long-form visual sources."
     },
     {
       "id": "veed",
