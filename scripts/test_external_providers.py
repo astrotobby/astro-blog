@@ -1,0 +1,129 @@
+"""Offline tests for optional media-provider integrations."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import external_providers as providers  # noqa: E402
+
+
+class _Response:
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+        self.headers = {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            response = requests.Response()
+            response.status_code = self.status_code
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=response)
+
+    def json(self):
+        return self._payload
+
+
+class GroqProviderTests(unittest.TestCase):
+    def test_groq_is_skipped_without_key(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+            with patch.object(providers.requests, "post") as post:
+                self.assertEqual(providers.generate_with_groq("prompt", "system"), "")
+                post.assert_not_called()
+
+    def test_groq_chat_completion_returns_text(self):
+        response = _Response({
+            "model": "openai/gpt-oss-120b",
+            "choices": [{"finish_reason": "stop", "message": {"content": "A grounded script."}}],
+            "usage": {"total_tokens": 42},
+        })
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "test-key",
+            "ALLOW_GROQ_API": "true",
+            "GROQ_MODEL": "openai/gpt-oss-120b",
+        }, clear=False):
+            with patch.object(providers.requests, "post", return_value=response) as post:
+                output = providers.generate_with_groq("write a script", "only supplied facts")
+        self.assertEqual(output, "A grounded script.")
+        self.assertIn("/chat/completions", post.call_args.args[0])
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "openai/gpt-oss-120b")
+
+    def test_groq_truncated_response_is_rejected(self):
+        response = _Response({
+            "choices": [{"finish_reason": "length", "message": {"content": "Incomplete"}}]
+        })
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key", "ALLOW_GROQ_API": "true"}, clear=False):
+            with patch.object(providers.requests, "post", return_value=response):
+                self.assertEqual(providers.generate_with_groq("prompt"), "")
+
+
+class ContentStudioTests(unittest.TestCase):
+    def test_ai_video_requires_positive_credit_ceiling(self):
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            "CONTENTSTUDIO_AI_VIDEO_ENABLED": "true",
+            "CONTENTSTUDIO_AI_VIDEO_MAX_CREDITS": "0",
+            "CONTENTSTUDIO_VIDEO_MODEL": "model-x",
+        }, clear=False):
+            with patch.object(providers, "contentstudio_request") as request:
+                with self.assertRaisesRegex(RuntimeError, "positive per-job ceiling"):
+                    providers.contentstudio_generate_video("test scene")
+                request.assert_not_called()
+
+    def test_ai_video_estimates_cost_before_submitting(self):
+        estimate = {"data": {"estimated_credits": 3}}
+        submitted = {"data": {"job_id": "job-123", "status": "queued"}}
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            "CONTENTSTUDIO_AI_VIDEO_ENABLED": "true",
+            "CONTENTSTUDIO_AI_VIDEO_MAX_CREDITS": "5",
+            "CONTENTSTUDIO_VIDEO_MODEL": "model-x",
+        }, clear=False):
+            with patch.object(providers, "contentstudio_request", side_effect=[estimate, submitted]) as request:
+                result = providers.contentstudio_generate_video("a person walking", duration_seconds=5)
+        self.assertEqual(result["job_id"], "job-123")
+        self.assertEqual(result["estimated_credits"], 3)
+        self.assertEqual(request.call_count, 2)
+        self.assertTrue(request.call_args_list[0].args[0] == "POST")
+        self.assertIn("/estimate", request.call_args_list[0].args[1])
+
+    def test_social_post_is_created_as_draft_only(self):
+        with patch.dict(os.environ, {
+            "CONTENTSTUDIO_DRAFTS_ENABLED": "true",
+            "CONTENTSTUDIO_API_KEY": "test-key",
+            "CONTENTSTUDIO_WORKSPACE_ID": "workspace",
+            "CONTENTSTUDIO_ACCOUNT_IDS_ASTRO_TOBBY": "account-1,account-2",
+        }, clear=False):
+            with patch.object(providers, "contentstudio_request", return_value={"data": {"id": "post-123"}}) as request:
+                result = providers.contentstudio_create_draft(
+                    "astrotobby",
+                    {"title": "Test title", "description": "Test description"},
+                    "https://youtu.be/video123",
+                )
+        self.assertEqual(result["post_id"], "post-123")
+        body = request.call_args.kwargs["json_body"]
+        self.assertEqual(body["scheduling"]["publish_type"], "draft")
+        self.assertEqual(body["accounts"], ["account-1", "account-2"])
+
+
+class VeedProviderTests(unittest.TestCase):
+    def test_veed_cleaning_is_disabled_by_default(self):
+        env = dict(os.environ)
+        env.pop("VEED_CLEAN_AUDIO_ENABLED", None)
+        env.pop("VEED_API_KEY", None)
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(providers, "contentstudio_upload_media") as upload:
+                self.assertIsNone(providers.clean_audio_with_veed("missing.wav"))
+                upload.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
