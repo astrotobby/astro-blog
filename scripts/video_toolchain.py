@@ -27,12 +27,20 @@ STRICT_LONGFORM_TOOLS = {
     "ffmpeg",
     "faster-whisper",
     "whisperx",
+    "whisper-cpp",
+    "pyscenedetect",
+    "groq",
+    "veed",
+    "contentstudio",
+    "ffmpeg-skill",
     "scarlet",
     "cua",
 }
 SHORTFORM_TOOLS = {
     "opencode", "agent-reach", "rea-video", "rea", "yt-dlp", "obs-studio",
-    "ffmpeg", "faster-whisper", "whisperx", "hyperframes", "remotion",
+    "ffmpeg", "faster-whisper", "whisperx", "whisper-cpp", "pyscenedetect",
+    "auto-editor", "demucs", "piper", "ffmpeg-skill", "concat",
+    "groq", "contentstudio", "veed", "hyperframes", "remotion",
     "remotion-skills", "remocn", "desktop-kit", "tesseract", "artcraft",
     "craft-anything", "scarlet", "animate", "blender-mcp", "t3code", "cua",
 }
@@ -78,6 +86,8 @@ def _probe(entry: dict[str, Any]) -> bool | None:
         return _module_available(value)
     if kind == "path":
         return (ROOT / value).exists()
+    if kind == "env":
+        return bool(_env(value))
     raise ValueError(f"Unsupported probe type for {entry.get('id')}: {probe}")
 
 
@@ -150,11 +160,13 @@ def build_production_plan(profile: str = "strict-longform") -> dict[str, Any]:
 
     # Preserve a useful, human-readable stage order independent of registry order.
     ordered_stages = [
-        "orchestration", "research", "reference_analysis", "storyboard",
-        "screen_capture", "camera_capture", "live_capture", "authorized_media_ingest",
-        "motion_design", "3d_asset_creation", "scene_design", "transcription",
+        "orchestration", "research", "script_generation", "story_qa",
+        "reference_analysis", "storyboard", "screen_capture", "camera_capture",
+        "live_capture", "authorized_media_ingest", "scene_analysis", "motion_design",
+        "3d_asset_creation", "scene_design", "transcription", "transcript_verification",
         "forced_alignment", "caption_timing", "editing", "human_review",
-        "nle_handoff", "render", "audio", "qa",
+        "nle_handoff", "local_editing", "render", "audio", "audio_cleanup",
+        "stem_separation", "speech_synthesis", "social_distribution", "video_processing", "qa",
     ]
     stages = {
         stage: stages[stage]
@@ -178,7 +190,8 @@ def build_production_plan(profile: str = "strict-longform") -> dict[str, Any]:
             sorted(SHORTFORM_TOOLS - STRICT_LONGFORM_TOOLS)
             if profile == "strict-longform" else []
         ),
-        "install_note": "Missing optional tools are recommendations only; they are not silently installed.",
+        "hardware_encoder_policy": "FFmpeg encoder selection probes actual execution and falls back to libx264 when hardware is unavailable.",
+        "install_note": "Missing optional tools are recommendations only; optional desktop/ML tools are not silently installed.",
     }
 
 
