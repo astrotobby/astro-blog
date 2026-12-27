@@ -2529,7 +2529,61 @@ Return the complete revised narration only. Do not describe your plan or editori
     revised = strip_video_brand_names(revised)
     revised = re.sub(r"\s+", " ", revised).strip()
     words = narration_word_count(revised)
-    if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
+    if words < MIN_LONGFORM_WORDS:
+        # Some free models obey the repetition-removal instructions too aggressively
+        # and return a useful but under-length edit. Give the same provider chain one
+        # source-grounded repair pass; never relax the production word-count gate.
+        repair_prompt = f"""
+ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR.
+The last editorial rewrite is only {words} words, below the mandatory
+{MIN_LONGFORM_WORDS:,}-word minimum. Repair it into 1,600-1,750 spoken words
+(absolute accepted range {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}).
+
+Preserve the improvements in the current edit: its stronger opening, cleaner
+progression, and removal of repeated explanations. Expand only with distinct,
+useful detail supported by the supplied source bundle or the previous narration.
+Use concrete timeline, verified context, named actors, mechanisms, examples,
+consequences, counterpoints, unresolved questions, and what happens next where
+the material supports them. Each added passage must contribute new information.
+Do not repeat the thesis, restore deleted filler, pad with generic background,
+or invent any fact, date, number, quotation, person, motive, or causal link.
+Preserve attribution and uncertainty. If the evidence cannot support a full
+minimum-length script, return the strongest accurate narration without guessing;
+the production gate will reject it.
+
+EDITORIAL ISSUES TO PRESERVE:
+{chr(10).join('- ' + str(item) for item in (weaknesses or [])[:6]) or '- Keep the improved hook, pacing and payoff.'}
+
+STORY: {story_title}
+
+VERIFIED SOURCE BUNDLE:
+{chr(10).join(evidence)[:14000]}
+
+PREVIOUS NARRATION FOR FACTUAL CONTINUITY:
+{narration}
+
+CURRENT EDITED CANDIDATE TO REPAIR ({words} words):
+{revised}
+
+Return the complete spoken narration only. No headings, lists, markdown, URLs,
+stage directions, channel branding, creator sign-off, or editing notes.
+"""
+        repaired = _generate_text(repair_prompt, system, model)
+        repaired = strip_video_brand_names(repaired)
+        repaired = re.sub(r"\\s+", " ", repaired).strip()
+        repaired_words = narration_word_count(repaired)
+        if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
+            raise RuntimeError(
+                f"Engagement revision produced {words} words and source-grounded "
+                f"length repair produced {repaired_words} words; expected "
+                f"{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
+            )
+        log(
+            f"Free-provider engagement length repair completed: "
+            f"{words} -> {repaired_words} words with the original quality gate preserved."
+        )
+        revised, words = repaired, repaired_words
+    elif words > MAX_LONGFORM_WORDS:
         raise RuntimeError(
             f"Engagement revision produced {words} words; expected {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
         )
