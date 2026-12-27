@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+import shutil
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +52,29 @@ class DigitalNomadStyleTests(unittest.TestCase):
             self.assertTrue(any("AGENT TAKES CONTROL" in item.read_text() for item in labels))
             self.assertTrue(any("42 PERCENT" in item.read_text() for item in labels))
             self.assertTrue(any("0xFFFDF7" in item for item in filters))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is not installed")
+    def test_generated_doodle_callouts_render_in_a_real_ffmpeg_filter_graph(self):
+        prompt = "scene_type:HOOK|kb:punch|dur:1.0|beat:An AI agent controls a verified developer workflow"
+        with tempfile.TemporaryDirectory() as directory:
+            filters = digital_nomad_style.build_overlay_filters(
+                [prompt], [(0, 7)], 640, 360, directory, enabled=True, max_overlays=1
+            )
+            self.assertEqual(len(filters), 4)
+            output = Path(directory) / "dijitol-style-smoke.mp4"
+            command = [
+                shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=0x243244:s=640x360:r=25:d=7",
+                "-vf", ",".join(filters + ["format=yuv420p"]),
+                "-an", "-c:v", "libx264", "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p", "-t", "7", str(output),
+            ]
+            subprocess.run(
+                command, cwd=directory, check=True, capture_output=True,
+                text=True, timeout=60,
+            )
+            self.assertTrue(output.is_file())
+            self.assertGreater(output.stat().st_size, 10_000)
 
     def test_overlays_are_disabled_without_scene_data(self):
         with tempfile.TemporaryDirectory() as directory:
