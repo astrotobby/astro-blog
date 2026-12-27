@@ -2194,7 +2194,7 @@ def _generate_text(prompt, system, model):
                             f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
                         )
 
-    reason = "Gemini exhausted" if gemini_key else "Gemini unavailable or not configured"
+    reason = "gemini-failure" if gemini_key else "gemini-unconfigured"
     output = _generate_with_configured_fallbacks(
         prompt, system, model, reason=reason
     )
@@ -2202,7 +2202,7 @@ def _generate_text(prompt, system, model):
         return output
     detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
     raise RuntimeError(
-        "All configured long-form script-generation providers were exhausted. "
+        "All configured long-form script-generation providers were exhausted; the zero-cost policy remains enforced unless a paid route is explicitly enabled. "
         f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
         "credit budgets and the latest provider availability. The source package was not "
         "weakened and no unsupported script was fabricated."
