@@ -2570,7 +2570,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
 """
         repaired = _generate_text(repair_prompt, system, model)
         repaired = strip_video_brand_names(repaired)
-        repaired = re.sub(r"\\s+", " ", repaired).strip()
+        repaired = re.sub(r"\s+", " ", repaired).strip()
         repaired_words = narration_word_count(repaired)
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             raise RuntimeError(
