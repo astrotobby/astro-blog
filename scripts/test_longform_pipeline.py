@@ -881,9 +881,12 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
             "publisher": "Example Publisher",
             "article_text": "Verified timeline, named participants, documented consequences and unresolved issues.",
         }]
-        with patch.object(
-            pipeline, "_generate_text", side_effect=[short_edit, repaired_edit]
-        ) as generate:
+        with (
+            patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
+            patch.object(
+                pipeline, "_generate_text", side_effect=[short_edit, repaired_edit]
+            ) as generate,
+        ):
             revised, words = pipeline.improve_narrative_engagement(
                 original,
                 "A verified story",
@@ -951,9 +954,12 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
         short_edit = "concise " * 1083
         still_short = "incomplete " * 1000
-        with patch.object(
-            pipeline, "_generate_text", side_effect=[short_edit, still_short]
-        ) as generate:
+        with (
+            patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
+            patch.object(
+                pipeline, "_generate_text", side_effect=[short_edit, still_short]
+            ) as generate,
+        ):
             with self.assertRaisesRegex(
                 RuntimeError,
                 "Engagement revision produced 1083 words; curated source-grounded repair chain produced 1000 words",
