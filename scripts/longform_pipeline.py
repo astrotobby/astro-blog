@@ -2783,29 +2783,50 @@ def _is_manus_source_evidence_refusal(error: BaseException) -> bool:
 
 
 def _has_text_provider_configured():
-    """Recognize ready text providers; Groq is paid and requires explicit opt-in."""
-    if any(
+    """Recognize providers only when their credentials and explicit opt-ins agree."""
+    gemini_ready = (
+        env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
+        and bool(env("GEMINI_API_KEY"))
+        and env("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() in FREE_GEMINI_MODEL_IDS
+    )
+    free_routes = any(
         env(name)
         for name in (
-            "GEMINI_API_KEY",
             "OPENROUTER_API_KEY",
             "XKIRO_API_KEY",
             "FREELLMAPI_API_KEY",
             "OPENCODE_API_KEY",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
         )
-    ):
-        return True
+    )
+    contentstudio_ready = (
+        env("CONTENTSTUDIO_AI_TEXT_ENABLED", "false").strip().lower() == "true"
+        and bool(env("CONTENTSTUDIO_API_KEY") or env("CONTENTSTUDIO_MCP_API_KEY"))
+    )
+    claude_oauth_ready = (
+        env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK", "false").strip().lower() == "true"
+        and bool(env("CLAUDE_CODE_OAUTH_TOKEN"))
+    )
+    anthropic_ready = (
+        env("ALLOW_PAID_ANTHROPIC_FALLBACK", "false").strip().lower() == "true"
+        and bool(env("ANTHROPIC_API_KEY"))
+    )
     try:
         groq_budget = float(env("GROQ_MAX_RUN_USD", "0.25") or "0")
     except (TypeError, ValueError):
         groq_budget = 0.0
-    return (
-        bool(env("GROQ_API_KEY"))
-        and env("ALLOW_GROQ_API", "false").strip().lower() == "true"
+    groq_ready = (
+        env("ALLOW_GROQ_API", "false").strip().lower() == "true"
+        and bool(env("GROQ_API_KEY"))
         and groq_budget > 0
     )
+    return any((
+        gemini_ready,
+        free_routes,
+        contentstudio_ready,
+        claude_oauth_ready,
+        anthropic_ready,
+        groq_ready,
+    ))
 
 
 def create_package(channel,lead,sources):
