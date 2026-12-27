@@ -1864,47 +1864,6 @@ def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt,
     return ""
 
 
-def _generate_with_experiential(prompt, system=""):
-    """Use Experiential Labs only through catalogue-listed :free routes."""
-    api_key = env("EXPLABS_API_KEY")
-    if not api_key:
-        return ""
-    base_url = "https://api.experientiallabs.ai/v1"
-    preferred = _openrouter_model_ids(env(
-        "EXPLABS_FREE_MODELS",
-        "deepseek-v4.1-flash-uncensored:free,deepseek-v4.1-flash-1214-uncensored:free,gpt-6-luna:free",
-    ))
-    try:
-        response = requests.get(
-            base_url + "/models",
-            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
-            timeout=(10, 25),
-        )
-        response.raise_for_status()
-        rows = response.json().get("data") or []
-        available = {
-            str(item.get("id") or "").strip()
-            for item in rows
-            if isinstance(item, dict) and str(item.get("id") or "").strip().endswith(":free")
-        }
-    except Exception as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        log(f"Experiential free-model catalogue unavailable (HTTP {status or type(exc).__name__}); skipping this route.")
-        return ""
-    models = [model_id for model_id in preferred if model_id in available]
-    if not models:
-        log("Experiential key is present, but its callable catalogue exposes none of the configured free-only model routes.")
-        return ""
-    return _compatible_gateway_generate(
-        "Experiential",
-        base_url,
-        api_key,
-        models,
-        prompt,
-        system,
-    )
-
-
 def _generate_with_xkiro(prompt, system=""):
     """Use xKiro only for models whose live catalogue explicitly marks access_tier=free."""
     api_key = env("XKIRO_API_KEY")
@@ -2028,9 +1987,6 @@ def _generate_text(prompt,system,model):
                 )
                 if manus_output:
                     return manus_output
-                experiential_output=_generate_with_experiential(prompt,system)
-                if experiential_output:
-                    return experiential_output
                 xkiro_output=_generate_with_xkiro(prompt,system)
                 if xkiro_output:
                     return xkiro_output
@@ -2102,9 +2058,6 @@ def _generate_text(prompt,system,model):
         )
         if manus_output:
             return manus_output
-        experiential_output=_generate_with_experiential(prompt,system)
-        if experiential_output:
-            return experiential_output
         xkiro_output=_generate_with_xkiro(prompt,system)
         if xkiro_output:
             return xkiro_output
@@ -2115,7 +2068,7 @@ def _generate_text(prompt,system,model):
         if free_output:
             return free_output
         raise RuntimeError(
-            "Gemini is unavailable; the zero-cost policy has no usable Manus, Experiential free, xKiro free, OpenRouter or free OpenCode route; "
+            "Gemini is unavailable; the zero-cost policy has no usable Manus, xKiro free, OpenRouter or free OpenCode route; "
             "paid Anthropic providers remain disabled."
         )
 
@@ -2728,7 +2681,6 @@ def _has_text_provider_configured():
         for name in (
             "GEMINI_API_KEY",
             "OPENROUTER_API_KEY",
-            "EXPLABS_API_KEY",
             "XKIRO_API_KEY",
             "FREELLMAPI_API_KEY",
             "OPENCODE_API_KEY",
