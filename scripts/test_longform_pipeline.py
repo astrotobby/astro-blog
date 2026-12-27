@@ -518,6 +518,53 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer test-local-profile-key")
         self.assertEqual(call.kwargs["json"]["model"], "auto:smart")
 
+    def test_freellmapi_retries_transient_502_then_returns_script(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen4-35B-A3B",
+            "FREELLMAPI_MAX_ATTEMPTS": "3",
+            "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "600",
+        }
+        unavailable = pipeline.requests.Response()
+        unavailable.status_code = 502
+        unavailable.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=unavailable)
+        )
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Recovered script JSON"}}]},
+            headers={"X-Routed-Via": "aihorde/Qwen4"},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[unavailable, success]) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("prompt", "system")
+        self.assertEqual(output, "Recovered script JSON")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args.kwargs["timeout"], (10, 600))
+        sleep.assert_called_once_with(2)
+
+    def test_freellmapi_does_not_retry_permanent_401(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen4-35B-A3B",
+            "FREELLMAPI_MAX_ATTEMPTS": "3",
+        }
+        unauthorized = pipeline.requests.Response()
+        unauthorized.status_code = 401
+        unauthorized.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=unauthorized)
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=unauthorized) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("prompt", "system")
+        self.assertEqual(output, "")
+        post.assert_called_once()
+        sleep.assert_not_called()
+
     def test_freellmapi_timeout_is_configurable_and_bounded(self):
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: {
             "FREELLMAPI_REQUEST_TIMEOUT_SECONDS": "720",
