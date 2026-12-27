@@ -27,6 +27,13 @@ on:
       - "scripts/test_crosspost_metricool_media.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
+      - "scripts/media_toolchain.py"
+      - "scripts/test_media_toolchain.py"
+      - "scripts/external_providers.py"
+      - "scripts/test_external_providers.py"
+      - "scripts/test_video_acceleration.py"
+      - "requirements-media-tools-optional.txt"
+      - ".agents/skills/ffmpeg-skill/SKILL.md"
       - "VIDEO-TOOLS-ORCHESTRATION.md"
       - "video-tools.json"
       - "requirements-whisperx.txt"
@@ -63,6 +70,13 @@ on:
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"
+      - "scripts/media_toolchain.py"
+      - "scripts/test_media_toolchain.py"
+      - "scripts/external_providers.py"
+      - "scripts/test_external_providers.py"
+      - "scripts/test_video_acceleration.py"
+      - "requirements-media-tools-optional.txt"
+      - ".agents/skills/ffmpeg-skill/SKILL.md"
       - "VIDEO-TOOLS-ORCHESTRATION.md"
       - "video-tools.json"
       - "requirements-whisperx.txt"
@@ -155,10 +169,16 @@ jobs:
               raise SystemExit("HyperFrames smoke render did not produce a valid MP4")
           print(f"Rendered {rendered} ({Path(rendered).stat().st_size} bytes)")
           PY
-      - name: Compile modified Python modules
-        run: python -m py_compile scripts/influencer.py scripts/gen_influencer_motion.py scripts/generate_video.py scripts/manus_pool.py scripts/motion_cards.py scripts/video_toolchain.py
-      - name: Test video tool registry and optional WhisperX alignment
-        run: python -m unittest scripts.test_video_toolchain -v
+      - name: Compile modified video toolchain and provider modules
+        run: |
+          python -m py_compile scripts/generate_video.py scripts/longform_pipeline.py scripts/video_toolchain.py scripts/media_toolchain.py scripts/external_providers.py
+          python -m py_compile scripts/test_video_acceleration.py scripts/test_media_toolchain.py scripts/test_external_providers.py
+      - name: Test video tool registry, external provider adapters and optional media tools
+        run: |
+          python -m unittest scripts.test_video_toolchain -v
+          python -m unittest scripts.test_external_providers -v
+          python -m unittest scripts.test_media_toolchain -v
+          python -m unittest scripts.test_video_acceleration -v
 
       - name: Test atomic-ledger four-account Manus Lite pool orchestration
         run: python scripts/test_manus_pool.py
