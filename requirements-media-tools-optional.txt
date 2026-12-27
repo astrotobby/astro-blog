@@ -1,0 +1,8 @@
+# Optional workstation / specialist media tools.
+# Not installed in the default long-form Actions workflow. Install only when a
+# specific profile needs them; the CLI tools / model files may have separate
+# setup requirements.
+auto-editor>=29.0
+scenedetect[opencv]>=0.6.4,<1
+demucs>=4.0,<5
+piper-tts>=1.2,<2

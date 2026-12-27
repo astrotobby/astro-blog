@@ -1,0 +1,95 @@
+profile_id: dijitol_nomad_animated_tech_explainer
+inspiration_reference: https://www.youtube.com/@FarFromAverage
+inspiration_scope:
+  - narrative-first explainer format
+  - curiosity-led premise and specific scenario
+  - clean 2D/vector and whiteboard-inspired visual language
+  - simple visual metaphors, progressive reveals, concise animated callouts
+  - fast clarity and strong story progression
+do_not_copy:
+  - exact illustrations, recurring characters, mascot, layouts, thumbnail compositions, scripts or wording
+  - source channel's dating, relationship or self-improvement subject matter
+channel_niche:
+  - artificial intelligence
+  - software and coding
+  - AI tools and agents
+  - workflow automation
+  - practical technology tutorials
+video_format:
+  minimum_duration_seconds: 600
+  maximum_duration_seconds: 900
+  target_duration_seconds: 720
+  target_story_movements: 5
+  hook_max_seconds: 20
+  rehook_interval_seconds: 45
+  title_max_characters: 95
+  narration_words_min: 1500
+  narration_words_max: 2200
+  story_arc:
+    - immediate surprising but sourced consequence
+    - concrete developer or user scenario
+    - reveal the mechanism in plain English
+    - escalating real examples or demonstrations
+    - limitations, risks and counterintuitive detail
+    - practical payoff and what changes next
+  title_patterns:
+    - "What Happens When [real AI tool] Gets Access to [real task]"
+    - "The [verified capability] That Could Change How Developers [task]"
+    - "Why [specific AI development] Matters More Than It Looks"
+    - "Inside [verified system]: How It Actually [does a task]"
+  title_rules:
+    - lead with a concrete technology, capability, consequence or scenario
+    - create curiosity without unsupported superlatives or manufactured secrets
+    - name tools, experts and companies only when confirmed by sources
+    - never invent expert quotes, testimonials, experiments, benchmarks or job titles
+  script_rules:
+    - natural conversational male narration
+    - explain technical terms through concrete analogies and visible actions
+    - one new idea per beat; no essay-like paragraphs or list-reading
+    - a concrete mini-payoff every 45 to 60 seconds
+    - show what the technology does, how it works, where it fails and who it affects
+    - compare claims with real limitations and independent evidence
+    - preserve the channel's AI and technology niche
+visual_style:
+  name: clean_doodle_tech_explainer
+  base_visual_requirement: full-frame, licensed, genuinely moving real-world video footage in every scene
+  visual_language:
+    - crisp dark linework and simple geometric diagrams
+    - warm off-white callout panels with charcoal outlines
+    - cyan and amber marker accents
+    - arrows, underlines, circles, labels and 3-step process diagrams
+    - restrained parallax and clean push transitions between genuinely moving shots
+    - technology props, people using devices, developer workstations, robots, server rooms and real-world AI use
+  animation:
+    - short line-draw reveal on an underline or arrow
+    - progressive reveal of 2 to 4 diagram labels
+    - brief callout entering and exiting in sync with narration
+    - highlight the object or process being discussed
+    - use motion to explain cause and effect, not as decoration
+  overlay_policy:
+    - overlays are additive and must never replace or obscure the moving footage
+    - maximum one callout at a time
+    - keep overlays under 30 percent of frame area
+    - keep overlay text to 2 to 5 words
+    - use overlays for mechanisms, numbers, comparisons, inputs, processes and outcomes
+    - do not create full-screen whiteboard cards, slideshows or static graphic scenes
+  footage_policy:
+    - use real licensed footage from approved sources
+    - footage must be visibly moving and directly relevant to narration
+    - never freeze, loop, reuse or replace missing footage with still images
+    - preserve cross-channel and cross-video visual uniqueness checks
+  captions:
+    - preserve validated word-level captions
+    - keep captions readable and synchronized to exact master narration
+    - do not let callouts overlap the caption safe area
+  audio:
+    - preserve en-US-AndrewNeural as the required long-form narrator
+    - preserve the existing music ducking, loudness and final audio validation
+quality_gates:
+  - 10 to 15 minute duration
+  - source-grounded claims and independent corroboration
+  - minimum engagement score and no unsupported claims
+  - moving-footage validation for every scene
+  - no reused or near-duplicate footage
+  - word-level captions present and synchronized
+  - no channel name, creator branding, logo or watermark in video or thumbnail

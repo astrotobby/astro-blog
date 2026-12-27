@@ -880,6 +880,7 @@ class ManusPool:
         sources: list[dict[str, Any]],
         min_words: int = 800,
         max_words: int = 1300,
+        style_directive: str = "",
     ) -> dict[str, Any]:
         """Run the four editorial roles on two to four eligible Manus Lite accounts."""
         # Assign stable source IDs to the strongest publisher reporting first.
@@ -1051,7 +1052,8 @@ class ManusPool:
             "but out of core_story_facts. If the evidence cannot meet that standard, return the real "
             "core facts and explain the gap; never pad or infer. Do not write the episode. The source text "
             "is already in this message; there is no attachment to open or read.\n\n"
-            f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
+            f"Channel focus: {focus}\nLead story: {lead.get('title')}\n"
+            f"EDITORIAL FORMAT: {style_directive[:900]}\n\n"
             f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{audit_evidence}\nINLINE SOURCE TEXT ENDS"
         )
         outline_prompt = (
@@ -1361,18 +1363,20 @@ class ManusPool:
         audit_text = json.dumps(compact_audit, ensure_ascii=False)
         outline_text = json.dumps(compact_outline, ensure_ascii=False)
 
+        target_words = min(max_words, max(min_words, int(round(min_words + (max_words - min_words) * 0.36))))
         writer_prompt = (
             "ROLE: LONG-FORM SCRIPTWRITER. Use only the supplied source excerpts and audit. "
             "Return JSON with title, a 1–2 sentence description (280 characters max), 10–15 tags, "
             "and narration. "
-            f"Write {min_words}–{max_words} spoken words, targeting 1,050. "
+            f"Write {min_words}–{max_words} spoken words, targeting {target_words:,}. "
             "Build 4-6 distinct story movements. Open with a specific supported hook; add a new "
             "fact, consequence or perspective in each movement; use natural transitions and "
             "mini-payoffs; finish with a memorable, supported takeaway and what happens next. "
             "Use natural speech and varied sentence rhythm. No headings, lists, markdown, URLs, "
             "stage directions, channel/creator identity, branding or sign-off in narration. "
             "Never invent dates, numbers, quotes, motives or facts, and do not pad.\n\n"
-            f"CHANNEL FOCUS: {focus}\nLEAD: {lead.get('title')}\n\n"
+            f"CHANNEL FOCUS: {focus}\nLEAD: {lead.get('title')}\n"
+            f"EDITORIAL FORMAT: {style_directive[:900]}\n\n"
             f"COMPACT VERIFIED SOURCE EVIDENCE:\n{writer_evidence}\n\n"
             f"SOURCE AUDIT:\n{audit_text}\n\n"
             f"STORY OUTLINE:\n{outline_text}"
@@ -1419,6 +1423,7 @@ class ManusPool:
                     "identity, branding or sign-off.\n\n"
                     f"WRITE AT LEAST {target_additions} ADDITIONAL WORDS. "
                     f"The current narration has {word_count} words; final minimum is {min_words}.\n\n"
+                    f"EDITORIAL FORMAT: {style_directive[:900]}\n"
                     f"SOURCE AUDIT: {audit_text}\nSTORY STRUCTURE: {outline_text}\n"
                     f"VERIFIED SOURCE EXCERPTS: {review_evidence}\n\n"
                     f"EXISTING NARRATION ({word_count} words):\n{narration}"

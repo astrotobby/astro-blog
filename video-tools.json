@@ -22,7 +22,22 @@
       "agent-reach",
       "rea-video",
       "rea"
-    ]
+    ],
+    "hardware_encoder_policy": "FFmpeg probes actual encoder execution before selecting NVENC, QSV or AMF. If unavailable or a probe fails, always fall back to libx264; hosted runners are not assumed to have a GPU.",
+    "script_generation_providers": [
+      "Gemini Flash-Lite only after a successful Free Tier live inference preflight",
+      "Four-account Manus Lite pool when at least one account is credit-eligible and idle",
+      "Experiential Labs only for models whose live catalogue lists a :free model ID",
+      "xKiro only for models whose live catalogue reports access_tier=free",
+      "OpenRouter openrouter/free route after successful live inference",
+      "OpenCode free chat model allowlist; try all ten registered model IDs",
+      "FreeLLMAPI disposable sidecar (anonymous OVH and AI Horde only) after catalogue and live inference checks",
+      "ContentStudio AI Studio through dynamically discovered MCP text-writing tools; default-enabled in scheduled AI-GEMS only when the ContentStudio API key is configured, with a word ceiling and explicit false override",
+      "Groq only when ALLOW_GROQ_API=true and within GROQ_MAX_RUN_USD",
+      "Claude Code subscription OAuth only when ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK=true",
+      "Anthropic API only when ALLOW_PAID_ANTHROPIC_FALLBACK=true"
+    ],
+    "external_api_rules": "ContentStudio REST media library and social draft endpoints remain separate from the optional ContentStudio AI Studio MCP text-writing route. The MCP route requires CONTENTSTUDIO_AI_TEXT_ENABLED=true, a successful live tools/list discovery of a genuine text-writing tool, and a positive CONTENTSTUDIO_AI_TEXT_MAX_WORDS cap; it is skipped when the account exposes no supported writer. ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice. VEED Reframe is reserved for optional Shorts processing only, with VEED_REFRAME_MAX_USD required and an estimate checked before any paid job. Groq is a metered paid service, not a free-tier provider; it must remain disabled unless ALLOW_GROQ_API=true and GROQ_MAX_RUN_USD is positive. Claude Code subscription OAuth and the Anthropic API are separately opt-in; both remain disabled by default."
   },
   "tools": [
     {
@@ -322,6 +337,156 @@
       "license": "Verify upstream repository license and bundled provider terms",
       "longform_usage": "review_automation_only",
       "decision": "On-demand GUI automation for local editors and Blender/OBS review; not a render dependency. Keep one browser/session at a time."
+    },
+    {
+      "id": "auto-editor",
+      "repository": "WyattBlue/auto-editor",
+      "stage": [
+        "editing",
+        "silence_detection"
+      ],
+      "route": "optional_shortform_editing",
+      "probe": "command:auto-editor",
+      "license": "MIT",
+      "longform_usage": "excluded_from_strict_longform",
+      "decision": "Use for short-form source trimming and pause detection only. Never run on the locked Edge TTS long-form narration; it could alter pacing and word alignment."
+    },
+    {
+      "id": "whisper-cpp",
+      "repository": "ggml-org/whisper.cpp",
+      "stage": [
+        "transcription",
+        "transcript_verification"
+      ],
+      "route": "optional_cpu_transcription",
+      "probe": "command:whisper-cli",
+      "license": "MIT",
+      "longform_usage": "transcript_verification_only",
+      "decision": "CPU-friendly independent transcript check. Its JSON segment/token output is not treated as validated word alignment; WhisperX/faster-whisper remain caption timing sources."
+    },
+    {
+      "id": "pyscenedetect",
+      "repository": "Breakthrough/PySceneDetect",
+      "stage": [
+        "scene_analysis",
+        "visual_qa"
+      ],
+      "route": "optional_read_only_analysis",
+      "probe": "python:scenedetect",
+      "license": "BSD-3-Clause",
+      "longform_usage": "read_only_scene_analysis",
+      "decision": "Inspect source footage for shot boundaries and scene changes. It does not modify clips, replace the visual motion gate, or introduce stills."
+    },
+    {
+      "id": "demucs",
+      "repository": "vvigot/demucs",
+      "stage": [
+        "audio",
+        "stem_separation"
+      ],
+      "route": "optional_audio_repair",
+      "probe": "python:demucs",
+      "license": "MIT",
+      "longform_usage": "excluded_from_locked_narration",
+      "decision": "Optional stem separation for source audio or short-form audio repair. Do not use to replace or regenerate the locked long-form male narration."
+    },
+    {
+      "id": "piper",
+      "repository": "OHF-Voice/piper1-gpl",
+      "stage": [
+        "speech_synthesis",
+        "local_preview"
+      ],
+      "route": "optional_local_tts",
+      "probe": "command:piper",
+      "license": "GPL-3.0; voice models have separate licenses",
+      "longform_usage": "excluded_from_strict_longform_voice",
+      "decision": "Optional local narration previews and non-locked formats only. Strict long-form continues to require en-US-AndrewNeural; never silently substitute Piper."
+    },
+    {
+      "id": "ffmpeg-skill",
+      "repository": "kajisho5/ffmpeg-skill",
+      "stage": [
+        "agent_authoring",
+        "editing",
+        "qa"
+      ],
+      "route": "agent_skill",
+      "probe": "path:.agents/skills/ffmpeg-skill/SKILL.md",
+      "license": "MIT",
+      "longform_usage": "guided_edits_only_preserve_project_gates",
+      "decision": "Agent editing and verification guidance layered over the existing FFmpeg renderer. No second uploader, duplicate ledger, or bypass of strict footage/voice/caption/QA contracts."
+    },
+    {
+      "id": "concat",
+      "repository": "jub0t/Concat",
+      "stage": [
+        "human_review",
+        "nle_handoff",
+        "local_editing"
+      ],
+      "route": "optional_local_editor",
+      "probe": "command:concat",
+      "license": "AGPL-3.0",
+      "longform_usage": "local_review_and_edit_handoff_only",
+      "decision": "Optional workstation editor and MCP handoff. Not installed in hosted CI and not the production renderer; verify AGPL obligations before distributing modified builds."
+    },
+    {
+      "id": "groq",
+      "repository": "groq/groq-python",
+      "stage": [
+        "script_generation",
+        "story_qa",
+        "editorial_revision"
+      ],
+      "route": "optional_text_provider_fallback",
+      "probe": "env:GROQ_API_KEY",
+      "license": "MIT SDK; API service terms and pricing apply",
+      "longform_usage": "allowed_source_grounded_text_generation",
+      "decision": "Groq Chat Completions is a paid text provider and stays disabled unless ALLOW_GROQ_API=true. The production adapter enforces a per-process GROQ_MAX_RUN_USD ceiling (workflow default $0.25), estimates each request before sending, reconciles reported token usage, and logs cumulative spend. It receives the verified source bundle and cannot bypass evidence, word-count or engagement gates."
+    },
+    {
+      "id": "experiential-labs",
+      "repository": "Experiential Labs OpenAI-compatible API",
+      "stage": [
+        "script_generation",
+        "story_qa",
+        "editorial_revision"
+      ],
+      "route": "optional_free_text_provider_fallback",
+      "probe": "env:EXPLABS_API_KEY",
+      "license": "Hosted provider gateway; verify current API and model terms",
+      "longform_usage": "allowed_source_grounded_text_generation_only_for_live_catalogue_free_models",
+      "decision": "The adapter queries https://api.experientiallabs.ai/v1/models, intersects the configured EXPLABS_FREE_MODELS allowlist with live catalogue entries whose IDs end in :free, and sends chat completions only to those free models. A paid or unverified model is never used. The route is included after Manus and before xKiro and can be skipped without affecting remaining providers."
+    },
+    {
+      "id": "contentstudio",
+      "repository": "ContentStudio API",
+      "stage": [
+        "script_generation",
+        "social_distribution",
+        "media_ingest",
+        "optional_ai_video"
+      ],
+      "route": "optional_mcp_text_provider_and_external_api",
+      "probe": "env:CONTENTSTUDIO_API_KEY",
+      "license": "Commercial SaaS API; account plan and credit usage apply",
+      "longform_usage": "opt-in text-only script generation through discovered MCP writer tools; separate REST routes remain for non-publishing social drafts/media ingress; generated AI video is excluded",
+      "decision": "The optional AI Studio script route dynamically calls the ContentStudio MCP tools/list endpoint and uses only a discovered text-writing tool whose input schema is supported. The scheduled AI-GEMS workflow defaults CONTENTSTUDIO_AI_TEXT_ENABLED=true when a ContentStudio API key exists; set the variable to false to disable. Bound output with CONTENTSTUDIO_AI_TEXT_MAX_WORDS (default 2,200). A missing or unsupported writer cleanly skips to the next provider. REST media library and social draft routes remain separate. AI-video endpoints are for explicitly synthetic-capable profiles with credit estimation/caps and are never strict long-form visual sources."
+    },
+    {
+      "id": "veed",
+      "repository": "VEED API",
+      "stage": [
+        "audio_cleanup",
+        "video_processing",
+        "shortform_reframing"
+      ],
+      "route": "optional_credit_metered_api",
+      "probe": "env:VEED_API_KEY",
+      "license": "Proprietary API; usage credits/pricing apply",
+      "longform_usage": "optional_audio_cleanup_only",
+      "decision": "Optional Clean Audio at $0.0125 per billed minute, with a positive VEED_CLEAN_AUDIO_MAX_USD ceiling (scheduler default $0.25), and optional Reframe at $0.50 per billed minute with VEED_REFRAME_MAX_USD. Both are opt-in and credit-metered; Reframe is Shorts-only. Strict long-form keeps the original 16:9 master, fixed Edge TTS and word timings."
     }
   ]
 }

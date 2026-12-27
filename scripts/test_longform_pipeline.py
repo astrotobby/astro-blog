@@ -581,7 +581,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "article_text": "The verified report describes the event, the people involved and the documented timeline.",
             "summary": "A corroborating summary.",
         }
-        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]) as generate:
                 package = pipeline.create_package(
@@ -618,7 +618,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "article_text": "The verified report describes the event, the people involved and the documented timeline.",
             "summary": "A corroborating summary.",
         }
-        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline, "_generate_text", side_effect=[first_response, extra_narration]):
                 package = pipeline.create_package(
@@ -651,7 +651,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             "article_text": "The verified report describes the event, the people involved and the documented timeline.",
             "summary": "A corroborating summary.",
         }
-        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(
                 pipeline, "_generate_text",
@@ -2191,6 +2191,60 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], "https://api.xkiro.com/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "free-model")
 
+    def test_experiential_labs_uses_only_models_marked_free_by_live_catalogue(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "EXPLABS_FREE_MODELS": "deepseek-v4.1-flash:free,paid-model",
+        }
+        catalogue = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [
+                {"id": "deepseek-v4.1-flash:free"},
+                {"id": "paid-model"},
+            ]},
+        )
+        completion = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Experiential Labs free completion"}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "get", return_value=catalogue) as get:
+                with patch.object(pipeline.requests, "post", return_value=completion) as post:
+                    output = pipeline._generate_with_experiential_labs("prompt", "system")
+        self.assertEqual(output, "Experiential Labs free completion")
+        self.assertEqual(get.call_args.args[0], "https://api.experientiallabs.ai/v1/models")
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fake-explabs-key")
+        self.assertEqual(post.call_args.args[0], "https://api.experientiallabs.ai/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-v4.1-flash:free")
+
+    def test_experiential_labs_skips_models_not_marked_free_by_live_catalogue(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "EXPLABS_FREE_MODELS": "paid-model",
+        }
+        catalogue = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [{"id": "paid-model"}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "get", return_value=catalogue):
+                with patch.object(pipeline.requests, "post") as post:
+                    self.assertEqual(pipeline._generate_with_experiential_labs("prompt", "system"), "")
+        post.assert_not_called()
+
+    def test_provider_readiness_recognizes_experiential_labs_key(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "false",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            self.assertTrue(pipeline._has_text_provider_configured())
+
     def test_xkiro_does_not_call_chat_completions_when_catalogue_has_no_free_model(self):
         values = {
             "XKIRO_API_KEY": "fake-xkiro-key",
@@ -2225,9 +2279,108 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         openrouter.assert_not_called()
 
     def test_text_provider_guard_recognizes_xkiro_key(self):
-        for name in ("XKIRO_API_KEY",):
+        for name in ("XKIRO_API_KEY", "EXPLABS_API_KEY"):
             with self.subTest(name=name), patch.dict("os.environ", {name: "dummy-test-key"}, clear=True):
                 self.assertTrue(pipeline._has_text_provider_configured())
+
+
+    def test_no_gemini_uses_freellmapi_after_all_configured_free_gateways(self):
+        values = {
+            "ALLOW_GEMINI_API": "false",
+            "GEMINI_API_KEY": "",
+            "FREELLMAPI_API_KEY": "test-sidecar-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "auto:smart",
+        }
+        free_success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "FreeLLMAPI source-grounded script"}}]},
+            headers={"X-Routed-Via": "ovh/example-model"},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
+                with patch.object(pipeline, "_generate_with_xkiro", return_value=""):
+                    with patch.object(pipeline, "_generate_with_openrouter", return_value=""):
+                        with patch.object(pipeline, "_generate_with_free_opencode", return_value=""):
+                            with patch.object(pipeline.requests, "post", return_value=free_success) as post:
+                                output = pipeline._generate_text("script prompt", "system", "unused")
+        self.assertEqual(output, "FreeLLMAPI source-grounded script")
+        self.assertEqual(post.call_args.args[0], "http://127.0.0.1:3001/v1/chat/completions")
+
+    def test_no_gemini_can_use_contentstudio_ai_studio_after_free_routes(self):
+        values = {
+            "ALLOW_GEMINI_API": "false",
+            "GEMINI_API_KEY": "",
+            "CONTENTSTUDIO_API_KEY": "contentstudio-test-key",
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "true",
+            "CONTENTSTUDIO_AI_TEXT_MAX_WORDS": "2200",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
+                with patch.object(pipeline, "_generate_with_xkiro", return_value=""):
+                    with patch.object(pipeline, "_generate_with_openrouter", return_value=""):
+                        with patch.object(pipeline, "_generate_with_free_opencode", return_value=""):
+                            with patch.object(pipeline, "_generate_with_freellmapi", return_value=""):
+                                with patch(
+                                    "external_providers.generate_with_contentstudio_ai_text",
+                                    return_value="ContentStudio long-form narration",
+                                ) as contentstudio:
+                                    output = pipeline._generate_text("script prompt", "system", "unused")
+        self.assertEqual(output, "ContentStudio long-form narration")
+        contentstudio.assert_called_once_with(
+            "script prompt", "system", purpose="long-form script"
+        )
+
+    def test_opencode_attempts_all_ten_allowlisted_free_models(self):
+        values = {
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": ",".join(sorted(pipeline.FREE_OPENCODE_MODEL_IDS)),
+            "OPENCODE_MAX_FREE_MODEL_ATTEMPTS": "10",
+        }
+        failure = SimpleNamespace(returncode=1, stdout="", stderr="free usage limit reached")
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/opencode"):
+                with patch.object(pipeline.subprocess, "run", return_value=failure) as run:
+                    self.assertEqual(pipeline._generate_with_free_opencode("prompt", "system"), "")
+        self.assertEqual(run.call_count, 10)
+
+    def test_provider_readiness_does_not_count_disabled_paid_fallback_credentials(self):
+        values = {
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "false",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+            "CONTENTSTUDIO_API_KEY": "contentstudio-key",
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "false",
+            "GROQ_API_KEY": "groq-key",
+            "ALLOW_GROQ_API": "false",
+            "GROQ_MAX_RUN_USD": "0.25",
+            "CLAUDE_CODE_OAUTH_TOKEN": "claude-token",
+            "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
+            "ANTHROPIC_API_KEY": "anthropic-key",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.manus_pool.ManusPool, "is_configured", return_value=False):
+                self.assertFalse(pipeline._has_text_provider_configured())
+
+    def test_contentstudio_counts_only_when_ai_text_route_is_enabled(self):
+        values = {
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "false",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+            "CONTENTSTUDIO_API_KEY": "contentstudio-key",
+            "CONTENTSTUDIO_AI_TEXT_ENABLED": "true",
+            "GROQ_API_KEY": "",
+            "ALLOW_GROQ_API": "false",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            self.assertTrue(pipeline._has_text_provider_configured())
 
 
 if __name__ == "__main__":

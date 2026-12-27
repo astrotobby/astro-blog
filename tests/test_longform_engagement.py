@@ -250,7 +250,7 @@ class LongformEngagementTests(unittest.TestCase):
             "article_text": "Verified details about the event and its consequences. " * 20,
             "summary": "A corroborating source summary.",
         }
-        values = {"GEMINI_API_KEY": "test-key", "LONGFORM_MODEL": "test-model"}
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
         with patch.object(longform_pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(longform_pipeline, "_generate_text", return_value=initial_response):
                 with patch.object(

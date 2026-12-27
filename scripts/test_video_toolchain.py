@@ -21,7 +21,10 @@ EXPECTED_REPOSITORIES = {
     "cth9191/animate", "ahujasid/mcp-for-blender", "yt-dlp/yt-dlp",
     "Panniantong/Agent-Reach", "JuneYaooo/rea-video", "morluto/rea",
     "obsproject/obs-studio", "pingdotgg/t3code", "anomalyco/opencode",
-    "trycua/cua",
+    "trycua/cua", "WyattBlue/auto-editor", "ggml-org/whisper.cpp",
+    "Breakthrough/PySceneDetect", "vvigot/demucs", "OHF-Voice/piper1-gpl",
+    "kajisho5/ffmpeg-skill", "jub0t/Concat", "groq/groq-python",
+    "ContentStudio API", "VEED API", "Experiential Labs OpenAI-compatible API",
 }
 
 
@@ -29,7 +32,7 @@ class VideoToolRegistryTests(unittest.TestCase):
     def test_every_requested_repository_is_registered_once(self):
         registry = video_toolchain.load_registry()
         repositories = [row["repository"] for row in registry["tools"]]
-        self.assertEqual(len(repositories), 22)
+        self.assertEqual(len(repositories), 33)
         self.assertEqual(set(repositories), EXPECTED_REPOSITORIES)
         self.assertEqual(len(repositories), len(set(repositories)))
 
@@ -48,6 +51,38 @@ class VideoToolRegistryTests(unittest.TestCase):
         self.assertEqual(by_id["blender-mcp"]["longform_usage"], "synthetic_assets_only_when_explicitly_allowed")
         self.assertIn("unique, licensed, visibly moving real-world video footage",
                       registry["policy"]["strict_longform_visuals"])
+
+    def test_new_media_and_provider_tools_are_registered_with_expected_routes(self):
+        registry = video_toolchain.load_registry()
+        by_id = {row["id"]: row for row in registry["tools"]}
+        self.assertEqual(by_id["groq"]["route"], "optional_text_provider_fallback")
+        self.assertEqual(by_id["experiential-labs"]["route"], "optional_free_text_provider_fallback")
+        self.assertEqual(by_id["contentstudio"]["route"], "optional_mcp_text_provider_and_external_api")
+        self.assertIn("CONTENTSTUDIO_AI_TEXT_ENABLED=true", by_id["contentstudio"]["decision"])
+        self.assertEqual(by_id["veed"]["route"], "optional_credit_metered_api")
+        self.assertEqual(by_id["auto-editor"]["longform_usage"], "excluded_from_strict_longform")
+        self.assertEqual(by_id["pyscenedetect"]["longform_usage"], "read_only_scene_analysis")
+        self.assertEqual(by_id["piper"]["longform_usage"], "excluded_from_strict_longform_voice")
+
+    def test_env_probe_reports_only_presence_not_secret_value(self):
+        with patch.dict("os.environ", {"TOOL_API_KEY_TEST": "configured-secret"}, clear=False):
+            self.assertTrue(video_toolchain._probe({"id": "test", "probe": "env:TOOL_API_KEY_TEST"}))
+        with patch.dict("os.environ", {"TOOL_API_KEY_TEST": ""}, clear=False):
+            self.assertFalse(video_toolchain._probe({"id": "test", "probe": "env:TOOL_API_KEY_TEST"}))
+
+    def test_strict_longform_includes_safe_optional_tools_but_excludes_editors_and_voice_substitutes(self):
+        plan = video_toolchain.build_production_plan("strict-longform")
+        selected = {row["id"] for row in plan["selected_tools"]}
+        for tool_id in {"groq", "experiential-labs", "veed", "contentstudio", "pyscenedetect", "whisper-cpp", "ffmpeg-skill"}:
+            self.assertIn(tool_id, selected)
+        for tool_id in {"auto-editor", "demucs", "piper", "concat"}:
+            self.assertNotIn(tool_id, selected)
+
+    def test_shortform_plan_contains_optional_media_utilities(self):
+        plan = video_toolchain.build_production_plan("shortform")
+        selected = {row["id"] for row in plan["selected_tools"]}
+        for tool_id in {"auto-editor", "demucs", "piper", "concat", "groq", "experiential-labs", "contentstudio", "veed", "whisper-cpp", "pyscenedetect"}:
+            self.assertIn(tool_id, selected)
 
     def test_core_preflight_requires_ffmpeg_and_ffprobe_only(self):
         with patch.object(video_toolchain.shutil, "which",
