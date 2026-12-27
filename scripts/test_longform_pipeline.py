@@ -2191,6 +2191,60 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], "https://api.xkiro.com/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "free-model")
 
+    def test_experiential_labs_uses_only_models_marked_free_by_live_catalogue(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "EXPLABS_FREE_MODELS": "deepseek-v4.1-flash:free,paid-model",
+        }
+        catalogue = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [
+                {"id": "deepseek-v4.1-flash:free"},
+                {"id": "paid-model"},
+            ]},
+        )
+        completion = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "Experiential Labs free completion"}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "get", return_value=catalogue) as get:
+                with patch.object(pipeline.requests, "post", return_value=completion) as post:
+                    output = pipeline._generate_with_experiential_labs("prompt", "system")
+        self.assertEqual(output, "Experiential Labs free completion")
+        self.assertEqual(get.call_args.args[0], "https://api.experientiallabs.ai/v1/models")
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer fake-explabs-key")
+        self.assertEqual(post.call_args.args[0], "https://api.experientiallabs.ai/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-v4.1-flash:free")
+
+    def test_experiential_labs_skips_models_not_marked_free_by_live_catalogue(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "EXPLABS_FREE_MODELS": "paid-model",
+        }
+        catalogue = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [{"id": "paid-model"}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "get", return_value=catalogue):
+                with patch.object(pipeline.requests, "post") as post:
+                    self.assertEqual(pipeline._generate_with_experiential_labs("prompt", "system"), "")
+        post.assert_not_called()
+
+    def test_provider_readiness_recognizes_experiential_labs_key(self):
+        values = {
+            "EXPLABS_API_KEY": "fake-explabs-key",
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "false",
+            "OPENROUTER_API_KEY": "",
+            "XKIRO_API_KEY": "",
+            "FREELLMAPI_API_KEY": "",
+            "OPENCODE_API_KEY": "",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            self.assertTrue(pipeline._has_text_provider_configured())
+
     def test_xkiro_does_not_call_chat_completions_when_catalogue_has_no_free_model(self):
         values = {
             "XKIRO_API_KEY": "fake-xkiro-key",
@@ -2225,7 +2279,7 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         openrouter.assert_not_called()
 
     def test_text_provider_guard_recognizes_xkiro_key(self):
-        for name in ("XKIRO_API_KEY",):
+        for name in ("XKIRO_API_KEY", "EXPLABS_API_KEY"):
             with self.subTest(name=name), patch.dict("os.environ", {name: "dummy-test-key"}, clear=True):
                 self.assertTrue(pipeline._has_text_provider_configured())
 
