@@ -38,6 +38,8 @@ UA = "Mozilla/5.0 (compatible; AstroTobbyLongform/1.0)"
 GEMINI_REQUEST_TIMEOUT = (10, 75)  # connect, read seconds
 GEMINI_MAX_ATTEMPTS = 2
 GEMINI_FALLBACK_ATTEMPTS = 1
+LONGFORM_AUTO_RETRY_DELAY = timedelta(minutes=30)
+LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 2
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
 FREELLMAPI_REQUEST_TIMEOUT = (10, 75)
 ANTHROPIC_REQUEST_TIMEOUT = 120
@@ -3287,17 +3289,27 @@ def mark_job_failed(channel, slot, target_date, dry_run, error):
             log(f"Failure bookkeeping left {key} in {previous_status}: upload state requires reconciliation")
             return False
 
-        failed_at = datetime.now(timezone.utc).isoformat()
+        failed_at_dt = datetime.now(timezone.utc)
+        failed_at = failed_at_dt.isoformat()
+        attempt_count = max(1, int(job.get("attempt_count") or 1))
+        retry_after = (
+            (failed_at_dt + LONGFORM_AUTO_RETRY_DELAY).isoformat()
+            if attempt_count < LONGFORM_MAX_AUTOMATIC_ATTEMPTS else None
+        )
+        job["attempt_count"] = attempt_count
         job["status"] = "failed"
         job["failure"] = {
             "stage": previous_status,
             "type": type(error).__name__,
             "message": str(error)[:500],
             "failed_at": failed_at,
+            "retry_after": retry_after,
+            "attempt_count": attempt_count,
         }
         ledger["_active_job_id"] = key
         save_ledger(ledger, dry_run)
-        log(f"Marked long-form job {key} failed at {previous_status}; scheduler may safely retry it")
+        retry_note = f"; one bounded retry is available after {retry_after}" if retry_after else "; automatic retries exhausted"
+        log(f"Marked long-form job {key} failed at {previous_status}{retry_note}")
         return True
     except Exception as bookkeeping_error:
         log(
@@ -4079,6 +4091,54 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 "verified publishAt or completed thumbnail QA. It remains private; no duplicate was attempted."
             )
         raise RuntimeError("Previous upload is ambiguous; no duplicate attempted. Inspect private videos before resetting the job.")
+    # Persist the slot before the first research/model call. If a provider fails,
+    # mark_job_failed must have a durable record for the scheduler to back off.
+    attempt_now = datetime.now(timezone.utc).isoformat()
+    current_run_attempt = str(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or "1")
+    if job is None:
+        workflow_run_id = current_run_id
+        job = {
+            "job_id": key,
+            "channel": channel,
+            "channel_title": CHANNELS[channel]["title"],
+            "owner_account": CHANNELS[channel]["owner"],
+            "slot": slot,
+            "publish_at": target.isoformat(),
+            "workflow_run_id": workflow_run_id,
+            "workflow_run_attempt": current_run_attempt,
+            "artifact_name": f"longform-{channel}-{workflow_run_id}" if workflow_run_id else "",
+            "title": "",
+            "topic_title": "",
+            "lead": None,
+            "sources": [],
+            "package": None,
+            "status": "researching",
+            "attempt_count": 1,
+            "created_at": attempt_now,
+            "updated_at": attempt_now,
+        }
+        jobs[key] = job
+    else:
+        previous_run_id = str(job.get("workflow_run_id") or "")
+        previous_run_attempt = str(job.get("workflow_run_attempt") or "1")
+        if current_run_id and (
+            previous_run_id != current_run_id or previous_run_attempt != current_run_attempt
+        ):
+            job["attempt_count"] = max(1, int(job.get("attempt_count") or 1)) + 1
+        else:
+            job["attempt_count"] = max(1, int(job.get("attempt_count") or 1))
+        previous_failure = job.pop("failure", None)
+        if previous_failure:
+            history = job.setdefault("attempt_history", [])
+            history.append(previous_failure)
+            job["attempt_history"] = history[-5:]
+        job["workflow_run_id"] = current_run_id
+        job["workflow_run_attempt"] = current_run_attempt
+        job["artifact_name"] = f"longform-{channel}-{current_run_id}" if current_run_id else job.get("artifact_name", "")
+        job["status"] = "scripted" if job.get("package") and job.get("lead") and job.get("sources") else "researching"
+        job["updated_at"] = attempt_now
+    save_ledger(ledger, dry_run)
+
     if job and job.get("package") and job.get("lead") and job.get("sources"):
         lead,sources,package=job["lead"],job["sources"],job["package"]
         log("Reusing stored topic and narration for this retry")
@@ -4096,24 +4156,33 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
             previous=[x.get("title","") for x in ledger.get("recent_topics",[])]
             lead,sources,package=create_quality_checked_package(channel,previous)
         workflow_run_id = os.environ.get("GITHUB_RUN_ID", "")
-        job={"job_id":key,"channel":channel,"channel_title":CHANNELS[channel]["title"],
-             "owner_account":CHANNELS[channel]["owner"],"slot":slot,"publish_at":target.isoformat(),
-             "workflow_run_id":workflow_run_id,
-             "artifact_name":f"longform-{channel}-{workflow_run_id}" if workflow_run_id else "",
-             "title":package["title"],"topic_title":lead["title"],"lead":lead,"sources":sources,
-             "package":package,"status":"scripted","created_at":datetime.now(timezone.utc).isoformat()}
+        job.update({
+            "workflow_run_id": workflow_run_id,
+            "workflow_run_attempt": str(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or "1"),
+            "artifact_name": f"longform-{channel}-{workflow_run_id}" if workflow_run_id else "",
+            "title": package["title"],
+            "topic_title": lead["title"],
+            "status": "scripted",
+            "scripted_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
         # Persist enough to resume script/render/upload, but do not put full scraped
         # article bodies into the long-lived git ledger.
-        job["lead"] = {k: lead.get(k) for k in ("title", "url", "summary", "publisher", "publisher_url", "published_at")}
+        job["lead"] = {
+            k: lead.get(k)
+            for k in ("title", "url", "summary", "publisher", "publisher_url", "published_at")
+        }
         job["sources"] = [
             {k: row.get(k) for k in ("title", "url", "summary", "publisher", "publisher_url", "published_at")}
             for row in sources
         ]
-        jobs[key]=job
+        job["package"] = package
+        jobs[key] = job
         if not any(x.get("job_id") == key for x in ledger.get("recent_topics", [])):
-            recent=ledger.setdefault("recent_topics",[]); recent.append({"title":lead["title"],"job_id":key})
-            ledger["recent_topics"]=recent[-120:]
-        save_ledger(ledger,dry_run)
+            recent = ledger.setdefault("recent_topics", [])
+            recent.append({"title": lead["title"], "job_id": key})
+            ledger["recent_topics"] = recent[-120:]
+        save_ledger(ledger, dry_run)
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
     cfg=configure_reliable_longform_render(load_config())
