@@ -1866,6 +1866,52 @@ def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt,
     return ""
 
 
+
+def _generate_with_experiential_labs(prompt, system=""):
+    """Use only Experiential Labs models that the live catalogue explicitly marks free."""
+    api_key = (
+        env("EXPLABS_API_KEY")
+        or env("EXPERIENTIAL_API_KEY")
+        or env("EXPERIENTIAL_API")
+    )
+    if not api_key:
+        return ""
+    base_url = "https://api.experientiallabs.ai/v1"
+    preferred = _openrouter_model_ids(env(
+        "EXPLABS_FREE_MODELS",
+        "deepseek-v4.1-flash-uncensored:free,deepseek-v4.1-flash-1214-uncensored:free,gpt-6-luna:free",
+    ))
+    preferred = [model_id for model_id in preferred if model_id.casefold().endswith(":free")]
+    if not preferred:
+        log("Experiential Labs has no configured :free model IDs; skipping this route.")
+        return ""
+    try:
+        response = requests.get(
+            base_url + "/models",
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=(10, 25),
+        )
+        response.raise_for_status()
+        rows = response.json().get("data") or []
+        available = {
+            str(row.get("id") or "").strip()
+            for row in rows
+            if isinstance(row, dict)
+            and str(row.get("id") or "").strip().casefold().endswith(":free")
+        }
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        log(f"Experiential Labs free-model catalogue unavailable (HTTP {status or type(exc).__name__}); skipping.")
+        return ""
+    models = [model_id for model_id in preferred if model_id in available]
+    if not models:
+        log("Experiential Labs key is present, but no configured model is marked :free in its live catalogue.")
+        return ""
+    return _compatible_gateway_generate(
+        "Experiential Labs", base_url, api_key, models, prompt, system
+    )
+
+
 def _generate_with_xkiro(prompt, system=""):
     """Use xKiro only for models whose live catalogue explicitly marks access_tier=free."""
     api_key = env("XKIRO_API_KEY")
@@ -2047,6 +2093,7 @@ def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primar
         ("Manus", lambda: _generate_with_manus_fallback(
             prompt, system, model, purpose=reason
         )),
+        ("Experiential Labs", lambda: _generate_with_experiential_labs(prompt, system)),
         ("xKiro", lambda: _generate_with_xkiro(prompt, system)),
         ("OpenRouter", lambda: _generate_with_openrouter(prompt, system)),
         ("OpenCode", lambda: _generate_with_free_opencode(prompt, system)),
@@ -2794,6 +2841,9 @@ def _has_text_provider_configured():
         for name in (
             "OPENROUTER_API_KEY",
             "XKIRO_API_KEY",
+            "EXPLABS_API_KEY",
+            "EXPERIENTIAL_API_KEY",
+            "EXPERIENTIAL_API",
             "FREELLMAPI_API_KEY",
             "OPENCODE_API_KEY",
         )
