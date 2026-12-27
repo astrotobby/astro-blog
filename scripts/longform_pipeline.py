@@ -1997,6 +1997,14 @@ def _generate_text(prompt,system,model):
                 )
                 if manus_output:
                     return manus_output
+                try:
+                    from external_providers import generate_with_groq
+                    groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
+                except Exception as groq_error:
+                    log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to existing providers.")
+                    groq_output = ""
+                if groq_output:
+                    return groq_output
                 xkiro_output=_generate_with_xkiro(prompt,system)
                 if xkiro_output:
                     return xkiro_output
@@ -2068,6 +2076,14 @@ def _generate_text(prompt,system,model):
         )
         if manus_output:
             return manus_output
+        try:
+            from external_providers import generate_with_groq
+            groq_output = generate_with_groq(prompt, system, purpose="long-form generation")
+        except Exception as groq_error:
+            log(f"Groq fallback adapter failed ({type(groq_error).__name__}); continuing to existing providers.")
+            groq_output = ""
+        if groq_output:
+            return groq_output
         xkiro_output=_generate_with_xkiro(prompt,system)
         if xkiro_output:
             return xkiro_output
@@ -2690,6 +2706,7 @@ def _has_text_provider_configured():
         env(name)
         for name in (
             "GEMINI_API_KEY",
+            "GROQ_API_KEY",
             "OPENROUTER_API_KEY",
             "XKIRO_API_KEY",
             "FREELLMAPI_API_KEY",
@@ -3996,6 +4013,31 @@ def load_private_quality_check_package(package_path, channel):
     return lead, normalized_sources, package
 
 
+def attach_contentstudio_draft(job, channel, package, ledger):
+    """Create an optional ContentStudio draft after YouTube scheduling/publication.
+
+    Draft handoff is non-blocking and can never change the already-verified
+    YouTube publication state. It is not run for private QA videos.
+    """
+    if not env("CONTENTSTUDIO_DRAFTS_ENABLED", "false").strip().lower() == "true":
+        return
+    if job.get("contentstudio_draft"):
+        return
+    try:
+        from external_providers import contentstudio_create_draft
+        video_url = str(job.get("url") or "").strip()
+        if not video_url and job.get("video_id"):
+            video_url = f"https://youtu.be/{job['video_id']}"
+        draft = contentstudio_create_draft(channel, package or {}, video_url)
+        if draft:
+            job["contentstudio_draft"] = draft
+            job["contentstudio_draft_created_at"] = datetime.now(timezone.utc).isoformat()
+            save_ledger(ledger)
+            log(f"ContentStudio draft created for {channel}; no social post was published.")
+    except Exception as exc:
+        log(f"ContentStudio draft handoff unavailable ({type(exc).__name__}: {str(exc)[:180]}); YouTube result remains unchanged.")
+
+
 def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publish_now=False,quality_check_only=False):
     if publish_now and dry_run:
         raise ValueError("--publish-now cannot be combined with --dry-run")
@@ -4280,10 +4322,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
             published_verified_at=datetime.now(timezone.utc).isoformat(),
         )
         save_ledger(ledger)
+        attach_contentstudio_draft(job, channel, package, ledger)
         return job
     scheduled=schedule_uploaded_video(yt,uploaded["video_id"],target,bool(package.get("contains_synthetic_media")))
     job.update({**uploaded,**scheduled},status="scheduled",thumbnail_verified=True,scheduled_at=datetime.now(timezone.utc).isoformat())
-    save_ledger(ledger); return job
+    save_ledger(ledger)
+    attach_contentstudio_draft(job, channel, package, ledger)
+    return job
 
 
 def main():
