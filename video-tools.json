@@ -25,15 +25,18 @@
     ],
     "hardware_encoder_policy": "FFmpeg probes actual encoder execution before selecting NVENC, QSV or AMF. If unavailable or a probe fails, always fall back to libx264; hosted runners are not assumed to have a GPU.",
     "script_generation_providers": [
-      "Gemini when live-valid and explicitly enabled",
-      "Manus when credit-eligible",
+      "Gemini Flash-Lite only after a successful Free Tier live inference preflight",
+      "Four-account Manus Lite pool when at least one account is credit-eligible and idle",
+      "xKiro only for models whose live catalogue reports access_tier=free",
+      "OpenRouter openrouter/free route after successful live inference",
+      "OpenCode free chat model allowlist; try all ten registered model IDs",
+      "FreeLLMAPI disposable sidecar (anonymous OVH and AI Horde only) after catalogue and live inference checks",
+      "ContentStudio AI Studio through dynamically discovered MCP text-writing tools; opt-in and bounded by CONTENTSTUDIO_AI_TEXT_MAX_WORDS",
       "Groq only when ALLOW_GROQ_API=true and within GROQ_MAX_RUN_USD",
-      "xKiro free-only",
-      "OpenRouter free-only",
-      "OpenCode free models",
-      "existing explicitly-enabled paid fallbacks"
+      "Claude Code subscription OAuth only when ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK=true",
+      "Anthropic API only when ALLOW_PAID_ANTHROPIC_FALLBACK=true"
     ],
-    "external_api_rules": "ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice. VEED Reframe is reserved for optional Shorts processing only, with VEED_REFRAME_MAX_USD required and an estimate checked before any paid job. It is not part of strict long-form rendering. Groq is a metered paid service, not a free-tier provider; it must remain disabled unless ALLOW_GROQ_API=true and GROQ_MAX_RUN_USD is positive. Current default workflow ceiling is $0.25 per script-generation process, with token prices configurable."
+    "external_api_rules": "ContentStudio REST media library and social draft endpoints remain separate from the optional ContentStudio AI Studio MCP text-writing route. The MCP route requires CONTENTSTUDIO_AI_TEXT_ENABLED=true, a successful live tools/list discovery of a genuine text-writing tool, and a positive CONTENTSTUDIO_AI_TEXT_MAX_WORDS cap; it is skipped when the account exposes no supported writer. ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice. VEED Reframe is reserved for optional Shorts processing only, with VEED_REFRAME_MAX_USD required and an estimate checked before any paid job. Groq is a metered paid service, not a free-tier provider; it must remain disabled unless ALLOW_GROQ_API=true and GROQ_MAX_RUN_USD is positive. Claude Code subscription OAuth and the Anthropic API are separately opt-in; both remain disabled by default."
   },
   "tools": [
     {
@@ -445,15 +448,16 @@
       "id": "contentstudio",
       "repository": "ContentStudio API",
       "stage": [
+        "script_generation",
         "social_distribution",
         "media_ingest",
         "optional_ai_video"
       ],
-      "route": "optional_external_api",
+      "route": "optional_mcp_text_provider_and_external_api",
       "probe": "env:CONTENTSTUDIO_API_KEY",
       "license": "Commercial SaaS API; account plan and credit usage apply",
-      "longform_usage": "social_draft_and_media_ingest_only",
-      "decision": "Use its media library for optional VEED input, AI-video endpoints only in explicitly synthetic-capable profiles with credit estimation/caps, and social drafts only after YouTube verification. Never publish a social post automatically."
+      "longform_usage": "opt-in text-only script generation through discovered MCP writer tools; separate REST routes remain for non-publishing social drafts/media ingress; generated AI video is excluded",
+      "decision": "The optional AI Studio script route dynamically calls the ContentStudio MCP tools/list endpoint and uses only a discovered text-writing tool whose input schema is supported. Enable with CONTENTSTUDIO_AI_TEXT_ENABLED=true and bound word output with CONTENTSTUDIO_AI_TEXT_MAX_WORDS (default 2,200). A missing or unsupported writer cleanly skips to the next provider. REST media library and social draft routes remain separate. AI-video endpoints are for explicitly synthetic-capable profiles with credit estimation/caps and are never strict long-form visual sources."
     },
     {
       "id": "veed",
