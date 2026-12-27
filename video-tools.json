@@ -25,15 +25,15 @@
     ],
     "hardware_encoder_policy": "FFmpeg probes actual encoder execution before selecting NVENC, QSV or AMF. If unavailable or a probe fails, always fall back to libx264; hosted runners are not assumed to have a GPU.",
     "script_generation_providers": [
-      "Gemini when live-valid",
+      "Gemini when live-valid and explicitly enabled",
       "Manus when credit-eligible",
-      "Groq when explicitly configured",
+      "Groq only when ALLOW_GROQ_API=true and within GROQ_MAX_RUN_USD",
       "xKiro free-only",
       "OpenRouter free-only",
       "OpenCode free models",
-      "existing explicitly-enabled fallbacks"
+      "existing explicitly-enabled paid fallbacks"
     ],
-    "external_api_rules": "ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice. VEED Reframe is reserved for optional Shorts processing only, with VEED_REFRAME_MAX_USD required and an estimate checked before any paid job. It is not part of strict long-form rendering."
+    "external_api_rules": "ContentStudio AI video generation requires a positive per-job credit ceiling and is excluded from strict long-form. ContentStudio social handoff creates drafts only. VEED cleaning is opt-in, credit-consuming and never allowed to silently replace the fixed long-form voice. VEED Reframe is reserved for optional Shorts processing only, with VEED_REFRAME_MAX_USD required and an estimate checked before any paid job. It is not part of strict long-form rendering. Groq is a metered paid service, not a free-tier provider; it must remain disabled unless ALLOW_GROQ_API=true and GROQ_MAX_RUN_USD is positive. Current default workflow ceiling is $0.25 per script-generation process, with token prices configurable."
   },
   "tools": [
     {
@@ -439,7 +439,7 @@
       "probe": "env:GROQ_API_KEY",
       "license": "MIT SDK; API service terms and pricing apply",
       "longform_usage": "allowed_source_grounded_text_generation",
-      "decision": "Groq Chat Completions is an optional script-generation fallback after Manus and before existing gateways. It receives only the validated source bundle and does not bypass word-count, evidence, or engagement gates."
+      "decision": "Groq Chat Completions is a paid text provider and stays disabled unless ALLOW_GROQ_API=true. The production adapter enforces a per-process GROQ_MAX_RUN_USD ceiling (workflow default $0.25), estimates each request before sending, reconciles reported token usage, and logs cumulative spend. It receives the verified source bundle and cannot bypass evidence, word-count or engagement gates."
     },
     {
       "id": "contentstudio",
