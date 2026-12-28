@@ -2098,6 +2098,8 @@ def _contextual_fallback_queries(meta, context_title=""):
         "microchip", "microprocessor", "semiconductor", "circuit board",
         "computer chip", "gpu", "electronics manufacturing",
         "smart glasses", "wearable", "augmented reality", "camera glasses",
+        "software developer", "software engineering", "programmer",
+        "programming", "coding", "developer workstation", "robotics lab",
     ))
     if any(term in scene_context for term in (
         "smart glasses", "wearable", "augmented reality", "camera glasses",
