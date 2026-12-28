@@ -2197,12 +2197,35 @@ def _generate_with_anthropic_api(prompt, system, model):
         return ""
 
 
-def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primary unavailable"):
-    """Try every configured script provider in a deterministic, cost-aware order.
+def _provider_output_usable(output, validator=None, provider="provider"):
+    """Reject empty or structurally invalid completions before a provider wins the stage."""
+    if not str(output or "").strip():
+        return False
+    if validator is None:
+        return True
+    try:
+        accepted = bool(validator(str(output)))
+    except Exception as exc:
+        log(f"{provider} output validation raised {type(exc).__name__}; trying another provider.")
+        return False
+    if not accepted:
+        log(f"{provider} returned text, but it failed this stage's output contract; trying another provider.")
+    return accepted
 
-    Free routes are exhausted first. Credit-metered/paid routes are opt-in and sit
-    after the free routes. Each provider is isolated so one malformed response,
-    timeout, quota error or adapter exception cannot abort the remaining chain.
+
+def _generate_with_configured_fallbacks(
+    prompt,
+    system,
+    model,
+    *,
+    reason="primary unavailable",
+    validator=None,
+    provider_order=None,
+):
+    """Try every configured script provider; only a stage-valid answer ends the chain.
+
+    Free routes run before credit-metered routes. A caller can request a distinct
+    editorial/revision order so the same model does not write and grade its own work.
     """
     providers = [
         ("Manus", lambda: _generate_with_manus_fallback(
@@ -2230,6 +2253,16 @@ def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primar
             prompt, system, model
         )),
     ]
+    if provider_order:
+        by_label = {label: generate for label, generate in providers}
+        ordered = []
+        for label in provider_order:
+            generate = by_label.pop(str(label), None)
+            if generate is not None:
+                ordered.append((str(label), generate))
+        ordered.extend((label, generate) for label, generate in providers if label in by_label)
+        providers = ordered
+
     attempted = []
     for label, generate in providers:
         try:
@@ -2238,20 +2271,32 @@ def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primar
             log(f"{label} provider raised {type(exc).__name__}; continuing to the next configured provider.")
             attempted.append(label + ":error")
             continue
-        if output:
-            log(f"Script generation succeeded through {label} after {reason}.")
-            return output
-        attempted.append(label + ":unavailable")
+        if not output:
+            attempted.append(label + ":unavailable")
+            continue
+        if not _provider_output_usable(output, validator, label):
+            attempted.append(label + ":invalid")
+            continue
+        log(f"Script generation succeeded through {label} after {reason}.")
+        return output
     log("Script generation provider chain exhausted: " + ", ".join(attempted))
     return ""
 
 
-def _generate_text(prompt, system, model):
-    """Generate source-grounded text through Gemini, then every configured fallback.
+def _generate_text(
+    prompt,
+    system,
+    model,
+    *,
+    validator=None,
+    prefer_fallback=False,
+    provider_order=None,
+):
+    """Route a script stage through a coordinated pool and validate before accepting it.
 
-    Every Gemini error class cascades into the same provider chain. Free routes are
-    exhausted first; ContentStudio AI writing, Groq, Claude Code OAuth and Anthropic
-    are used only through their explicit configuration/credit controls.
+    Gemini is the normal first writer. Independent reviewer/revision stages can
+    prefer the remaining providers first, then fall back to Gemini if every other
+    configured route is exhausted. Empty or malformed text never blocks failover.
     """
     gemini_api_enabled = env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
     gemini_key = env("GEMINI_API_KEY") if gemini_api_enabled else ""
@@ -2261,14 +2306,16 @@ def _generate_text(prompt, system, model):
         gemini_key = ""
 
     gemini_errors = []
-    if gemini_key:
+
+    def generate_with_gemini():
+        if not gemini_key:
+            return ""
         fallback_config = env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
         fallback_models = [
             candidate for candidate in _free_gemini_model_ids(fallback_config)
             if candidate != primary
         ]
-        legacy_fallback = _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", ""))
-        for candidate in legacy_fallback:
+        for candidate in _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", "")):
             if candidate != primary and candidate not in fallback_models:
                 fallback_models.append(candidate)
         headers = {
@@ -2302,8 +2349,10 @@ def _generate_text(prompt, system, model):
                                 output_parts.append(str(part["text"]))
                     output = "\n".join(part for part in output_parts if part).strip()
                     if output:
-                        log(f"Gemini completed generation via {model_id}.")
-                        return output
+                        if _provider_output_usable(output, validator, f"Gemini {model_id}"):
+                            log(f"Gemini completed generation via {model_id}.")
+                            return output
+                        return ""
                     prompt_feedback = payload.get("promptFeedback") or {}
                     block_reason = prompt_feedback.get("blockReason")
                     detail = f" (prompt blocked: {block_reason})" if block_reason else ""
@@ -2334,6 +2383,7 @@ def _generate_text(prompt, system, model):
             output = call_gemini(primary)
             if output:
                 return output
+            gemini_errors.append(f"{primary}:invalid-output")
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
@@ -2344,6 +2394,7 @@ def _generate_text(prompt, system, model):
                         output = call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
                         if output:
                             return output
+                        gemini_errors.append(f"{fallback_model}:invalid-output")
                     except Exception as fallback_error:
                         fallback_status = getattr(
                             getattr(fallback_error, "response", None), "status_code", None
@@ -2355,20 +2406,45 @@ def _generate_text(prompt, system, model):
                             f"Gemini fallback {fallback_model} failed "
                             f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
                         )
+        return ""
 
-    reason = "gemini-failure" if gemini_key else "gemini-unconfigured"
-    output = _generate_with_configured_fallbacks(
-        prompt, system, model, reason=reason
-    )
-    if output:
-        return output
+    def generate_from_fallbacks():
+        reason = "independent-editorial-stage" if prefer_fallback else (
+            "gemini-failure" if gemini_key else "gemini-unconfigured"
+        )
+        return _generate_with_configured_fallbacks(
+            prompt,
+            system,
+            model,
+            reason=reason,
+            validator=validator,
+            provider_order=provider_order,
+        )
+
+    if prefer_fallback:
+        output = generate_from_fallbacks()
+        if output:
+            return output
+        output = generate_with_gemini()
+        if output:
+            return output
+    else:
+        output = generate_with_gemini()
+        if output:
+            return output
+        output = generate_from_fallbacks()
+        if output:
+            return output
+
     detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
     raise RuntimeError(
-        "All configured long-form script-generation providers were exhausted; the zero-cost policy remains enforced unless a paid route is explicitly enabled. "
+        "All configured long-form script-generation providers were exhausted; "
+        "every candidate either failed or violated the current stage's output contract. "
         f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
         "credit budgets and the latest provider availability. The source package was not "
         "weakened and no unsupported script was fabricated."
     )
+
 
 def narration_word_count(text):
     return len(re.findall(r"\b[\w'-]+\b", text))
