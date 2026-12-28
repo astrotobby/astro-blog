@@ -1982,9 +1982,13 @@ def _contextual_fallback_queries(meta, context_title=""):
             "elevator maintenance",
             "elevator machine room",
         ])
-    if any(term in context for term in (
+    scene_context = " ".join(
+        str(value or "") for value in (meta.get("broll"), meta.get("fallback"))
+    ).casefold()
+    scene_award_context = any(term in scene_context for term in (
         "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
-    )):
+    ))
+    if scene_award_context:
         queries.extend([
             "award ceremony trophy presentation",
             "award show audience applause",
@@ -2053,10 +2057,7 @@ def _contextual_fallback_queries(meta, context_title=""):
     for query in queries:
         if query.lower() not in {value.lower() for value in unique}:
             unique.append(query)
-    award_context = any(term in context for term in (
-        "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
-    ))
-    return unique[:5] if award_context else unique[:3]
+    return unique[:5] if scene_award_context else unique[:3]
 
 
 
