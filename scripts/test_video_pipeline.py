@@ -2452,6 +2452,7 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
                 audio, duration, timings, provider = generate_video._make_voice_fallback(
                     "A short test narration.", cfg
                 )
+                self.assertTrue(Path(audio).is_file())
 
         self.assertEqual(attempts["count"], 3)
         self.assertEqual(sleep.call_args_list[0].args[0], 2)
@@ -2459,7 +2460,6 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
         self.assertEqual(duration, 12.0)
         self.assertEqual(provider, "edge-tts")
         self.assertEqual(len(timings), 1)
-        self.assertTrue(Path(audio).is_file())
 
     def test_required_male_edge_voice_reports_final_provider_error_without_substitution(self):
         with TemporaryDirectory() as temporary_dir:
