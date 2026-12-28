@@ -1973,9 +1973,19 @@ def _contextual_fallback_queries(meta, context_title=""):
         "federal property", "federal building", "government property",
         "general services administration", "GSA", "historic headquarters",
         "landmarked property", "white house", "US Capitol", "Congress",
-        "federal law", "courthouse",
+        "federal law", "courthouse", "government building",
     )):
+        # Try broad, stock-library-friendly civic architecture before narrow
+        # named-building searches. These remain directly relevant to legal,
+        # federal-property and government-authority narration, while giving
+        # Coverr enough catalogue coverage to find unique moving footage.
         queries.extend([
+            "government building exterior",
+            "courthouse exterior",
+            "city hall exterior",
+            "public building exterior",
+            "office building exterior",
+            "urban architecture facade",
             "historic federal building Washington DC",
             "United States Capitol building exterior",
             "federal courthouse architecture",
@@ -2080,7 +2090,15 @@ def _contextual_fallback_queries(meta, context_title=""):
     for query in queries:
         if query.lower() not in {value.lower() for value in unique}:
             unique.append(query)
-    return unique[:5] if scene_award_context else unique[:3]
+    if scene_award_context:
+        return unique[:5]
+    if any(term in context for term in (
+        "federal property", "federal building", "government property",
+        "government building", "courthouse", "historic headquarters",
+        "landmarked property", "white house", "us capitol", "congress",
+    )) and "red cross" not in context:
+        return unique[:9]
+    return unique[:3]
 
 
 
@@ -2127,7 +2145,10 @@ def _commons_video_search_queries(meta, context_title=""):
     elif any(term in context for term in (
         "red cross", "federal building", "federal property", "courthouse", "government property",
     )):
-        candidates = ["courthouse", "federal building"]
+        # Commons has sparse video inventory for narrow federal-building
+        # phrases; these broader civic subjects still match the scene while
+        # surfacing freely licensed city-hall/government-building footage.
+        candidates = ["city hall", "government building"]
     elif any(term in context for term in (
         "music", "singer", "concert", "grammy", "recording studio",
     )):
