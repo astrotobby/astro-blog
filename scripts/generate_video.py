@@ -2083,14 +2083,66 @@ def _contextual_fallback_queries(meta, context_title=""):
             "data center interior",
             "semiconductor wafer fabrication",
         ])
-    if any(term in context for term in (
-        "artificial intelligence", " ai ", "software", "programmer", "coding",
-        "technology", "developer", "robotics", "computer",
+    # Scene-specific technology searches must describe visible physical activity,
+    # not just repeat broad words from the narration. Use several distinct subjects
+    # because one provider query often returns only a handful of reusable clips.
+    technology_scene_context = any(term in scene_context for term in (
+        "artificial intelligence", "ai ", "software", "programmer", "coding",
+        "technology", "developer", "robotics", "computer", "microchip",
+        "microprocessor", "semiconductor", "circuit board", "computer chip",
+        "smart glasses", "wearable", "augmented reality", "camera glasses",
+        "electronics", "hardware",
+    ))
+    if any(term in scene_context for term in (
+        "smart glasses", "wearable", "augmented reality", "camera glasses",
     )):
         queries.extend([
-            "computer workstation technology",
-            "software developer computer",
+            "smart glasses wearable technology",
+            "person wearing smart glasses",
+            "augmented reality glasses",
+            "wearable camera technology",
+            "camera glasses close up",
+            "electronics testing wearable devices",
+            "wearable technology development",
+            "smart glasses camera lens",
+        ])
+    elif any(term in scene_context for term in (
+        "microchip", "microprocessor", "semiconductor", "circuit board",
+        "computer chip", "gpu", "electronics manufacturing",
+    )):
+        queries.extend([
+            "microchip manufacturing",
+            "semiconductor wafer production",
+            "circuit board assembly",
+            "electronics engineer working",
+            "computer hardware components",
+            "electronics factory production",
+            "microprocessor close up",
+            "computer chip factory",
+        ])
+    elif any(term in scene_context for term in (
+        "software", "programmer", "coding", "developer", "computer", "robotics",
+    )):
+        queries.extend([
+            "software developer coding",
+            "computer programmer working",
+            "computer workstation monitors",
+            "software engineering office",
+            "computer monitor programming",
             "robotics laboratory",
+            "technology office workers",
+            "electronics engineering lab",
+        ])
+    elif technology_scene_context:
+        queries.extend([
+            "computer hardware electronics",
+            "computer laboratory",
+            "technology research lab",
+            "artificial intelligence development",
+            "computer monitors server room",
+            "robotics laboratory",
+            "data center technicians",
+            "electronics production",
         ])
 
     # Keep these searches bounded; every accepted asset still passes licence and
@@ -2108,16 +2160,18 @@ def _contextual_fallback_queries(meta, context_title=""):
         "public records", "land registry", "property records", "government maps",
     )) and "red cross" not in context:
         return unique[:16]
+    if technology_scene_context:
+        return unique[:8]
     return unique[:3]
 
 
 
 def _commons_video_search_queries(meta, context_title=""):
-    """Return up to two concise, scene-relevant Commons video searches.
+    """Return up to five concise, scene-relevant Commons video searches.
 
     Commons search treats long scene prompts as a narrow full-text query. The
-    final rescue path therefore uses the actual subject plus one useful synonym,
-    rather than repeating the same verbose prompt that already failed elsewhere.
+    final rescue path uses short scene-specific subjects and synonyms rather
+    than repeating verbose camera directions that already failed elsewhere.
     """
     context = " ".join(
         str(value or "")
@@ -2144,10 +2198,11 @@ def _commons_video_search_queries(meta, context_title=""):
         "elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway",
     )):
         candidates = ["elevator", "lift"]
-    elif any(term in context for term in (
-        "data center", "data centre", "server room", "server rack", "nvidia", "semiconductor",
+    elif any(term in scene_context for term in (
+        "data center", "data centre", "server room", "server rack", "nvidia",
     )):
-        candidates = ["server room", "data center"]
+        candidates = ["server room", "data center", "server rack", "computer hardware", "electronics"]
+
     elif any(term in context for term in (
         "gold", "bullion", "precious metal", "safe haven",
     )):
@@ -2164,6 +2219,25 @@ def _commons_video_search_queries(meta, context_title=""):
             candidates = ["public records", "land registry", "government office", "courtroom", "parliament"]
         else:
             candidates = ["government building", "courtroom", "parliament", "municipal council", "public office"]
+    elif any(term in scene_context for term in (
+        "smart glasses", "wearable", "augmented reality", "camera glasses",
+    )):
+        candidates = ["smart glasses", "wearable technology", "augmented reality", "camera", "virtual reality"]
+    elif any(term in scene_context for term in (
+        "microchip", "microprocessor", "semiconductor", "circuit board",
+        "computer chip", "electronics",
+    )):
+        # "Computer" commonly returns the broadest licensed Commons footage,
+        # while the remaining terms cover manufacturing and close-up hardware.
+        candidates = ["computer", "electronics", "computer hardware", "robotics", "semiconductor"]
+    elif any(term in scene_context for term in (
+        "software", "programmer", "coding", "developer", "computer", "robotics",
+    )):
+        candidates = ["computer", "programming", "robotics", "electronics", "artificial intelligence"]
+    elif any(term in context for term in (
+        "artificial intelligence", "technology", "computer", "software", "developer",
+    )):
+        candidates = ["computer", "electronics", "robotics", "artificial intelligence", "technology"]
     elif any(term in context for term in (
         "music", "singer", "concert", "grammy", "recording studio",
     )):
