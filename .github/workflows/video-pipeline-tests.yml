@@ -94,6 +94,8 @@ on:
       - "tests/test_voicestudio_endpoint.py"
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
+      - "scripts/create_longform_social_release.py"
+      - "scripts/test_longform_source_media_release.py"
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
       - "scripts/local_image_backend.py"
