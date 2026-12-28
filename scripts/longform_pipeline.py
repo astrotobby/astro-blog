@@ -2661,6 +2661,61 @@ stage directions, channel branding, creator sign-off, or editing notes.
             if MIN_LONGFORM_WORDS <= candidate_words <= MAX_LONGFORM_WORDS:
                 repaired, repaired_words = candidate, candidate_words
 
+        # A provider may still under-shoot the minimum after the first repair.
+        # Give the configured free-provider chain one final, evidence-bounded
+        # expansion pass instead of rejecting a near-complete narration after
+        # a single short response. The strict word-count gate remains unchanged.
+        if repaired_words < MIN_LONGFORM_WORDS:
+            short_candidate = candidate if str(candidate or "").strip() else revised
+            short_candidate_words = narration_word_count(short_candidate)
+            second_repair_prompt = f"""
+ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR — SECOND ATTEMPT.
+The first source-grounded repair returned {short_candidate_words} spoken words,
+still below the mandatory {MIN_LONGFORM_WORDS:,}-word minimum. Produce a complete
+1,650-1,850-word narration (absolute accepted range
+{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words).
+
+Preserve the complete current candidate and its improved hook, progression,
+attribution, and uncertainty. Do not summarize, compress, or remove supported
+material. Expand only with distinct, useful details directly supported by the
+verified source bundle or previous narration: concrete timeline, named actors,
+mechanisms, examples, consequences, counterpoints, unresolved questions, and
+what happens next. Each added passage must contribute new information.
+Do not repeat the thesis, restore deleted filler, add generic background, or
+invent facts, dates, numbers, quotations, people, motives, or causal links.
+If the evidence cannot support the required length, return the strongest
+accurate narration; the production gate will reject it rather than accept padding.
+
+EDITORIAL ISSUES:
+{chr(10).join('- ' + str(item) for item in (weaknesses or [])[:6]) or '- Preserve the improved hook, pace and payoff.'}
+
+STORY: {story_title}
+
+VERIFIED SOURCE BUNDLE:
+{chr(10).join(evidence)[:14000]}
+
+PREVIOUS NARRATION FOR FACTUAL CONTINUITY:
+{narration}
+
+CURRENT CANDIDATE ({short_candidate_words} words):
+{short_candidate}
+
+Return the complete spoken narration only. No headings, lists, markdown, URLs,
+stage directions, channel branding, creator sign-off, or editing notes.
+"""
+            second_candidate = _generate_text(second_repair_prompt, system, model)
+            second_candidate = strip_video_brand_names(second_candidate or "")
+            second_candidate = re.sub(r"\s+", " ", second_candidate).strip()
+            second_words = narration_word_count(second_candidate)
+            best_repair_words = max(best_repair_words, second_words)
+            log(
+                "Second source-grounded length repair returned "
+                f"{second_words} words (first repair candidate: "
+                f"{short_candidate_words})."
+            )
+            if MIN_LONGFORM_WORDS <= second_words <= MAX_LONGFORM_WORDS:
+                repaired, repaired_words = second_candidate, second_words
+
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             raise RuntimeError(
                 f"Engagement revision produced {words} words; curated source-grounded "
