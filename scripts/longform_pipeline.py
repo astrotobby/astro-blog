@@ -45,6 +45,17 @@ LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 4
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
 ANTHROPIC_REQUEST_TIMEOUT = 120
 
+# Keep the reviewer/editor independent from the first draft provider whenever possible.
+# If a route is unavailable, the coordinator continues through every configured adapter.
+SCRIPT_REVIEW_PROVIDER_ORDER = (
+    "Manus", "OpenRouter", "Experiential Labs", "xKiro", "OpenCode",
+    "FreeLLMAPI", "ContentStudio AI Studio", "Groq", "Claude Code OAuth", "Anthropic API",
+)
+SCRIPT_REVISION_PROVIDER_ORDER = (
+    "Manus", "xKiro", "Experiential Labs", "FreeLLMAPI", "OpenRouter",
+    "OpenCode", "ContentStudio AI Studio", "Groq", "Claude Code OAuth", "Anthropic API",
+)
+
 
 def freellmapi_request_timeout():
     """Read the queue-aware FreeLLMAPI read timeout (seconds), bounded to 1-15m."""
@@ -2587,7 +2598,22 @@ Story: {story_title}
 Narration:
 {narration_text}
 """
-    raw = _generate_text(prompt, system, model)
+    def valid_scorecard(candidate):
+        data = parse_model_json(candidate)
+        for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
+            value = float(data.get(key))
+            if not 1 <= value <= 10:
+                return False
+        return True
+
+    raw = _generate_text(
+        prompt,
+        system,
+        model,
+        validator=valid_scorecard,
+        prefer_fallback=True,
+        provider_order=SCRIPT_REVIEW_PROVIDER_ORDER,
+    )
     data = parse_model_json(raw)
     scores = {}
     for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
@@ -2679,7 +2705,19 @@ PREVIOUS NARRATION (for factual continuity only; do not preserve its weak struct
 
 Return the complete revised narration only. Do not describe your plan or editorial process.
 """
-    revised = _generate_text(prompt, system, model)
+    def valid_revision(candidate):
+        cleaned = strip_video_brand_names(candidate)
+        word_count = narration_word_count(cleaned)
+        return 500 <= word_count <= MAX_LONGFORM_WORDS + 100
+
+    revised = _generate_text(
+        prompt,
+        system,
+        model,
+        validator=valid_revision,
+        prefer_fallback=True,
+        provider_order=SCRIPT_REVISION_PROVIDER_ORDER,
+    )
     revised = strip_video_brand_names(revised)
     revised = re.sub(r"\s+", " ", revised).strip()
     words = narration_word_count(revised)
@@ -3364,6 +3402,25 @@ Use multiple sources. Clearly distinguish facts from analysis. Do not invent inf
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 {style_directive}
 """
+    def valid_package_candidate(candidate):
+        try:
+            value = parse_model_json(candidate)
+            title = str(value.get("title") or "").strip()
+            description = str(value.get("description") or "").strip()
+            tags = value.get("tags") or []
+            narration = strip_video_brand_names(value.get("narration") or "")
+            if isinstance(tags, str):
+                tags = [part.strip() for part in tags.split(",") if part.strip()]
+            return bool(
+                title
+                and description
+                and isinstance(tags, list)
+                and tags
+                and narration_word_count(narration) >= 200
+            )
+        except Exception:
+            return False
+
     manus_result = None
     manus_client = None
     if manus_pool.ManusPool.is_configured():
@@ -3407,9 +3464,9 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             )
             if not _has_text_provider_configured():
                 raise
-            raw = _generate_text(prompt, system, model)
+            raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
     else:
-        raw = _generate_text(prompt, system, model)
+        raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))
     words=narration_word_count(narration)
