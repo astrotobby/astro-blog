@@ -1982,6 +1982,16 @@ def _contextual_fallback_queries(meta, context_title=""):
             "elevator maintenance",
             "elevator machine room",
         ])
+    if any(term in context for term in (
+        "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
+    )):
+        queries.extend([
+            "award ceremony trophy presentation",
+            "award show audience applause",
+            "winner accepting trophy on stage",
+            "film festival red carpet arrivals",
+            "trophy close up on awards stage",
+        ])
     if "bafta" in context:
         queries.extend([
             "British Academy Film Awards",
@@ -2000,16 +2010,6 @@ def _contextual_fallback_queries(meta, context_title=""):
             "film awards ceremony",
             "movie production film camera set",
             "cinema red carpet trophy",
-        ])
-    if any(term in context for term in (
-        "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
-    )):
-        queries.extend([
-            "award ceremony trophy presentation",
-            "award show audience applause",
-            "winner accepting trophy on stage",
-            "film festival red carpet arrivals",
-            "trophy close up on awards stage",
         ])
     if any(term in context for term in (
         "music", "singer", "album", "record label", "concert", "artist", "grammy",
