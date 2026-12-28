@@ -1517,7 +1517,7 @@ class FailedJobStateTests(unittest.TestCase):
         self.assertEqual(job["attempt_count"], 1)
         self.assertIsNotNone(job["failure"]["retry_after"])
 
-    def test_second_failure_exhausts_automatic_retry_budget(self):
+    def test_second_failure_keeps_bounded_automatic_retries_available(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
             "digital_nomad", "18:00",
@@ -1540,13 +1540,45 @@ class FailedJobStateTests(unittest.TestCase):
             ):
                 updated = pipeline.mark_job_failed(
                     "digital_nomad", "18:00", target_date, False,
-                    RuntimeError("provider failure on final automatic attempt"),
+                    RuntimeError("provider failure on second attempt"),
                 )
             job = json.loads(path.read_text(encoding="utf-8"))["jobs"][key]
         self.assertTrue(updated)
         self.assertEqual(job["status"], "failed")
         self.assertEqual(job["attempt_count"], 2)
+        self.assertIsNotNone(job["failure"]["retry_after"])
+
+    def test_fourth_failure_exhausts_automatic_retry_budget(self):
+        target_date = "2099-11-29"
+        key = pipeline.make_job_id(
+            "digital_nomad", "18:00",
+            pipeline.publish_time("digital_nomad", "18:00", target_date),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            path.write_text(json.dumps({
+                "schema": 1,
+                "jobs": {key: {
+                    "job_id": key,
+                    "status": "researching",
+                    "attempt_count": 4,
+                }},
+                "recent_topics": [],
+            }), encoding="utf-8")
+            with (
+                patch.object(pipeline, "ledger_path", return_value=path),
+                patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+            ):
+                updated = pipeline.mark_job_failed(
+                    "digital_nomad", "18:00", target_date, False,
+                    RuntimeError("provider failure on final automatic attempt"),
+                )
+            job = json.loads(path.read_text(encoding="utf-8"))["jobs"][key]
+        self.assertTrue(updated)
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["attempt_count"], 4)
         self.assertIsNone(job["failure"]["retry_after"])
+        self.assertEqual(pipeline.LONGFORM_MAX_AUTOMATIC_ATTEMPTS, 4)
 
     def test_ambiguous_upload_state_is_not_marked_failed(self):
         target_date = "2099-11-29"
