@@ -1534,6 +1534,22 @@ def _generate_with_free_opencode(prompt, system=""):
             )
             if result.returncode:
                 detail=(result.stderr or result.stdout or "no CLI error details")[-500:]
+                normalized_detail = re.sub(r"\\s+", " ", detail).casefold()
+                if any(marker in normalized_detail for marker in (
+                    "free usage limit reached",
+                    "usage limit reached",
+                    "quota exceeded",
+                    "quota exhausted",
+                    "rate limit exceeded",
+                    "too many requests",
+                    "http 429",
+                    "insufficient credits",
+                )):
+                    log(
+                        f"OpenCode free provider quota is exhausted for this account; "
+                        f"skipping the remaining model aliases instead of repeating the same failed request ({opencode_model})."
+                    )
+                    return ""
                 log(f"OpenCode free model {opencode_model} failed: {detail}")
                 continue
             output=(result.stdout or "").strip()
