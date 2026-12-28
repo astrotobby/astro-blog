@@ -2,8 +2,7 @@
 title: "Anthropic Restricts AI Research Models and Warns of Rapid 2027 Progress"
 description: "Anthropic restricted Claude from conducting AI research and warned of rapid technological progress, sparking intense industry backlash."
 pubDate: 2026-12-28
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic artificial intelligence safety"
+image: "https://images.pexels.com/photos/5474035/pexels-photo-5474035.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, anthropic, llm, policy]
 author: "Astro Tobby"
 ---
