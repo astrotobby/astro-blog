@@ -84,6 +84,10 @@ OPENVERSE_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _search_cache = None
 _coverr_key_cursor = 0
 _coverr_blocked_key_fingerprints = set()
+# Authentication and quota failures are cached for this render so one bad
+# provider cannot consume the per-scene time budget on every subsequent query.
+_pexels_blocked_key_fingerprints = set()
+_pixabay_blocked_key_fingerprints = set()
 _coverr_request_counts = {}
 # Empty searches are memoized only for the current render process. They are
 # deliberately not persisted: a later run must be able to retry a provider
@@ -769,6 +773,10 @@ def _pexels_video_search(query, target_w, target_h):
     if cached is not None:
         log(f"Pexels cache hit for {query!r}")
         return cached
+    key_fingerprint = hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()
+    if key_fingerprint in _pexels_blocked_key_fingerprints:
+        log("Pexels is disabled for the rest of this render after an authentication/rate-limit response")
+        return []
     url = "https://api.pexels.com/v1/videos/search"
     try:
         response = requests.get(
@@ -778,6 +786,8 @@ def _pexels_video_search(query, target_w, target_h):
             timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
         )
         if response.status_code != 200:
+            if response.status_code in {401, 403, 429}:
+                _pexels_blocked_key_fingerprints.add(key_fingerprint)
             log(f"Pexels search returned HTTP {response.status_code} for {query!r}")
             return []
         candidates = []
@@ -1044,6 +1054,10 @@ def _pixabay_video_search(query, target_w, target_h):
     if cached is not None:
         log(f"Pixabay cache hit for {query!r}")
         return cached
+    key_fingerprint = hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()
+    if key_fingerprint in _pixabay_blocked_key_fingerprints:
+        log("Pixabay is disabled for the rest of this render after an authentication/rate-limit response")
+        return []
     try:
         response = requests.get(
             "https://pixabay.com/api/videos/",
@@ -1051,6 +1065,8 @@ def _pixabay_video_search(query, target_w, target_h):
             timeout=FOOTAGE_SEARCH_TIMEOUT_SECONDS,
         )
         if response.status_code != 200:
+            if response.status_code in {401, 403, 429}:
+                _pixabay_blocked_key_fingerprints.add(key_fingerprint)
             log(f"Pixabay search returned HTTP {response.status_code} for {query!r}")
             return []
         candidates = []
@@ -1133,6 +1149,34 @@ def _download_candidate(candidate, destination: Path, timeout_seconds=None) -> b
     except Exception as exc:
         log(f"clip download failed for {candidate.get('id')}: {exc}")
         return False
+
+
+def _interleave_video_candidates(candidates):
+    """Give every configured footage provider a download attempt before one can starve the rest.
+
+    Candidate scores still determine ordering within each provider. The round-robin
+    order preserves Coverr as primary, then Pexels, Pixabay and licensed Commons video.
+    """
+    preferred = ("coverr", "pexels", "pixabay", "wikimedia commons video")
+    buckets = {}
+    for candidate in candidates:
+        provider = str(candidate.get("provider") or "unknown").strip().casefold()
+        buckets.setdefault(provider, []).append(candidate)
+
+    provider_order = list(preferred) + sorted(
+        provider for provider in buckets if provider not in preferred
+    )
+    ordered = []
+    while True:
+        added = False
+        for provider in provider_order:
+            bucket = buckets.get(provider) or []
+            if bucket:
+                ordered.append(bucket.pop(0))
+                added = True
+        if not added:
+            break
+    return ordered
 
 
 def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creators,
@@ -1234,6 +1278,9 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 unique_candidates[candidate_id] = candidate
         candidates = list(unique_candidates.values())
         candidates.sort(key=lambda item: item.get("score") or 0, reverse=True)
+        # Never let a prolific but broken provider occupy all eight download
+        # attempts. Interleave providers while retaining each provider's ranking.
+        candidates = _interleave_video_candidates(candidates)
         # Prefer a fresh contributor and a clip not used by the last several posts.
         # If the providers return too few candidates, the second pass relaxes only
         # the recency/contributor constraints, while still preventing same-scene reuse.
