@@ -466,6 +466,29 @@ class FootageBriefTests(unittest.TestCase):
             ["computer", "electronics", "computer hardware", "robotics", "semiconductor"],
         )
 
+    def test_explicit_software_engineering_scenes_get_expanded_queries(self):
+        title = "Inside Adalat AI: How Code Is Clearing India's 50 Million Case Backlog"
+        meta = {
+            "broll": "software developer writing code at workstation with multiple monitors",
+            "fallback": "programmer testing a legal case management application",
+        }
+        stock = generate_video._contextual_fallback_queries(meta, title)
+        self.assertEqual(stock[:8], [
+            "software developer coding",
+            "computer programmer working",
+            "computer workstation monitors",
+            "software engineering office",
+            "computer monitor programming",
+            "robotics laboratory",
+            "technology office workers",
+            "electronics engineering lab",
+        ])
+        commons = generate_video._commons_video_search_queries(meta, title)
+        self.assertEqual(
+            commons,
+            ["computer", "programming", "robotics", "electronics", "artificial intelligence"],
+        )
+
     def test_wearable_scene_uses_smart_glasses_and_ar_footage_queries(self):
         title = "Meta's Smart Glasses Sales Are Banned in the Netherlands"
         meta = {
