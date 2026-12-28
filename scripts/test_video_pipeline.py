@@ -442,6 +442,54 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(commons.call_count, 2)
         self.assertEqual(commons.call_args_list[1].args[1]["broll"], "server rack aisle")
 
+    def test_microchip_scene_uses_broader_licensed_technology_fallbacks(self):
+        title = "Meta's Smart Glasses Sales Are Banned in the Netherlands"
+        meta = {
+            "broll": "computer microchip macro over-the-shoulder action, hands interacting with technology",
+            "fallback": "software developer laptop over-the-shoulder action, hands interacting with technology",
+        }
+        queries = generate_video._contextual_fallback_queries(meta, title)
+        self.assertEqual(queries[:8], [
+            "microchip manufacturing",
+            "semiconductor wafer production",
+            "circuit board assembly",
+            "electronics engineer working",
+            "computer hardware components",
+            "electronics factory production",
+            "microprocessor close up",
+            "computer chip factory",
+        ])
+
+        commons = generate_video._commons_video_search_queries(meta, title)
+        self.assertEqual(
+            commons,
+            ["computer", "electronics", "computer hardware", "robotics", "semiconductor"],
+        )
+
+    def test_wearable_scene_uses_smart_glasses_and_ar_footage_queries(self):
+        title = "Meta's Smart Glasses Sales Are Banned in the Netherlands"
+        meta = {
+            "broll": "person wearing smart glasses close-up camera recording activity",
+            "fallback": "wearable camera technology over-the-shoulder action",
+        }
+        queries = generate_video._contextual_fallback_queries(meta, title)
+        self.assertEqual(queries[:8], [
+            "smart glasses wearable technology",
+            "person wearing smart glasses",
+            "augmented reality glasses",
+            "wearable camera technology",
+            "camera glasses close up",
+            "electronics testing wearable devices",
+            "wearable technology development",
+            "smart glasses camera lens",
+        ])
+
+        commons = generate_video._commons_video_search_queries(meta, title)
+        self.assertEqual(
+            commons,
+            ["smart glasses", "wearable technology", "augmented reality", "camera", "virtual reality"],
+        )
+
     def test_weak_transaction_mention_does_not_misclassify_story_as_finance(self):
         post = {
             "title": "A Museum Opens a New Public Gallery",
