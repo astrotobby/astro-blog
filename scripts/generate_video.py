@@ -56,7 +56,7 @@ ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
 FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS = 18
-FOOTAGE_SCENE_BUDGET_SECONDS = 55
+FOOTAGE_SCENE_BUDGET_SECONDS = 65
 FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
@@ -1117,10 +1117,11 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     destination = OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
-    # Reserve time for the keyless licensed Commons last-resort search. Without
-    # this reserve, multiple stock searches/download attempts can consume the
-    # entire scene budget before Commons gets a chance to run.
-    commons_reserve = WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 2
+    # Reserve enough time for two distinct keyless Commons rescue searches.
+    # The scene budget is slightly longer so the stock-search window remains
+    # approximately unchanged while Commons gets a real synonym fallback.
+    commons_search_slots = 2
+    commons_reserve = (WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS * commons_search_slots) + 2
     stock_deadline = deadline - commons_reserve
     scene_queries = [
         query for query in (meta.get("broll"), meta.get("fallback")) if query
@@ -1318,7 +1319,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     # a high raw candidate count must not suppress the licensed Commons video
     # search. Run it only after the stock candidates fail their download/motion
     # checks, and only when the scene budget leaves time for a bounded search.
-    for commons_query in dict.fromkeys(queries):
+    commons_queries = _commons_video_search_queries(meta, context_title)
+    for commons_query in commons_queries:
         if deadline - time.monotonic() < WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 1:
             break
         commons_candidates = _wikimedia_commons_video_search(
@@ -2042,6 +2044,74 @@ def _contextual_fallback_queries(meta, context_title=""):
         if query.lower() not in {value.lower() for value in unique}:
             unique.append(query)
     return unique[:3]
+
+
+
+def _commons_video_search_queries(meta, context_title=""):
+    """Return up to two concise, scene-relevant Commons video searches.
+
+    Commons search treats long scene prompts as a narrow full-text query. The
+    final rescue path therefore uses the actual subject plus one useful synonym,
+    rather than repeating the same verbose prompt that already failed elsewhere.
+    """
+    context = " ".join(
+        str(value or "")
+        for value in (
+            context_title,
+            meta.get("topic_context"),
+            meta.get("broll"),
+            meta.get("fallback"),
+        )
+    ).casefold()
+
+    if any(term in context for term in ("costume", "wardrobe", "dressmaker", "tailor")):
+        candidates = ["costume", "wardrobe"]
+    elif any(term in context for term in (
+        "elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway",
+    )):
+        candidates = ["elevator", "lift"]
+    elif any(term in context for term in (
+        "data center", "data centre", "server room", "server rack", "nvidia", "semiconductor",
+    )):
+        candidates = ["server room", "data center"]
+    elif any(term in context for term in (
+        "gold", "bullion", "precious metal", "safe haven",
+    )):
+        candidates = ["gold bullion", "gold bars"]
+    elif any(term in context for term in (
+        "red cross", "federal building", "federal property", "courthouse", "government property",
+    )):
+        candidates = ["courthouse", "federal building"]
+    elif any(term in context for term in (
+        "music", "singer", "concert", "grammy", "recording studio",
+    )):
+        candidates = ["concert", "recording studio"]
+    elif any(term in context for term in (
+        "collaboration", "office workers", "workforce", "employees", "team meeting", "layoffs",
+    )):
+        candidates = ["office workers", "team meeting"]
+    elif any(term in context for term in (
+        "film", "movie", "cinema", "actor", "director", "red carpet", "awards", "animation",
+    )):
+        candidates = ["film crew", "cinematographer"]
+    else:
+        # Preserve source order so the first query is the scene's actual subject,
+        # not an arbitrary member of a set or a descriptive camera direction.
+        candidates = []
+        for value in (meta.get("broll"), meta.get("fallback"), meta.get("topic_context"), context_title):
+            for token in re.findall(r"[a-z0-9]+", str(value or "").casefold()):
+                if len(token) < 3 or token in _COVERR_QUERY_NOISE:
+                    continue
+                if token not in candidates:
+                    candidates.append(token)
+                if len(candidates) >= 2:
+                    break
+            if len(candidates) >= 2:
+                break
+
+    return list(dict.fromkeys(
+        " ".join(str(query).split()).strip() for query in candidates if str(query).strip()
+    ))[:2]
 
 
 def _visual_run_identity() -> str:
