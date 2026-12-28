@@ -790,6 +790,63 @@ class FootageBriefTests(unittest.TestCase):
             [call.args[0] for call in coverr_search.call_args_list],
         )
 
+
+    def test_commons_video_rescue_uses_short_subject_synonyms_and_keeps_motion_gate(self):
+        candidate = {
+            "id": "wikimedia-commons-video:wardrobe-clip",
+            "provider": "Wikimedia Commons Video",
+            "creator": "Wardrobe crew",
+            "score": 0.9,
+            "url": "https://commons.wikimedia.org/example/wardrobe.webm",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Wardrobe_preparation.webm",
+            "title": "Wardrobe preparation.webm",
+            "license": "cc0",
+            "license_version": "CC0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        }
+        searched = []
+
+        def fake_commons_search(query, *_args, **_kwargs):
+            searched.append(query)
+            return [candidate] if query == "wardrobe" else []
+
+        def fake_download(_candidate, destination, _timeout):
+            Path(destination).write_bytes(b"moving-real-world-video" * 256)
+            return True
+
+        meta = {
+            "broll": "costume designer preparing wardrobe backstage over-the-shoulder action",
+            "fallback": "film production set with camera crew",
+        }
+        self.assertEqual(
+            generate_video._commons_video_search_queries(meta, "film awards documentary"),
+            ["costume", "wardrobe"],
+        )
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=[]),
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search",
+                             side_effect=fake_commons_search),
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(generate_video, "_video_motion_score", return_value=3.5),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    70, meta, 1920, 1080, set(), set(), set(), "horizontal",
+                    context_title="film awards documentary",
+                )
+
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], candidate["id"])
+        self.assertEqual(provenance["motion_score"], 3.5)
+        self.assertEqual(searched[-2:], ["costume", "wardrobe"])
+
     def test_coverr_uses_unique_cached_candidates_after_both_keys_are_blocked(self):
         keys = {"COVERR_API_KEY": "coverr-blocked-one", "COVERR_API_KEY_2": "coverr-blocked-two"}
         blocked = {
