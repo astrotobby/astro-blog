@@ -942,6 +942,26 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("award ceremony trophy presentation", queries)
         self.assertIn("award show audience applause", queries)
 
+    def test_government_architecture_fallbacks_broaden_to_stock_friendly_queries(self):
+        meta = {
+            "broll": "historic landmark building restoration",
+            "fallback": "federal property government building exterior",
+        }
+        title = "US Precision Strike on Cuba Raises Questions About War and Authority"
+        queries = generate_video._contextual_fallback_queries(meta, title)
+        self.assertEqual(queries[:5], [
+            "government building exterior",
+            "courthouse exterior",
+            "city hall exterior",
+            "public building exterior",
+            "office building exterior",
+        ])
+        self.assertIn("United States Capitol building exterior", queries)
+        self.assertLessEqual(len(queries), 9)
+
+        commons = generate_video._commons_video_search_queries(meta, title)
+        self.assertEqual(commons, ["city hall", "government building"])
+
     def test_commons_video_search_prefers_trophy_scene_over_generic_film_crew(self):
         queries = generate_video._commons_video_search_queries(
             {
