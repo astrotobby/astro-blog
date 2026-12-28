@@ -957,10 +957,32 @@ class FootageBriefTests(unittest.TestCase):
             "office building exterior",
         ])
         self.assertIn("United States Capitol building exterior", queries)
-        self.assertLessEqual(len(queries), 9)
+        self.assertLessEqual(len(queries), 16)
 
         commons = generate_video._commons_video_search_queries(meta, title)
-        self.assertEqual(commons, ["city hall", "government building"])
+        self.assertEqual(
+            commons,
+            ["government building", "courtroom", "parliament", "municipal council", "public office"],
+        )
+
+    def test_government_records_and_maps_expand_to_relevant_stock_and_commons_searches(self):
+        meta = {
+            "broll": "government property records and maps over-the-shoulder action",
+            "fallback": "historic federal building Washington DC exterior",
+        }
+        title = "Federal Property Records and Government Authority"
+        stock_queries = generate_video._contextual_fallback_queries(meta, title)
+        self.assertIn("public records office", stock_queries)
+        self.assertIn("property records documents", stock_queries)
+        self.assertIn("land registry maps", stock_queries)
+        self.assertIn("courtroom legal hearing", stock_queries)
+        self.assertLessEqual(len(stock_queries), 16)
+
+        commons_queries = generate_video._commons_video_search_queries(meta, title)
+        self.assertEqual(
+            commons_queries,
+            ["public records", "land registry", "government office", "courtroom", "parliament"],
+        )
 
     def test_commons_video_search_prefers_trophy_scene_over_generic_film_crew(self):
         queries = generate_video._commons_video_search_queries(
@@ -2579,7 +2601,7 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     RuntimeError,
-                    "failed after 3 attempts: RuntimeError: HTTP 403",
+                    "failed after 5 attempts: RuntimeError: HTTP 403",
                 ):
                     generate_video._make_voice_fallback("A short test narration.", cfg)
             gtts.assert_not_called()

@@ -44,7 +44,7 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         self.assertIn("SECOND ATTEMPT", generate.call_args_list[2].args[0])
         self.assertIn("CURRENT CANDIDATE (1468 words)", generate.call_args_list[2].args[0])
 
-    def test_second_repair_does_not_lower_the_hard_word_count_gate(self):
+    def test_near_minimum_repair_gets_a_source_grounded_continuation(self):
         with (
             patch.object(
                 longform_pipeline, "_generate_text",
@@ -52,6 +52,35 @@ class LongformNarrativeRepairTests(unittest.TestCase):
                     narration_with_words(1400),
                     narration_with_words(1468),
                     narration_with_words(1499),
+                    narration_with_words(120),
+                ],
+            ) as generate,
+            patch.object(longform_pipeline, "env", return_value=""),
+        ):
+            narration, count = longform_pipeline.improve_narrative_engagement(
+                "previous narration",
+                "A verified story",
+                self.sources,
+                ["Improve the progression"],
+                "test-model",
+                "test-system",
+            )
+
+        self.assertEqual(count, 1619)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1619)
+        self.assertEqual(generate.call_count, 4)
+        self.assertIn("Return only the additional spoken narration", generate.call_args_list[3].args[0])
+        self.assertIn("VERIFIED SOURCE BUNDLE", generate.call_args_list[3].args[0])
+
+    def test_short_continuation_does_not_lower_the_hard_word_count_gate(self):
+        with (
+            patch.object(
+                longform_pipeline, "_generate_text",
+                side_effect=[
+                    narration_with_words(1400),
+                    narration_with_words(1468),
+                    narration_with_words(1499),
+                    "",
                 ],
             ),
             patch.object(longform_pipeline, "env", return_value=""),
