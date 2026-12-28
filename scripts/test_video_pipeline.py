@@ -455,8 +455,8 @@ class FootageBriefTests(unittest.TestCase):
 
     def test_cooling_scene_beat_drives_stock_and_commons_video_searches(self):
         meta = {
-            "broll": "programmer typing code close up over-the-shoulder action, hands interacting with technology",
-            "fallback": "software developer laptop over-the-shoulder action, hands interacting with technology",
+            "broll": "data center cooling",
+            "fallback": "industrial refrigeration technician",
             "beat": (
                 "These systems are not just engineering marvels; they are economic lifelines, "
                 "ensuring processing power remains available."
