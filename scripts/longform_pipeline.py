@@ -2465,7 +2465,7 @@ def _generate_text(
 
     detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
     raise RuntimeError(
-        "All configured long-form script-generation providers were exhausted; "
+        "All configured long-form script-generation providers were exhausted under the zero-cost policy; "
         "every candidate either failed or violated the current stage's output contract. "
         f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
         "credit budgets and the latest provider availability. The source package was not "
