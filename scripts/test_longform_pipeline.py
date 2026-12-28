@@ -311,6 +311,52 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(package["title"], "A source-grounded technology story")
         generate.assert_called_once()
 
+    def test_free_gateway_honours_retry_after_on_http_429(self):
+        rate_limited = pipeline.requests.Response()
+        rate_limited.status_code = 429
+        rate_limited.headers["Retry-After"] = "3"
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "model": "qwen/qwen3.8-omni-flash:free",
+                "choices": [{"message": {"content": "Recovered free response"}}],
+                "usage": {"total_tokens": 120},
+            },
+        )
+        with patch.object(pipeline.requests, "post", side_effect=[rate_limited, success]) as post:
+            with patch.object(pipeline.time_module, "sleep") as sleep:
+                output = pipeline._compatible_gateway_generate(
+                    "xKiro",
+                    "https://api.xkiro.com/v1",
+                    "test-key",
+                    ["qwen/qwen3.8-omni-flash:free"],
+                    "prompt",
+                    "system",
+                )
+        self.assertEqual(output, "Recovered free response")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(3.0)
+
+    def test_free_gateway_stops_after_provider_wide_rate_limit(self):
+        first = pipeline.requests.Response()
+        first.status_code = 429
+        second = pipeline.requests.Response()
+        second.status_code = 429
+        with patch.object(pipeline.requests, "post", side_effect=[first, second]) as post:
+            with patch.object(pipeline.time_module, "sleep") as sleep:
+                output = pipeline._compatible_gateway_generate(
+                    "xKiro",
+                    "https://api.xkiro.com/v1",
+                    "test-key",
+                    ["model-a:free", "model-b:free", "model-c:free"],
+                    "prompt",
+                    "system",
+                )
+        self.assertEqual(output, "")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(sleep.call_args.args[0], 15.0)
+
     def test_openrouter_alone_satisfies_initial_text_provider_guard(self):
         values = {"OPENROUTER_API_KEY": "test-openrouter-key"}
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
