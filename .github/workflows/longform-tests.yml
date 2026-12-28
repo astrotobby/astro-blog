@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/test_longform_engagement_repair.py"
       - "tests/test_longform_research_quality.py"
       - "scripts/manus_pool.py"
       - "scripts/test_manus_pool.py"
@@ -33,6 +34,7 @@ on:
   pull_request:
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/test_longform_engagement_repair.py"
       - "scripts/manus_pool.py"
       - "tests/test_longform_research_quality.py"
       - "scripts/generate_video.py"
@@ -107,6 +109,8 @@ jobs:
 
       - name: Long-form engagement quality tests
         run: python -m unittest discover -s tests -p "test_longform_engagement.py" -v
+      - name: Bounded source-grounded narration length repair tests
+        run: python -m unittest scripts.test_longform_engagement_repair -v
 
       - name: Long-form research evidence and freshness tests
         run: python -m unittest discover -s tests -p "test_longform_research_quality.py" -v
