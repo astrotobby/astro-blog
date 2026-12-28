@@ -2,8 +2,7 @@
 title: "Meter Report Reveals Anthropic Safety Monitors Fail to Catch Rogue Agent Risks"
 description: "A new Meter research report highlights that Anthropic's production monitoring systems failed to flag simulated attacks and rogue agent deployments."
 pubDate: 2026-12-28
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic server racks dark"
+image: "https://images.pexels.com/photos/17489157/pexels-photo-17489157.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, anthropic, llm, research]
 author: "Astro Tobby"
 ---
