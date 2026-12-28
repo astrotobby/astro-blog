@@ -52,6 +52,8 @@ VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0
 # Require obvious scene movement; tiny compression/camera drift is not enough.
 MIN_VISIBLE_MOTION_SCORE = 2.0
 VISUAL_SELECTION_ATTEMPTS = 5
+EDGE_TTS_MAX_ATTEMPTS = 3
+EDGE_TTS_RETRY_DELAYS_SECONDS = (2, 5)
 ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
@@ -677,20 +679,41 @@ def _make_voice_fallback(narration, cfg, tag=""):
     out.unlink(missing_ok=True)
     word_timings = None
     provider = "edge-tts"
-    try:
-        word_timings = asyncio.run(_tts(
-            narration, voice_cfg["name"], voice_cfg["rate"], voice_cfg["pitch"], out
-        ))
-        if not out.exists() or out.stat().st_size < 1024:
-            raise RuntimeError("edge-tts produced no usable audio")
-    except Exception as exc:
+    edge_error = None
+    for attempt in range(1, EDGE_TTS_MAX_ATTEMPTS + 1):
         out.unlink(missing_ok=True)
+        try:
+            word_timings = asyncio.run(_tts(
+                narration, voice_cfg["name"], voice_cfg["rate"], voice_cfg["pitch"], out
+            ))
+            if not out.exists() or out.stat().st_size < 1024:
+                raise RuntimeError("edge-tts produced no usable audio")
+            edge_error = None
+            break
+        except Exception as exc:
+            edge_error = exc
+            out.unlink(missing_ok=True)
+            log(
+                f"Edge TTS attempt {attempt}/{EDGE_TTS_MAX_ATTEMPTS} failed "
+                f"({type(exc).__name__}: {str(exc)[:240]})"
+            )
+            if attempt < EDGE_TTS_MAX_ATTEMPTS:
+                delay = EDGE_TTS_RETRY_DELAYS_SECONDS[min(
+                    attempt - 1, len(EDGE_TTS_RETRY_DELAYS_SECONDS) - 1
+                )]
+                time.sleep(delay)
+
+    if edge_error is not None:
         if male_voice_required:
             raise RuntimeError(
-                "Required male Edge TTS narrator (en-US-AndrewNeural) failed; "
-                "refusing to substitute an unverified voice."
-            ) from exc
-        log(f"edge-tts failed ({type(exc).__name__}: {str(exc)[:180]}); falling back to gTTS")
+                "Required male Edge TTS narrator (en-US-AndrewNeural) failed after "
+                f"{EDGE_TTS_MAX_ATTEMPTS} attempts: {type(edge_error).__name__}: "
+                f"{str(edge_error)[:300]}; refusing to substitute an unverified voice."
+            ) from edge_error
+        log(
+            f"edge-tts failed after {EDGE_TTS_MAX_ATTEMPTS} attempts "
+            f"({type(edge_error).__name__}: {str(edge_error)[:180]}); falling back to gTTS"
+        )
         _gtts_fallback(narration, out)
         word_timings = None
         provider = "gTTS"
