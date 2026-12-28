@@ -45,6 +45,17 @@ LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 4
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
 ANTHROPIC_REQUEST_TIMEOUT = 120
 
+# Keep the reviewer/editor independent from the first draft provider whenever possible.
+# If a route is unavailable, the coordinator continues through every configured adapter.
+SCRIPT_REVIEW_PROVIDER_ORDER = (
+    "Manus", "OpenRouter", "Experiential Labs", "xKiro", "OpenCode",
+    "FreeLLMAPI", "ContentStudio AI Studio", "Groq", "Claude Code OAuth", "Anthropic API",
+)
+SCRIPT_REVISION_PROVIDER_ORDER = (
+    "Manus", "xKiro", "Experiential Labs", "FreeLLMAPI", "OpenRouter",
+    "OpenCode", "ContentStudio AI Studio", "Groq", "Claude Code OAuth", "Anthropic API",
+)
+
 
 def freellmapi_request_timeout():
     """Read the queue-aware FreeLLMAPI read timeout (seconds), bounded to 1-15m."""
@@ -1523,6 +1534,22 @@ def _generate_with_free_opencode(prompt, system=""):
             )
             if result.returncode:
                 detail=(result.stderr or result.stdout or "no CLI error details")[-500:]
+                normalized_detail = re.sub(r"\\s+", " ", detail).casefold()
+                if any(marker in normalized_detail for marker in (
+                    "free usage limit reached",
+                    "usage limit reached",
+                    "quota exceeded",
+                    "quota exhausted",
+                    "rate limit exceeded",
+                    "too many requests",
+                    "http 429",
+                    "insufficient credits",
+                )):
+                    log(
+                        f"OpenCode free provider quota is exhausted for this account; "
+                        f"skipping the remaining model aliases instead of repeating the same failed request ({opencode_model})."
+                    )
+                    return ""
                 log(f"OpenCode free model {opencode_model} failed: {detail}")
                 continue
             output=(result.stdout or "").strip()
@@ -2197,12 +2224,35 @@ def _generate_with_anthropic_api(prompt, system, model):
         return ""
 
 
-def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primary unavailable"):
-    """Try every configured script provider in a deterministic, cost-aware order.
+def _provider_output_usable(output, validator=None, provider="provider"):
+    """Reject empty or structurally invalid completions before a provider wins the stage."""
+    if not str(output or "").strip():
+        return False
+    if validator is None:
+        return True
+    try:
+        accepted = bool(validator(str(output)))
+    except Exception as exc:
+        log(f"{provider} output validation raised {type(exc).__name__}; trying another provider.")
+        return False
+    if not accepted:
+        log(f"{provider} returned text, but it failed this stage's output contract; trying another provider.")
+    return accepted
 
-    Free routes are exhausted first. Credit-metered/paid routes are opt-in and sit
-    after the free routes. Each provider is isolated so one malformed response,
-    timeout, quota error or adapter exception cannot abort the remaining chain.
+
+def _generate_with_configured_fallbacks(
+    prompt,
+    system,
+    model,
+    *,
+    reason="primary unavailable",
+    validator=None,
+    provider_order=None,
+):
+    """Try every configured script provider; only a stage-valid answer ends the chain.
+
+    Free routes run before credit-metered routes. A caller can request a distinct
+    editorial/revision order so the same model does not write and grade its own work.
     """
     providers = [
         ("Manus", lambda: _generate_with_manus_fallback(
@@ -2230,6 +2280,16 @@ def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primar
             prompt, system, model
         )),
     ]
+    if provider_order:
+        by_label = {label: generate for label, generate in providers}
+        ordered = []
+        for label in provider_order:
+            generate = by_label.pop(str(label), None)
+            if generate is not None:
+                ordered.append((str(label), generate))
+        ordered.extend((label, generate) for label, generate in providers if label in by_label)
+        providers = ordered
+
     attempted = []
     for label, generate in providers:
         try:
@@ -2238,20 +2298,32 @@ def _generate_with_configured_fallbacks(prompt, system, model, *, reason="primar
             log(f"{label} provider raised {type(exc).__name__}; continuing to the next configured provider.")
             attempted.append(label + ":error")
             continue
-        if output:
-            log(f"Script generation succeeded through {label} after {reason}.")
-            return output
-        attempted.append(label + ":unavailable")
+        if not output:
+            attempted.append(label + ":unavailable")
+            continue
+        if not _provider_output_usable(output, validator, label):
+            attempted.append(label + ":invalid")
+            continue
+        log(f"Script generation succeeded through {label} after {reason}.")
+        return output
     log("Script generation provider chain exhausted: " + ", ".join(attempted))
     return ""
 
 
-def _generate_text(prompt, system, model):
-    """Generate source-grounded text through Gemini, then every configured fallback.
+def _generate_text(
+    prompt,
+    system,
+    model,
+    *,
+    validator=None,
+    prefer_fallback=False,
+    provider_order=None,
+):
+    """Route a script stage through a coordinated pool and validate before accepting it.
 
-    Every Gemini error class cascades into the same provider chain. Free routes are
-    exhausted first; ContentStudio AI writing, Groq, Claude Code OAuth and Anthropic
-    are used only through their explicit configuration/credit controls.
+    Gemini is the normal first writer. Independent reviewer/revision stages can
+    prefer the remaining providers first, then fall back to Gemini if every other
+    configured route is exhausted. Empty or malformed text never blocks failover.
     """
     gemini_api_enabled = env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
     gemini_key = env("GEMINI_API_KEY") if gemini_api_enabled else ""
@@ -2261,14 +2333,16 @@ def _generate_text(prompt, system, model):
         gemini_key = ""
 
     gemini_errors = []
-    if gemini_key:
+
+    def generate_with_gemini():
+        if not gemini_key:
+            return ""
         fallback_config = env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
         fallback_models = [
             candidate for candidate in _free_gemini_model_ids(fallback_config)
             if candidate != primary
         ]
-        legacy_fallback = _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", ""))
-        for candidate in legacy_fallback:
+        for candidate in _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", "")):
             if candidate != primary and candidate not in fallback_models:
                 fallback_models.append(candidate)
         headers = {
@@ -2302,6 +2376,8 @@ def _generate_text(prompt, system, model):
                                 output_parts.append(str(part["text"]))
                     output = "\n".join(part for part in output_parts if part).strip()
                     if output:
+                        if not _provider_output_usable(output, validator, f"Gemini {model_id}"):
+                            raise RuntimeError(f"Gemini {model_id} output failed the requested stage contract")
                         log(f"Gemini completed generation via {model_id}.")
                         return output
                     prompt_feedback = payload.get("promptFeedback") or {}
@@ -2334,6 +2410,7 @@ def _generate_text(prompt, system, model):
             output = call_gemini(primary)
             if output:
                 return output
+            gemini_errors.append(f"{primary}:invalid-output")
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
@@ -2344,6 +2421,7 @@ def _generate_text(prompt, system, model):
                         output = call_gemini(fallback_model, attempts=GEMINI_FALLBACK_ATTEMPTS)
                         if output:
                             return output
+                        gemini_errors.append(f"{fallback_model}:invalid-output")
                     except Exception as fallback_error:
                         fallback_status = getattr(
                             getattr(fallback_error, "response", None), "status_code", None
@@ -2355,20 +2433,45 @@ def _generate_text(prompt, system, model):
                             f"Gemini fallback {fallback_model} failed "
                             f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
                         )
+        return ""
 
-    reason = "gemini-failure" if gemini_key else "gemini-unconfigured"
-    output = _generate_with_configured_fallbacks(
-        prompt, system, model, reason=reason
-    )
-    if output:
-        return output
+    def generate_from_fallbacks():
+        reason = "independent-editorial-stage" if prefer_fallback else (
+            "gemini-failure" if gemini_key else "gemini-unconfigured"
+        )
+        return _generate_with_configured_fallbacks(
+            prompt,
+            system,
+            model,
+            reason=reason,
+            validator=validator,
+            provider_order=provider_order,
+        )
+
+    if prefer_fallback:
+        output = generate_from_fallbacks()
+        if output:
+            return output
+        output = generate_with_gemini()
+        if output:
+            return output
+    else:
+        output = generate_with_gemini()
+        if output:
+            return output
+        output = generate_from_fallbacks()
+        if output:
+            return output
+
     detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
     raise RuntimeError(
-        "All configured long-form script-generation providers were exhausted; the zero-cost policy remains enforced unless a paid route is explicitly enabled. "
+        "All configured long-form script-generation providers were exhausted under the zero-cost policy; "
+        "every candidate either failed or violated the current stage's output contract. "
         f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
         "credit budgets and the latest provider availability. The source package was not "
         "weakened and no unsupported script was fabricated."
     )
+
 
 def narration_word_count(text):
     return len(re.findall(r"\b[\w'-]+\b", text))
@@ -2511,7 +2614,22 @@ Story: {story_title}
 Narration:
 {narration_text}
 """
-    raw = _generate_text(prompt, system, model)
+    def valid_scorecard(candidate):
+        data = parse_model_json(candidate)
+        for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
+            value = float(data.get(key))
+            if not 1 <= value <= 10:
+                return False
+        return True
+
+    raw = _generate_text(
+        prompt,
+        system,
+        model,
+        validator=valid_scorecard,
+        prefer_fallback=True,
+        provider_order=SCRIPT_REVIEW_PROVIDER_ORDER,
+    )
     data = parse_model_json(raw)
     scores = {}
     for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
@@ -2603,7 +2721,19 @@ PREVIOUS NARRATION (for factual continuity only; do not preserve its weak struct
 
 Return the complete revised narration only. Do not describe your plan or editorial process.
 """
-    revised = _generate_text(prompt, system, model)
+    def valid_revision(candidate):
+        cleaned = strip_video_brand_names(candidate)
+        word_count = narration_word_count(cleaned)
+        return 500 <= word_count <= MAX_LONGFORM_WORDS + 100
+
+    revised = _generate_text(
+        prompt,
+        system,
+        model,
+        validator=valid_revision,
+        prefer_fallback=True,
+        provider_order=SCRIPT_REVISION_PROVIDER_ORDER,
+    )
     revised = strip_video_brand_names(revised)
     revised = re.sub(r"\s+", " ", revised).strip()
     words = narration_word_count(revised)
@@ -3288,6 +3418,25 @@ Use multiple sources. Clearly distinguish facts from analysis. Do not invent inf
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 {style_directive}
 """
+    def valid_package_candidate(candidate):
+        try:
+            value = parse_model_json(candidate)
+            title = str(value.get("title") or "").strip()
+            description = str(value.get("description") or "").strip()
+            tags = value.get("tags") or []
+            narration = strip_video_brand_names(value.get("narration") or "")
+            if isinstance(tags, str):
+                tags = [part.strip() for part in tags.split(",") if part.strip()]
+            return bool(
+                title
+                and description
+                and isinstance(tags, list)
+                and tags
+                and narration_word_count(narration) >= 200
+            )
+        except Exception:
+            return False
+
     manus_result = None
     manus_client = None
     if manus_pool.ManusPool.is_configured():
@@ -3331,9 +3480,9 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             )
             if not _has_text_provider_configured():
                 raise
-            raw = _generate_text(prompt, system, model)
+            raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
     else:
-        raw = _generate_text(prompt, system, model)
+        raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))
     words=narration_word_count(narration)

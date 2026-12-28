@@ -30,6 +30,72 @@ class LLMJsonParsingTests(unittest.TestCase):
 
 
 class LLMAuthenticationTests(unittest.TestCase):
+    def test_invalid_gemini_output_falls_through_to_another_script_provider(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": "malformed package"}]}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response):
+                with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
+                    with patch.object(pipeline, "_generate_with_experiential_labs", return_value="usable package") as experiential:
+                        with patch.object(pipeline, "_generate_with_xkiro") as xkiro:
+                            output = pipeline._generate_text(
+                                "prompt",
+                                "system",
+                                "unused",
+                                validator=lambda candidate: candidate == "usable package",
+                            )
+        self.assertEqual(output, "usable package")
+        experiential.assert_called_once()
+        xkiro.assert_not_called()
+
+    def test_independent_editorial_stage_prefers_another_provider_before_gemini(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_with_manus_fallback", return_value=""):
+                with patch.object(pipeline, "_generate_with_openrouter", return_value="independent review") as openrouter:
+                    with patch.object(pipeline.requests, "post") as gemini:
+                        output = pipeline._generate_text(
+                            "review prompt",
+                            "system",
+                            "unused",
+                            validator=lambda candidate: candidate == "independent review",
+                            prefer_fallback=True,
+                            provider_order=("Manus", "OpenRouter"),
+                        )
+        self.assertEqual(output, "independent review")
+        openrouter.assert_called_once()
+        gemini.assert_not_called()
+
+    def test_invalid_fallback_provider_output_does_not_block_next_provider(self):
+        values = {
+            "GEMINI_API_KEY": "",
+            "ALLOW_GEMINI_API": "false",
+        }
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline, "_generate_with_manus_fallback", return_value="not JSON"):
+                with patch.object(pipeline, "_generate_with_openrouter", return_value="valid JSON") as openrouter:
+                    output = pipeline._generate_text(
+                        "prompt",
+                        "system",
+                        "unused",
+                        validator=lambda candidate: candidate == "valid JSON",
+                    )
+        self.assertEqual(output, "valid JSON")
+        openrouter.assert_called_once()
+
     def test_gemini_generate_content_uses_secret_header_and_extracts_model_text(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
@@ -2629,18 +2695,35 @@ class LLMGatewayFallbackTests(unittest.TestCase):
             "script prompt", "system", purpose="long-form script"
         )
 
-    def test_opencode_attempts_all_ten_allowlisted_free_models(self):
+    def test_opencode_stops_after_account_wide_free_quota_exhaustion(self):
         values = {
             "OPENCODE_API_KEY": "test-opencode-key",
             "OPENCODE_FALLBACK_MODELS": ",".join(sorted(pipeline.FREE_OPENCODE_MODEL_IDS)),
             "OPENCODE_MAX_FREE_MODEL_ATTEMPTS": "10",
         }
-        failure = SimpleNamespace(returncode=1, stdout="", stderr="free usage limit reached")
+        failure = SimpleNamespace(returncode=1, stdout="", stderr="Free usage limit reached")
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             with patch.object(pipeline.shutil, "which", return_value="/usr/bin/opencode"):
                 with patch.object(pipeline.subprocess, "run", return_value=failure) as run:
                     self.assertEqual(pipeline._generate_with_free_opencode("prompt", "system"), "")
-        self.assertEqual(run.call_count, 10)
+        self.assertEqual(run.call_count, 1)
+
+    def test_opencode_model_specific_unavailability_tries_next_allowlisted_model(self):
+        values = {
+            "OPENCODE_API_KEY": "test-opencode-key",
+            "OPENCODE_FALLBACK_MODELS": "opencode/deepseek-v4.1-flash-free,opencode/nemotron-3.5-lightning-free",
+            "OPENCODE_MAX_FREE_MODEL_ATTEMPTS": "10",
+        }
+        unavailable = SimpleNamespace(returncode=1, stdout="", stderr="Model unavailable")
+        success = SimpleNamespace(returncode=0, stdout="usable model output", stderr="")
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/opencode"):
+                with patch.object(pipeline.subprocess, "run", side_effect=[unavailable, success]) as run:
+                    self.assertEqual(
+                        pipeline._generate_with_free_opencode("prompt", "system"),
+                        "usable model output",
+                    )
+        self.assertEqual(run.call_count, 2)
 
     def test_provider_readiness_does_not_count_disabled_paid_fallback_credentials(self):
         values = {
