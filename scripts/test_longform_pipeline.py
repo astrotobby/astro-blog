@@ -955,15 +955,17 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
         short_edit = "concise " * 1083
         still_short = "incomplete " * 1000
+        still_short_again = "incomplete " * 1499
         with (
             patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
             patch.object(
-                pipeline, "_generate_text", side_effect=[short_edit, still_short]
+                pipeline, "_generate_text",
+                side_effect=[short_edit, still_short, still_short_again],
             ) as generate,
         ):
             with self.assertRaisesRegex(
                 RuntimeError,
-                "Engagement revision produced 1083 words; curated source-grounded repair chain produced 1000 words",
+                "Engagement revision produced 1083 words; curated source-grounded repair chain produced 1499 words",
             ):
                 pipeline.improve_narrative_engagement(
                     "prior " * 1700,
@@ -973,7 +975,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
                     "free-model",
                     "Use only verified evidence.",
                 )
-        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(generate.call_count, 3)
 
     def test_failed_topic_is_replaced_with_another_corroborated_story(self):
         first = {"title": "First candidate that failed QA", "url": "https://news.example/first"}
