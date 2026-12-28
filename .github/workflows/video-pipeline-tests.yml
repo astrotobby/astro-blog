@@ -47,6 +47,8 @@ on:
       - "scripts/setup_hyperframes.sh"
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
+      - "scripts/create_longform_social_release.py"
+      - "scripts/test_longform_source_media_release.py"
       - "scripts/longform_pipeline.py"
       - "scripts/local_image_backend.py"
       - "scripts/test_local_image_backend.py"
@@ -259,6 +261,8 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_musetalk_output_relay.py' -v
       - name: Test long-form thumbnail duplicate fallback
         run: python -m unittest discover -s tests -p 'test_longform_thumbnail_fallback.py' -v
+      - name: Test permanent long-form source media release and checksum manifest
+        run: python -m unittest scripts.test_longform_source_media_release -v
       - name: Test narration engagement and unbranded video copy
         run: python -m unittest discover -s tests -p 'test_longform_engagement.py' -v
       - name: Test full-text evidence depth and topic matching
