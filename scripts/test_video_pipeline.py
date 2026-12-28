@@ -2418,6 +2418,72 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "male Edge TTS narrator"):
                     generate_video._make_voice_fallback("A short test narration.", cfg)
 
+    def test_required_male_edge_voice_retries_transient_failures_then_succeeds(self):
+        with TemporaryDirectory() as temporary_dir:
+            cfg = {
+                "voice": {
+                    "name": "en-US-AndrewNeural",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": False,
+                },
+                "video": {"require_male_voice": True},
+            }
+            attempts = {"count": 0}
+
+            async def fake_tts(_text, _voice, _rate, _pitch, out_path):
+                attempts["count"] += 1
+                if attempts["count"] < 3:
+                    raise RuntimeError("transient Edge websocket failure")
+                Path(out_path).write_bytes(b"valid-edge-audio" * 256)
+                return [{"text": "A", "start": 0.0, "end": 0.5}]
+
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_tts", new=fake_tts),
+                patch.object(generate_video, "ffprobe_duration", return_value=12.0),
+                patch.object(generate_video.time, "sleep") as sleep,
+            ):
+                audio, duration, timings, provider = generate_video._make_voice_fallback(
+                    "A short test narration.", cfg
+                )
+
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(sleep.call_args_list[0].args[0], 2)
+        self.assertEqual(sleep.call_args_list[1].args[0], 5)
+        self.assertEqual(duration, 12.0)
+        self.assertEqual(provider, "edge-tts")
+        self.assertEqual(len(timings), 1)
+        self.assertTrue(Path(audio).is_file())
+
+    def test_required_male_edge_voice_reports_final_provider_error_without_substitution(self):
+        with TemporaryDirectory() as temporary_dir:
+            cfg = {
+                "voice": {
+                    "name": "en-US-AndrewNeural",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": False,
+                },
+                "video": {"require_male_voice": True},
+            }
+
+            async def failed_tts(*_args):
+                raise RuntimeError("HTTP 403: Edge websocket rejected request")
+
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_tts", new=failed_tts),
+                patch.object(generate_video.time, "sleep"),
+                patch.object(generate_video, "_gtts_fallback") as gtts,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "failed after 3 attempts: RuntimeError: HTTP 403",
+                ):
+                    generate_video._make_voice_fallback("A short test narration.", cfg)
+            gtts.assert_not_called()
+
     def test_motion_scene_fallback_contains_no_brand_or_unrelated_text(self):
         page = motion_cards.motion_scene_html(
             "text-free-card",
