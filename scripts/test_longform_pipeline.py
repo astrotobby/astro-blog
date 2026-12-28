@@ -280,7 +280,8 @@ class LLMAuthenticationTests(unittest.TestCase):
         passing_review = {
             "hook": 8.5, "story_arc": 8.5, "retention": 8.5, "pacing": 8.5,
             "specificity": 8.5, "payoff": 8.5, "clarity": 8.5, "overall": 8.5,
-            "weaknesses": [],
+            # Non-blocking editorial notes must not overturn a passing numeric scorecard.
+            "weaknesses": ["One optional transition could be tighter."],
         }
         lead = {
             "title": "A corroborated technology story",
