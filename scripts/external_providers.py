@@ -225,9 +225,18 @@ def groq_healthcheck() -> dict[str, Any]:
             timeout=(10, 45),
         )
         response.raise_for_status()
-        output = _chat_text(response.json())
-        ready = output.strip().upper() == "READY"
-        return {"configured": True, "ready": ready, "model": model, "reason": "" if ready else "Unexpected smoke-test output"}
+        payload = response.json()
+        output = _chat_text(payload)
+        # Some chat-completions models wrap READY in punctuation or a short
+        # explanation. The preflight only proves that the authenticated route
+        # can return text; the script-stage validator owns content quality.
+        ready = bool(output.strip())
+        return {
+            "configured": True,
+            "ready": ready,
+            "model": model,
+            "reason": "" if ready else "Groq returned an empty smoke-test completion",
+        }
     except Exception as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         return {"configured": True, "ready": False, "model": model, "reason": f"HTTP {status or 'network'}: {_safe_error(exc)}"}
