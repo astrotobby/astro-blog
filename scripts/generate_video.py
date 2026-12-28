@@ -126,6 +126,17 @@ _COVERR_QUERY_NOISE = {
 }
 
 
+def _strip_coverr_scene_style(value):
+    """Remove appended camera/action directions before searching stock catalogues."""
+    text = str(value or "").strip()
+    match = re.search(
+        r"\b(?:over[- ]the[- ]shoulder|crisp\s+screen\s+close[- ]?up|screen\s+close[- ]?up|close[- ]?up)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text[:match.start()].strip(" ,;-") if match else text
+
+
 def _coverr_search_query(primary, fallback=""):
     """Turn verbose visual prompts into a concise, searchable real-footage query.
 
@@ -137,7 +148,8 @@ def _coverr_search_query(primary, fallback=""):
     """
     def core_terms(value):
         terms = []
-        for token in re.findall(r"[a-z0-9]+", str(value or "").casefold()):
+        value = _strip_coverr_scene_style(value)
+        for token in re.findall(r"[a-z0-9]+", value.casefold()):
             if len(token) < 3 or token in _COVERR_QUERY_NOISE:
                 continue
             if token not in terms:
@@ -156,23 +168,23 @@ def _coverr_search_query(primary, fallback=""):
 def _coverr_search_variants(primary, fallback=""):
     """Return a bounded broadening sequence, from topic-specific to category-safe."""
     def core_terms(value):
+        value = _strip_coverr_scene_style(value)
         return [
-            token for token in re.findall(r"[a-z0-9]+", str(value or "").casefold())
+            token for token in re.findall(r"[a-z0-9]+", value.casefold())
             if len(token) >= 3 and token not in _COVERR_QUERY_NOISE
         ]
 
     primary_terms = core_terms(primary)
     fallback_terms = core_terms(fallback)
     values = []
+    if len(primary_terms) >= 3:
+        values.append(" ".join(primary_terms[-3:]))
     if len(primary_terms) >= 2:
         values.append(" ".join(primary_terms[-2:]))
     if primary_terms:
         values.append(primary_terms[-1])
     if fallback_terms:
-        # The category-safe B-roll phrase comes after the story headline in
-        # the prompt; prefer its first term rather than the headline entity.
-        fallback_term = fallback_terms[-3] if len(fallback_terms) >= 3 else fallback_terms[0]
-        values.append(fallback_term)
+        values.append(" ".join(fallback_terms[-3:]) if len(fallback_terms) >= 3 else " ".join(fallback_terms))
     return list(dict.fromkeys(value for value in values if value))
 
 
@@ -1140,12 +1152,16 @@ def _download_candidate(candidate, destination: Path, timeout_seconds=None) -> b
             timeout=(min(5.0, read_timeout), read_timeout),
         )
         if response.status_code != 200:
+            log(f"clip download returned HTTP {response.status_code} for {candidate.get('id')}")
             return False
         with open(destination, "wb") as handle:
             for chunk in response.iter_content(chunk_size=1024 * 128):
                 if chunk:
                     handle.write(chunk)
-        return _is_video_valid(destination)
+        valid = _is_video_valid(destination)
+        if not valid:
+            log(f"clip download returned an invalid or undecodable video for {candidate.get('id')}")
+        return valid
     except Exception as exc:
         log(f"clip download failed for {candidate.get('id')}: {exc}")
         return False
@@ -1697,7 +1713,7 @@ def _commons_search_queries(meta):
 
     combined = " ".join(
         str(value or "").lower()
-        for value in (topic_context, *raw_values)
+        for value in (topic_context, *raw_values, meta.get("beat"))
     )
     related = []
     if any(term in combined for term in ("gold", "bullion", "precious metal", "safe haven")):
@@ -2006,6 +2022,7 @@ def _contextual_fallback_queries(meta, context_title=""):
             meta.get("topic_context"),
             meta.get("broll"),
             meta.get("fallback"),
+            meta.get("beat"),
         )
     ).lower()
     queries = []
@@ -2072,7 +2089,7 @@ def _contextual_fallback_queries(meta, context_title=""):
             "elevator machine room",
         ])
     scene_context = " ".join(
-        str(value or "") for value in (meta.get("broll"), meta.get("fallback"))
+        str(value or "") for value in (meta.get("broll"), meta.get("fallback"), meta.get("beat"))
     ).casefold()
     scene_award_context = any(term in scene_context for term in (
         "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
@@ -2121,7 +2138,22 @@ def _contextual_fallback_queries(meta, context_title=""):
             "team meeting around laptop",
             "coworkers working together in office",
         ])
-    if any(term in context for term in (
+    cooling_context = any(term in scene_context for term in (
+        "cooling", "refrigeration", "chiller", "thermal management",
+        "liquid cooling", "cooling tower", "hvac", "overheating",
+    ))
+    if cooling_context:
+        queries.extend([
+            "data center cooling equipment",
+            "industrial chiller maintenance",
+            "server room HVAC cooling",
+            "technician servicing refrigeration unit",
+            "industrial cooling tower",
+            "liquid cooling data center",
+            "data center cooling infrastructure",
+            "industrial refrigeration plant",
+        ])
+    elif any(term in scene_context for term in (
         "data center", "data centre", "server room", "server rack",
         "semiconductor", "nvidia", "gpu", "chip supply chain",
     )):
@@ -2138,7 +2170,8 @@ def _contextual_fallback_queries(meta, context_title=""):
         "technology", "developer", "robotics", "computer", "microchip",
         "microprocessor", "semiconductor", "circuit board", "computer chip",
         "smart glasses", "wearable", "augmented reality", "camera glasses",
-        "electronics", "hardware",
+        "electronics", "hardware", "cooling", "refrigeration", "chiller",
+        "thermal management", "liquid cooling", "hvac",
     ))
     expanded_technology_scene_context = any(term in scene_context for term in (
         "data center", "data centre", "server room", "server rack",
@@ -2147,6 +2180,8 @@ def _contextual_fallback_queries(meta, context_title=""):
         "smart glasses", "wearable", "augmented reality", "camera glasses",
         "software developer", "software engineering", "programmer",
         "programming", "coding", "developer workstation", "robotics lab",
+        "cooling", "refrigeration", "chiller", "thermal management",
+        "liquid cooling", "hvac",
     ))
     if any(term in scene_context for term in (
         "smart glasses", "wearable", "augmented reality", "camera glasses",
@@ -2235,11 +2270,12 @@ def _commons_video_search_queries(meta, context_title=""):
             meta.get("topic_context"),
             meta.get("broll"),
             meta.get("fallback"),
+            meta.get("beat"),
         )
     ).casefold()
 
     scene_context = " ".join(
-        str(value or "") for value in (meta.get("broll"), meta.get("fallback"))
+        str(value or "") for value in (meta.get("broll"), meta.get("fallback"), meta.get("beat"))
     ).casefold()
     if any(term in scene_context for term in ("costume", "wardrobe", "dressmaker", "tailor")):
         candidates = ["costume", "wardrobe"]
@@ -2253,6 +2289,14 @@ def _commons_video_search_queries(meta, context_title=""):
         "elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway",
     )):
         candidates = ["elevator", "lift"]
+    elif any(term in scene_context for term in (
+        "cooling", "refrigeration", "chiller", "thermal management",
+        "liquid cooling", "cooling tower", "hvac", "overheating",
+    )):
+        candidates = [
+            "data center cooling", "industrial chiller", "cooling tower",
+            "server room cooling", "HVAC",
+        ]
     elif any(term in scene_context for term in (
         "data center", "data centre", "server room", "server rack", "nvidia",
     )):
