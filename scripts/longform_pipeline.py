@@ -1,6 +1,6 @@
 """End-to-end 5–10-minute YouTube pipeline. Execute from AI-GEMS/whop-clipper."""
 from __future__ import annotations
-import argparse, email.utils, hashlib, html, ipaddress, json, os, re, shutil, subprocess, sys, time as time_module, urllib.parse
+import argparse, email.utils, hashlib, html, ipaddress, json, math, os, re, shutil, subprocess, sys, threading, time as time_module, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time as clock_time, timedelta, timezone
@@ -44,6 +44,16 @@ LONGFORM_AUTO_RETRY_DELAY = timedelta(minutes=30)
 LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 4
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
 ANTHROPIC_REQUEST_TIMEOUT = 120
+ANTHROPIC_DEFAULT_INPUT_PRICE_PER_MILLION_USD = 2.0
+ANTHROPIC_DEFAULT_OUTPUT_PRICE_PER_MILLION_USD = 10.0
+_ANTHROPIC_USAGE = {
+    "spent_usd": 0.0,
+    "reserved_usd": 0.0,
+    "calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+}
+_ANTHROPIC_USAGE_LOCK = threading.Lock()
 
 # Keep the reviewer/editor independent from the first draft provider whenever possible.
 # If a route is unavailable, the coordinator continues through every configured adapter.
@@ -2192,20 +2202,66 @@ def _generate_with_claude_code_subscription(prompt, system, model):
         return ""
 
 
+def anthropic_usage_snapshot():
+    """Return non-secret Anthropic API spend and token totals for this render process."""
+    with _ANTHROPIC_USAGE_LOCK:
+        return dict(_ANTHROPIC_USAGE)
+
+
+def _anthropic_budget_settings():
+    try:
+        budget = float(env("ANTHROPIC_MAX_RUN_USD", "0.50") or "0")
+        input_price = float(env(
+            "ANTHROPIC_INPUT_PRICE_PER_MILLION_USD",
+            str(ANTHROPIC_DEFAULT_INPUT_PRICE_PER_MILLION_USD),
+        ))
+        output_price = float(env(
+            "ANTHROPIC_OUTPUT_PRICE_PER_MILLION_USD",
+            str(ANTHROPIC_DEFAULT_OUTPUT_PRICE_PER_MILLION_USD),
+        ))
+        max_tokens = int(env("ANTHROPIC_MAX_OUTPUT_TOKENS", "8500") or "8500")
+    except (TypeError, ValueError):
+        return None
+    if budget <= 0 or input_price < 0 or output_price <= 0:
+        return None
+    return budget, input_price, output_price, max(512, min(max_tokens, 16000))
+
+
 def _generate_with_anthropic_api(prompt, system, model):
-    """Use the Anthropic API only after explicit paid-fallback opt-in."""
+    """Use the Anthropic API as a bounded paid fallback after all configured free routes."""
     if env("ALLOW_PAID_ANTHROPIC_FALLBACK", "false").strip().lower() != "true":
         return ""
     api_key = env("ANTHROPIC_API_KEY")
-    if not api_key:
+    settings = _anthropic_budget_settings()
+    if not api_key or settings is None:
         return ""
-    selected_model = env("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-4-5-20250929").strip() or model
+    budget, input_price, output_price, configured_max_tokens = settings
+    selected_model = env("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-5-6").strip() or model
+
+    # A two-character/token estimate is deliberately conservative for prose.
+    prompt_chars = len(str(system or "")) + len(str(prompt or ""))
+    estimated_input_tokens = max(1, math.ceil(prompt_chars / 2.0))
+    estimated_input_cost = estimated_input_tokens * input_price / 1_000_000
+    with _ANTHROPIC_USAGE_LOCK:
+        remaining = budget - _ANTHROPIC_USAGE["spent_usd"] - _ANTHROPIC_USAGE["reserved_usd"]
+        allowed_output_tokens = int(max(0.0, remaining - estimated_input_cost) * 1_000_000 / output_price)
+        max_tokens = min(configured_max_tokens, allowed_output_tokens)
+        if max_tokens < 512:
+            log(
+                "Anthropic API fallback skipped: conservative request estimate exceeds "
+                f"the remaining per-render budget \${max(0.0, remaining):.4f} (cap \${budget:.2f})."
+            )
+            return ""
+        projected_usd = estimated_input_cost + max_tokens * output_price / 1_000_000
+        _ANTHROPIC_USAGE["reserved_usd"] += projected_usd
+
+    settled = False
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=api_key, timeout=ANTHROPIC_REQUEST_TIMEOUT)
         response = client.messages.create(
             model=selected_model,
-            max_tokens=8500,
+            max_tokens=max_tokens,
             system=str(system or ""),
             messages=[{"role": "user", "content": str(prompt or "")}],
         )
@@ -2213,15 +2269,46 @@ def _generate_with_anthropic_api(prompt, system, model):
             block.text for block in (response.content or [])
             if getattr(block, "type", "") == "text" and getattr(block, "text", None)
         ).strip()
+        usage = getattr(response, "usage", None)
+        try:
+            input_tokens = int(getattr(usage, "input_tokens", 0) or estimated_input_tokens)
+            output_tokens = int(getattr(usage, "output_tokens", 0) or max_tokens)
+        except (TypeError, ValueError):
+            input_tokens, output_tokens = estimated_input_tokens, max_tokens
+        actual_usd = (
+            max(0, input_tokens) * input_price
+            + max(0, output_tokens) * output_price
+        ) / 1_000_000
+        with _ANTHROPIC_USAGE_LOCK:
+            _ANTHROPIC_USAGE["reserved_usd"] = max(
+                0.0, _ANTHROPIC_USAGE["reserved_usd"] - projected_usd
+            )
+            _ANTHROPIC_USAGE["spent_usd"] += actual_usd
+            _ANTHROPIC_USAGE["calls"] += 1
+            _ANTHROPIC_USAGE["input_tokens"] += max(0, input_tokens)
+            _ANTHROPIC_USAGE["output_tokens"] += max(0, output_tokens)
+        settled = True
         if not output:
-            log("Anthropic API fallback returned an empty completion.")
+            log(
+                "Anthropic API fallback returned an empty completion; "
+                f"estimated billed cost \${actual_usd:.4f}."
+            )
             return ""
-        log(f"Anthropic API fallback completed via {selected_model}.")
+        log(
+            f"Anthropic API fallback completed via {selected_model}; "
+            f"estimated billed cost \${actual_usd:.4f}."
+        )
         return output
     except Exception as exc:
         status = getattr(exc, "status_code", None)
         log(f"Anthropic API fallback unavailable (HTTP {status or type(exc).__name__}); trying the next provider.")
         return ""
+    finally:
+        if not settled:
+            with _ANTHROPIC_USAGE_LOCK:
+                _ANTHROPIC_USAGE["reserved_usd"] = max(
+                    0.0, _ANTHROPIC_USAGE["reserved_usd"] - projected_usd
+                )
 
 
 def _provider_output_usable(output, validator=None, provider="provider"):

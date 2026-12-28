@@ -745,6 +745,106 @@ class LLMAuthenticationTests(unittest.TestCase):
         }.get(name, default)):
             self.assertEqual(pipeline.freellmapi_request_timeout(), (10, 600))
 
+    def test_anthropic_fallback_respects_cumulative_per_render_budget(self):
+        values = {
+            "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "true",
+            "ANTHROPIC_FALLBACK_MODEL": "claude-sonnet-5-6",
+            "ANTHROPIC_MAX_RUN_USD": "0.015",
+            "ANTHROPIC_INPUT_PRICE_PER_MILLION_USD": "2",
+            "ANTHROPIC_OUTPUT_PRICE_PER_MILLION_USD": "10",
+            "ANTHROPIC_MAX_OUTPUT_TOKENS": "8500",
+        }
+        message = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="budgeted Anthropic output")],
+            usage=SimpleNamespace(input_tokens=1000, output_tokens=1200),
+        )
+        created = []
+        def create(**kwargs):
+            created.append(kwargs)
+            return message
+        module = SimpleNamespace(
+            Anthropic=lambda **kwargs: SimpleNamespace(
+                messages=SimpleNamespace(create=create)
+            )
+        )
+        with pipeline._ANTHROPIC_USAGE_LOCK:
+            pipeline._ANTHROPIC_USAGE.update({
+                "spent_usd": 0.0,
+                "reserved_usd": 0.0,
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+            })
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.dict(sys.modules, {"anthropic": module}):
+                first = pipeline._generate_with_anthropic_api("short prompt", "short system", "unused-model")
+                second = pipeline._generate_with_anthropic_api("short prompt", "short system", "unused-model")
+        self.assertEqual(first, "budgeted Anthropic output")
+        self.assertEqual(second, "")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]["model"], "claude-sonnet-5-6")
+        self.assertLessEqual(created[0]["max_tokens"], 8500)
+        usage = pipeline.anthropic_usage_snapshot()
+        self.assertEqual(usage["calls"], 1)
+        self.assertAlmostEqual(usage["spent_usd"], 0.014, places=6)
+        self.assertEqual(usage["reserved_usd"], 0.0)
+
+    def test_anthropic_api_fallback_remains_disabled_without_opt_in(self):
+        with patch.object(
+            pipeline, "env",
+            side_effect=lambda name, default=None: (
+                "test-anthropic-key" if name == "ANTHROPIC_API_KEY" else default
+            ),
+        ), patch.dict(sys.modules, {"anthropic": SimpleNamespace(Anthropic=unittest.mock.Mock)}):
+            with patch("builtins.__import__", side_effect=AssertionError("Anthropic import should not be attempted")):
+                self.assertEqual(pipeline._generate_with_anthropic_api("prompt", "system", "unused"), "")
+
+    def test_anthropic_api_usage_is_capped_across_script_stages(self):
+        values = {
+            "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "true",
+            "ANTHROPIC_FALLBACK_MODEL": "claude-sonnet-5-6",
+            "ANTHROPIC_MAX_RUN_USD": "0.015",
+            "ANTHROPIC_INPUT_PRICE_PER_MILLION_USD": "2",
+            "ANTHROPIC_OUTPUT_PRICE_PER_MILLION_USD": "10",
+            "ANTHROPIC_MAX_OUTPUT_TOKENS": "8500",
+        }
+        message = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="budgeted Anthropic output")],
+            usage=SimpleNamespace(input_tokens=1000, output_tokens=1200),
+        )
+        created = []
+        def create(**kwargs):
+            created.append(kwargs)
+            return message
+        module = SimpleNamespace(
+            Anthropic=lambda **kwargs: SimpleNamespace(
+                messages=SimpleNamespace(create=create)
+            )
+        )
+        with pipeline._ANTHROPIC_USAGE_LOCK:
+            pipeline._ANTHROPIC_USAGE.update({
+                "spent_usd": 0.0,
+                "reserved_usd": 0.0,
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+            })
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.dict(sys.modules, {"anthropic": module}):
+                first = pipeline._generate_with_anthropic_api("short prompt", "short system", "unused-model")
+                second = pipeline._generate_with_anthropic_api("short prompt", "short system", "unused-model")
+        self.assertEqual(first, "budgeted Anthropic output")
+        self.assertEqual(second, "")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]["model"], "claude-sonnet-5-6")
+        self.assertLessEqual(created[0]["max_tokens"], 8500)
+        usage = pipeline.anthropic_usage_snapshot()
+        self.assertEqual(usage["calls"], 1)
+        self.assertAlmostEqual(usage["spent_usd"], 0.014, places=6)
+        self.assertEqual(usage["reserved_usd"], 0.0)
+
     def test_gemini_outage_falls_back_to_anthropic_api(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
