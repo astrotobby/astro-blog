@@ -65,6 +65,38 @@ class GroqProviderTests(unittest.TestCase):
         self.assertIn("/chat/completions", post.call_args.args[0])
         self.assertEqual(post.call_args.kwargs["json"]["model"], "openai/gpt-oss-120b")
 
+    def test_groq_healthcheck_accepts_any_nonempty_smoke_text(self):
+        response = _Response({
+            "model": "openai/gpt-oss-120b",
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": "READY — the route is responding."},
+            }],
+        })
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "test-key",
+            "GROQ_MODEL": "openai/gpt-oss-120b",
+        }, clear=False):
+            with patch.object(providers.requests, "post", return_value=response):
+                result = providers.groq_healthcheck()
+        self.assertTrue(result["configured"])
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["reason"], "")
+
+    def test_groq_healthcheck_rejects_an_empty_completion(self):
+        response = _Response({
+            "choices": [{"finish_reason": "stop", "message": {"content": ""}}],
+        })
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "test-key",
+            "GROQ_MODEL": "openai/gpt-oss-120b",
+        }, clear=False):
+            with patch.object(providers.requests, "post", return_value=response):
+                result = providers.groq_healthcheck()
+        self.assertTrue(result["configured"])
+        self.assertFalse(result["ready"])
+        self.assertIn("empty", result["reason"].casefold())
+
     def test_groq_paid_route_is_disabled_by_default(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "test-key", "ALLOW_GROQ_API": "false"}, clear=False):
             with patch.object(providers.requests, "post") as post:
