@@ -56,7 +56,7 @@ class LongformNarrativeRepairTests(unittest.TestCase):
             ),
             patch.object(longform_pipeline, "env", return_value=""),
         ):
-            with self.assertRaisesRegex(RuntimeError, "repair chain produced 1,499 words"):
+            with self.assertRaisesRegex(RuntimeError, "repair chain produced 1499 words"):
                 longform_pipeline.improve_narrative_engagement(
                     "previous narration",
                     "A verified story",
