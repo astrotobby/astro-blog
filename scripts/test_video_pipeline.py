@@ -873,6 +873,81 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in result], ["coverr:still-fresh"])
         requests_mock.get.assert_not_called()
 
+    def test_coverr_paginates_when_only_a_few_candidates_remain_fresh(self):
+        class PageResponse:
+            status_code = 200
+
+            def __init__(self, page):
+                self.page = page
+
+            def json(self):
+                ids = (
+                    ["fresh-1", "fresh-2", "fresh-3", "fresh-4"]
+                    if self.page == 0 else ["fresh-page-two"]
+                )
+                hits = [{
+                    "id": video_id,
+                    "is_premium": False,
+                    "is_ai_generated": False,
+                    "max_width": 1920,
+                    "max_height": 1080,
+                    "duration": 12,
+                    "urls": {"mp4_download": f"https://cdn.test/{video_id}.mp4"},
+                } for video_id in ids]
+                return {"pages": 2, "hits": hits}
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "_coverr_key_cursor", 0),
+                patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+                patch.object(generate_video, "_coverr_request_counts", {}),
+                patch.object(generate_video, "_coverr_empty_searches", set()),
+                patch.object(generate_video, "COVERR_SPARSE_RESULT_THRESHOLD", 12),
+                patch.object(generate_video, "env", return_value="coverr-pagination-key"),
+                patch.object(
+                    generate_video.requests, "get",
+                    side_effect=lambda *args, **kwargs: PageResponse(kwargs["params"]["page"]),
+                ) as request_get,
+            ):
+                result = generate_video._coverr_video_search(
+                    "award ceremony", 1920, 1080,
+                    excluded_ids={"coverr:already-used"},
+                )
+
+        self.assertEqual(request_get.call_count, 2)
+        self.assertEqual(
+            [item["id"] for item in result],
+            ["coverr:fresh-1", "coverr:fresh-2", "coverr:fresh-3",
+             "coverr:fresh-4", "coverr:fresh-page-two"],
+        )
+        self.assertEqual(
+            [call.kwargs["params"]["page"] for call in request_get.call_args_list],
+            [0, 1],
+        )
+
+    def test_contextual_award_footage_fallbacks_include_trophy_and_audience_actions(self):
+        queries = generate_video._contextual_fallback_queries(
+            {
+                "broll": "award ceremony trophy close-up on stage",
+                "fallback": "film production set with camera crew",
+            },
+            "film awards documentary",
+        )
+        self.assertIn("award ceremony trophy presentation", queries)
+        self.assertIn("award show audience applause", queries)
+
+    def test_commons_video_search_prefers_trophy_scene_over_generic_film_crew(self):
+        queries = generate_video._commons_video_search_queries(
+            {
+                "broll": "award ceremony trophy close-up on stage",
+                "fallback": "film production set with camera crew",
+            },
+            "film awards documentary",
+        )
+        self.assertEqual(queries, ["award ceremony", "trophy presentation"])
+
     def test_coverr_keeps_fresh_cache_when_provider_returns_403(self):
         class Forbidden:
             status_code = 403

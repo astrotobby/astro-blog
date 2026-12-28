@@ -56,11 +56,11 @@ ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
 FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS = 18
-FOOTAGE_SCENE_BUDGET_SECONDS = 65
+FOOTAGE_SCENE_BUDGET_SECONDS = 90
 FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
-COVERR_SPARSE_RESULT_THRESHOLD = 3
+COVERR_SPARSE_RESULT_THRESHOLD = 12
 FOOTAGE_MIN_UNIQUE_CANDIDATES = 3
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 4
 # Coverr Demo keys are limited to 50 API requests/hour. Keep a safety margin for
@@ -1982,6 +1982,20 @@ def _contextual_fallback_queries(meta, context_title=""):
             "elevator maintenance",
             "elevator machine room",
         ])
+    scene_context = " ".join(
+        str(value or "") for value in (meta.get("broll"), meta.get("fallback"))
+    ).casefold()
+    scene_award_context = any(term in scene_context for term in (
+        "award", "awards", "trophy", "oscars", "academy award", "bafta", "red carpet",
+    ))
+    if scene_award_context:
+        queries.extend([
+            "award ceremony trophy presentation",
+            "award show audience applause",
+            "winner accepting trophy on stage",
+            "film festival red carpet arrivals",
+            "trophy close up on awards stage",
+        ])
     if "bafta" in context:
         queries.extend([
             "British Academy Film Awards",
@@ -2043,7 +2057,7 @@ def _contextual_fallback_queries(meta, context_title=""):
     for query in queries:
         if query.lower() not in {value.lower() for value in unique}:
             unique.append(query)
-    return unique[:3]
+    return unique[:5] if scene_award_context else unique[:3]
 
 
 
@@ -2064,8 +2078,17 @@ def _commons_video_search_queries(meta, context_title=""):
         )
     ).casefold()
 
-    if any(term in context for term in ("costume", "wardrobe", "dressmaker", "tailor")):
+    scene_context = " ".join(
+        str(value or "") for value in (meta.get("broll"), meta.get("fallback"))
+    ).casefold()
+    if any(term in scene_context for term in ("costume", "wardrobe", "dressmaker", "tailor")):
         candidates = ["costume", "wardrobe"]
+    elif any(term in scene_context for term in (
+        "trophy", "award ceremony", "awards show", "award show", "award stage",
+    )):
+        candidates = ["award ceremony", "trophy presentation"]
+    elif any(term in context for term in ("award ceremony", "awards show", "trophy", "oscars", "bafta")):
+        candidates = ["award ceremony", "trophy presentation"]
     elif any(term in context for term in (
         "elevator", "elevators", "lift", "lifts", "escalator", "escalators", "hoistway",
     )):
