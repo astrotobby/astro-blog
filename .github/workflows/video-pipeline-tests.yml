@@ -47,6 +47,8 @@ on:
       - "scripts/setup_hyperframes.sh"
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
+      - "scripts/create_longform_social_release.py"
+      - "scripts/test_longform_source_media_release.py"
       - "scripts/longform_pipeline.py"
       - "scripts/local_image_backend.py"
       - "scripts/test_local_image_backend.py"
@@ -92,6 +94,8 @@ on:
       - "tests/test_voicestudio_endpoint.py"
       - "tests/test_kling_influencer_assets.py"
       - "tests/test_longform_thumbnail_fallback.py"
+      - "scripts/create_longform_social_release.py"
+      - "scripts/test_longform_source_media_release.py"
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
       - "scripts/local_image_backend.py"
@@ -120,7 +124,7 @@ jobs:
   integration-contract-tests:
     # Keep this aligned with the production renderer's pinned Ubuntu image.
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -132,16 +136,16 @@ jobs:
         with:
           node-version: "22"
       - name: Install FFmpeg
-        timeout-minutes: 10
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
           if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            sudo timeout --signal=TERM 180s apt-get update -qq \
+            sudo timeout --signal=TERM 300s apt-get update -qq \
               -o Acquire::Retries=2 \
               -o Acquire::http::Timeout=25 \
               -o Acquire::https::Timeout=25
-            sudo timeout --signal=TERM 480s apt-get install -y --no-install-recommends \
+            sudo timeout --signal=TERM 900s apt-get install -y --no-install-recommends \
               -o DPkg::Lock::Timeout=60 ffmpeg
           fi
           ffmpeg -version >/dev/null
@@ -259,6 +263,8 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_musetalk_output_relay.py' -v
       - name: Test long-form thumbnail duplicate fallback
         run: python -m unittest discover -s tests -p 'test_longform_thumbnail_fallback.py' -v
+      - name: Test permanent long-form source media release and checksum manifest
+        run: python -m unittest scripts.test_longform_source_media_release -v
       - name: Test narration engagement and unbranded video copy
         run: python -m unittest discover -s tests -p 'test_longform_engagement.py' -v
       - name: Test full-text evidence depth and topic matching
