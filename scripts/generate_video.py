@@ -2093,6 +2093,12 @@ def _contextual_fallback_queries(meta, context_title=""):
         "smart glasses", "wearable", "augmented reality", "camera glasses",
         "electronics", "hardware",
     ))
+    expanded_technology_scene_context = any(term in scene_context for term in (
+        "data center", "data centre", "server room", "server rack",
+        "microchip", "microprocessor", "semiconductor", "circuit board",
+        "computer chip", "gpu", "electronics manufacturing",
+        "smart glasses", "wearable", "augmented reality", "camera glasses",
+    ))
     if any(term in scene_context for term in (
         "smart glasses", "wearable", "augmented reality", "camera glasses",
     )):
@@ -2160,7 +2166,7 @@ def _contextual_fallback_queries(meta, context_title=""):
         "public records", "land registry", "property records", "government maps",
     )) and "red cross" not in context:
         return unique[:16]
-    if technology_scene_context:
+    if expanded_technology_scene_context:
         return unique[:8]
     return unique[:3]
 
