@@ -52,13 +52,14 @@ VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0
 # Require obvious scene movement; tiny compression/camera drift is not enough.
 MIN_VISIBLE_MOTION_SCORE = 2.0
 VISUAL_SELECTION_ATTEMPTS = 5
-EDGE_TTS_MAX_ATTEMPTS = 3
-EDGE_TTS_RETRY_DELAYS_SECONDS = (2, 5)
+EDGE_TTS_MAX_ATTEMPTS = 5
+EDGE_TTS_RETRY_DELAYS_SECONDS = (2, 5, 10, 20)
 ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12
 FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS = 18
-FOOTAGE_SCENE_BUDGET_SECONDS = 90
+# Give difficult scenes a wider, bounded licensed-footage search pass.
+FOOTAGE_SCENE_BUDGET_SECONDS = 120
 FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
@@ -1140,10 +1141,9 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     destination = OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
-    # Reserve enough time for two distinct keyless Commons rescue searches.
-    # The scene budget is slightly longer so the stock-search window remains
-    # approximately unchanged while Commons gets a real synonym fallback.
-    commons_search_slots = 2
+    # Reserve time for five distinct keyless Commons rescue searches. The
+    # expanded total scene budget keeps the stock-search window bounded.
+    commons_search_slots = 5
     commons_reserve = (WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS * commons_search_slots) + 2
     stock_deadline = deadline - commons_reserve
     scene_queries = [
@@ -1797,7 +1797,7 @@ def _wikimedia_commons_video_search(query, target_w, target_h, excluded_ids=None
         "generator": "search",
         "gsrsearch": f"{query} filetype:video",
         "gsrnamespace": 6,
-        "gsrlimit": 25,
+        "gsrlimit": 50,
         "prop": "imageinfo",
         "iiprop": "url|extmetadata|size|mime|mediatype",
     }
@@ -1847,8 +1847,10 @@ def _wikimedia_commons_video_search(query, target_w, target_h, excluded_ids=None
             if asset_id in excluded_ids:
                 continue
             asset_terms = _commons_terms(" ".join((title, description, artist)))
-            required_matches = 1 if len(query_terms) <= 4 else 2
-            if query_terms and len(query_terms & asset_terms) < required_matches:
+            # MediaWiki search already restricts the result set to this query.
+            # Requiring two metadata-token overlaps rejects useful licensed clips
+            # whose file titles are abbreviated but whose metadata is still relevant.
+            if query_terms and not (query_terms & asset_terms):
                 continue
             artist_label = artist or "Unknown creator"
             candidates.append({
@@ -1973,12 +1975,12 @@ def _contextual_fallback_queries(meta, context_title=""):
         "federal property", "federal building", "government property",
         "general services administration", "GSA", "historic headquarters",
         "landmarked property", "white house", "US Capitol", "Congress",
-        "federal law", "courthouse", "government building",
+        "federal law", "courthouse", "government building", "public records",
+        "land registry", "property records", "government maps",
     )):
-        # Try broad, stock-library-friendly civic architecture before narrow
-        # named-building searches. These remain directly relevant to legal,
-        # federal-property and government-authority narration, while giving
-        # Coverr enough catalogue coverage to find unique moving footage.
+        # Match the visible activity around legal/property stories as well as
+        # civic architecture. Free stock catalogues rarely index the script's
+        # long scene descriptions literally.
         queries.extend([
             "government building exterior",
             "courthouse exterior",
@@ -1989,6 +1991,13 @@ def _contextual_fallback_queries(meta, context_title=""):
             "historic federal building Washington DC",
             "United States Capitol building exterior",
             "federal courthouse architecture",
+            "government office workers",
+            "public records office",
+            "property records documents",
+            "land registry maps",
+            "city planning maps",
+            "municipal council meeting",
+            "courtroom legal hearing",
         ])
 
     # Prioritize real-world story subjects before generic technology fallbacks.
@@ -2096,8 +2105,9 @@ def _contextual_fallback_queries(meta, context_title=""):
         "federal property", "federal building", "government property",
         "government building", "courthouse", "historic headquarters",
         "landmarked property", "white house", "us capitol", "congress",
+        "public records", "land registry", "property records", "government maps",
     )) and "red cross" not in context:
-        return unique[:9]
+        return unique[:16]
     return unique[:3]
 
 
@@ -2143,12 +2153,17 @@ def _commons_video_search_queries(meta, context_title=""):
     )):
         candidates = ["gold bullion", "gold bars"]
     elif any(term in context for term in (
-        "red cross", "federal building", "federal property", "courthouse", "government property",
+        "red cross", "federal building", "federal property", "courthouse",
+        "government property", "government building", "public records",
+        "land registry", "property records", "government maps",
     )):
-        # Commons has sparse video inventory for narrow federal-building
-        # phrases; these broader civic subjects still match the scene while
-        # surfacing freely licensed city-hall/government-building footage.
-        candidates = ["city hall", "government building"]
+        # Commons indexes few files under long government-property phrases.
+        # Try multiple concise but scene-relevant subjects; strict licence,
+        # movement, source identity and global no-repeat checks remain in force.
+        if any(term in context for term in ("records", "maps", "land registry", "property records")):
+            candidates = ["public records", "land registry", "government office", "courtroom", "parliament"]
+        else:
+            candidates = ["government building", "courtroom", "parliament", "municipal council", "public office"]
     elif any(term in context for term in (
         "music", "singer", "concert", "grammy", "recording studio",
     )):
@@ -2178,7 +2193,7 @@ def _commons_video_search_queries(meta, context_title=""):
 
     return list(dict.fromkeys(
         " ".join(str(query).split()).strip() for query in candidates if str(query).strip()
-    ))[:2]
+    ))[:5]
 
 
 def _visual_run_identity() -> str:

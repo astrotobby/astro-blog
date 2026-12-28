@@ -2717,6 +2717,65 @@ stage directions, channel branding, creator sign-off, or editing notes.
                 repaired, repaired_words = second_candidate, second_words
 
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
+            # Some providers return a good source-grounded edit just a few words
+            # below the hard minimum. Ask for a short, evidence-bounded continuation
+            # instead of rewriting the entire script again (which often compresses
+            # the narration a second time). This is not padding: the added passage
+            # must supply new, supported detail and still pass the exact word gate.
+            base_candidate = max(
+                (revised, candidate, second_candidate),
+                key=narration_word_count,
+            )
+            base_words = narration_word_count(base_candidate)
+            if MIN_LONGFORM_WORDS > base_words <= MAX_LONGFORM_WORDS:
+                needed = MIN_LONGFORM_WORDS - base_words
+                target_additions = min(360, max(120, needed + 100))
+                continuation_prompt = f"""
+ROLE: SOURCE-GROUNDED DOCUMENTARY CONTINUATION EDITOR.
+The current complete narration has {base_words} spoken words. It needs at least
+{needed} additional words to meet the mandatory {MIN_LONGFORM_WORDS:,}-word
+minimum. Write a continuation of at least {target_additions} spoken words, but
+no more than {min(450, MAX_LONGFORM_WORDS-base_words)} words.
+
+Continue naturally from the final sentence of the current narration. Add only
+distinct, useful details supported by the verified source bundle or already
+established in the narration: concrete chronology, named actors, mechanisms,
+specific examples, consequences, counterpoints or what happens next. Do not
+repeat the hook, thesis, timeline or previous paragraphs. Do not add generic
+background, rhetorical padding, headings, bullets, URLs, stage directions,
+new facts, dates, figures, quotations, people, motives or causal links.
+Preserve attribution and uncertainty. If the evidence cannot support the
+requested continuation, return only the strongest accurate continuation.
+
+STORY: {story_title}
+
+VERIFIED SOURCE BUNDLE:
+{chr(10).join(evidence)[:14000]}
+
+CURRENT COMPLETE NARRATION ({base_words} words):
+{base_candidate}
+
+Return only the additional spoken narration, not the full script.
+"""
+                continuation = _generate_text(continuation_prompt, system, model)
+                continuation = strip_video_brand_names(continuation or "")
+                continuation = re.sub(r"\s+", " ", continuation).strip()
+                continuation_words = narration_word_count(continuation)
+                available_words = max(0, MAX_LONGFORM_WORDS - base_words)
+                if continuation_words > available_words:
+                    continuation = trim_narration_to_word_limit(continuation, available_words)
+                    continuation_words = narration_word_count(continuation)
+                combined = (base_candidate.rstrip() + " " + continuation.lstrip()).strip()
+                combined_words = narration_word_count(combined)
+                best_repair_words = max(best_repair_words, combined_words)
+                log(
+                    f"Source-grounded continuation added {continuation_words} words; "
+                    f"candidate now has {combined_words} words."
+                )
+                if MIN_LONGFORM_WORDS <= combined_words <= MAX_LONGFORM_WORDS:
+                    repaired, repaired_words = combined, combined_words
+
+        if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
             raise RuntimeError(
                 f"Engagement revision produced {words} words; curated source-grounded "
                 f"repair chain produced {best_repair_words} words; expected "
