@@ -2376,10 +2376,10 @@ def _generate_text(
                                 output_parts.append(str(part["text"]))
                     output = "\n".join(part for part in output_parts if part).strip()
                     if output:
-                        if _provider_output_usable(output, validator, f"Gemini {model_id}"):
-                            log(f"Gemini completed generation via {model_id}.")
-                            return output
-                        return ""
+                        if not _provider_output_usable(output, validator, f"Gemini {model_id}"):
+                            raise RuntimeError(f"Gemini {model_id} output failed the requested stage contract")
+                        log(f"Gemini completed generation via {model_id}.")
+                        return output
                     prompt_feedback = payload.get("promptFeedback") or {}
                     block_reason = prompt_feedback.get("blockReason")
                     detail = f" (prompt blocked: {block_reason})" if block_reason else ""
