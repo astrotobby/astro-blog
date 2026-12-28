@@ -1612,9 +1612,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("British Academy Film Awards", queries)
         self.assertIn("BAFTA award ceremony", queries)
         self.assertIn("Academy Awards ceremony", queries)
-        self.assertIn("award ceremony trophy presentation", queries)
-        self.assertIn("award show audience applause", queries)
-        self.assertLessEqual(len(queries), 5)
+        self.assertLessEqual(len(queries), 3)
 
     def test_fetch_assets_uses_each_master_dimensions(self):
         script = {
