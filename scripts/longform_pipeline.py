@@ -1831,50 +1831,90 @@ def _compatible_chat_text(payload) -> str:
 
 
 def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt, system):
-    """Try only model IDs already verified as free by the provider's live catalogue."""
+    """Try verified free models with a bounded provider-wide 429 cooldown."""
     try:
         max_output_tokens = int(env("GATEWAY_MAX_OUTPUT_TOKENS", "6000"))
     except (TypeError, ValueError):
         max_output_tokens = 6000
     max_output_tokens = max(512, min(max_output_tokens, 8192))
-    for model_id in list(dict.fromkeys(model_ids))[:8]:
-        try:
-            response = requests.post(
-                base_url.rstrip("/") + "/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                json={
-                    "model": model_id,
-                    "messages": [
-                        {"role": "system", "content": str(system or "")},
-                        {"role": "user", "content": str(prompt or "")},
-                    ],
-                    "max_tokens": max_output_tokens,
-                },
-                timeout=(10, 120),
-            )
-            response.raise_for_status()
-            payload = response.json()
-            output = _compatible_chat_text(payload)
-            if not output:
-                log(f"{provider} free model {model_id} returned an empty completion; trying the next free route.")
-                continue
-            usage = payload.get("usage") if isinstance(payload, dict) else {}
-            total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
-            suffix = f"; total_tokens={total_tokens}" if total_tokens is not None else ""
-            log(f"{provider} completed long-form text generation via free model {model_id}{suffix}.")
-            return output
-        except requests.RequestException as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            # Do not emit provider response bodies: they may contain account or request data.
-            log(f"{provider} free model {model_id} unavailable (HTTP {status or 'network'}); trying the next verified free route.")
-        except Exception as exc:
-            log(f"{provider} free model {model_id} failed ({type(exc).__name__}); trying the next verified free route.")
-    return ""
 
+    def retry_delay(response):
+        headers = getattr(response, "headers", {}) or {}
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+        delay = 15.0
+        if raw:
+            try:
+                delay = float(raw)
+            except (TypeError, ValueError):
+                try:
+                    retry_at = email.utils.parsedate_to_datetime(str(raw))
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    delay = 15.0
+        return max(1.0, min(delay, 60.0))
+
+    models = list(dict.fromkeys(model_ids))[:8]
+    for model_id in models:
+        # A 429 is normally account/provider-wide. Retry the current model once
+        # after Retry-After, then stop this provider rather than hammering eight
+        # aliases that share the same exhausted free allowance.
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    base_url.rstrip("/") + "/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json={
+                        "model": model_id,
+                        "messages": [
+                            {"role": "system", "content": str(system or "")},
+                            {"role": "user", "content": str(prompt or "")},
+                        ],
+                        "max_tokens": max_output_tokens,
+                    },
+                    timeout=(10, 120),
+                )
+                response.raise_for_status()
+                payload = response.json()
+                output = _compatible_chat_text(payload)
+                if not output:
+                    log(f"{provider} free model {model_id} returned an empty completion; trying the next free route.")
+                    break
+                usage = payload.get("usage") if isinstance(payload, dict) else {}
+                total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+                suffix = f"; total_tokens={total_tokens}" if total_tokens is not None else ""
+                log(f"{provider} completed long-form text generation via free model {model_id}{suffix}.")
+                return output
+            except requests.RequestException as exc:
+                response_obj = getattr(exc, "response", None)
+                status = getattr(response_obj, "status_code", None)
+                # Do not emit provider response bodies: they may contain account
+                # or request data. Honour Retry-After for rate-limited free APIs.
+                if status == 429:
+                    if attempt == 0:
+                        delay = retry_delay(response_obj)
+                        log(
+                            f"{provider} free endpoint rate-limited model {model_id} "
+                            f"(HTTP 429); waiting {delay:.0f}s and retrying once."
+                        )
+                        time_module.sleep(delay)
+                        continue
+                    log(
+                        f"{provider} free endpoint remained rate-limited after its "
+                        f"Retry-After window; cooling this provider for the current request."
+                    )
+                    return ""
+                log(f"{provider} free model {model_id} unavailable (HTTP {status or 'network'}); trying the next verified free route.")
+                break
+            except Exception as exc:
+                log(f"{provider} free model {model_id} failed ({type(exc).__name__}); trying the next verified free route.")
+                break
+    return ""
 
 
 def _generate_with_experiential_labs(prompt, system=""):
