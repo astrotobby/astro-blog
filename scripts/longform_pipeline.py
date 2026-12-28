@@ -3259,7 +3259,6 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         if (
             review["overall"] >= ENGAGEMENT_PASS_SCORE
             and not weak_dimensions
-            and not review.get("weaknesses")
         ):
             break
         if revision >= ENGAGEMENT_MAX_REVISIONS:
