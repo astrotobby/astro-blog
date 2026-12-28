@@ -815,6 +815,79 @@ class FootageBriefTests(unittest.TestCase):
             "set crew",
         )
 
+    def test_coverr_quota_exhaustion_does_not_let_pexels_starve_pixabay_fallback(self):
+        pexels_candidates = [
+            {
+                "id": f"pexels:broken-{index}",
+                "provider": "Pexels",
+                "creator": f"Pexels creator {index}",
+                "score": 1.03,
+                "url": f"https://cdn.pexels.test/broken-{index}.mp4",
+                "source_url": "https://www.pexels.com/",
+                "query": "developer laptop",
+            }
+            for index in range(1, 9)
+        ]
+        pixabay_candidate = {
+            "id": "pixabay:working-fallback",
+            "provider": "Pixabay",
+            "creator": "Pixabay creator",
+            "score": 0.95,
+            "url": "https://cdn.pixabay.test/working.mp4",
+            "source_url": "https://pixabay.com/",
+            "query": "developer laptop",
+        }
+        attempts = []
+
+        def fake_download(candidate, destination, _timeout):
+            attempts.append(candidate["id"])
+            if candidate["provider"] == "Pexels":
+                return False
+            Path(destination).write_bytes(b"verified-moving-video" * 256)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["developer laptop"]),
+                # A Coverr 403/quota failure is normalized to an empty result by
+                # the provider adapter; production must then reach other sources.
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=pexels_candidates),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[pixabay_candidate]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(generate_video, "_video_motion_score", return_value=3.4),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "FOOTAGE_MAX_DOWNLOAD_ATTEMPTS", 8),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    44,
+                    {"broll": "developer laptop", "fallback": ""},
+                    1920, 1080, set(), set(), set(), "horizontal",
+                    context_title="software developer story",
+                )
+
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], "pixabay:working-fallback")
+        self.assertEqual(provenance["provider"], "Pixabay")
+        self.assertEqual(attempts[:2], ["pexels:broken-1", "pixabay:working-fallback"])
+
+    def test_video_candidate_interleaving_preserves_provider_fairness_and_rank(self):
+        candidates = [
+            {"id": "px-1", "provider": "Pexels", "score": 1.2},
+            {"id": "px-2", "provider": "Pexels", "score": 1.1},
+            {"id": "pb-1", "provider": "Pixabay", "score": 1.0},
+            {"id": "cr-1", "provider": "Coverr", "score": 0.9},
+            {"id": "wc-1", "provider": "Wikimedia Commons Video", "score": 0.8},
+        ]
+        result = generate_video._interleave_video_candidates(candidates)
+        self.assertEqual(
+            [item["id"] for item in result],
+            ["cr-1", "px-1", "pb-1", "wc-1", "px-2"],
+        )
+
     def test_stock_video_search_uses_story_context_fallback_queries(self):
         candidate = {
             "id": "coverr:story-context-film",
