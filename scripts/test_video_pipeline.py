@@ -2414,6 +2414,7 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
             with (
                 patch.object(generate_video, "OUT", Path(temporary_dir)),
                 patch.object(generate_video.asyncio, "run", side_effect=RuntimeError("mock Edge failure")),
+                patch.object(generate_video.time, "sleep"),
             ):
                 with self.assertRaisesRegex(RuntimeError, "male Edge TTS narrator"):
                     generate_video._make_voice_fallback("A short test narration.", cfg)
