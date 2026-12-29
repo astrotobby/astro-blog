@@ -279,6 +279,79 @@ def _post_one(destination: str, render: dict, cfg: dict, dry_run: bool) -> dict:
     raise ValueError(f"Unsupported social destination: {destination}")
 
 
+def _check_facebook_page_credentials() -> dict:
+    """Validate the configured Page token through a read-only Meta Graph API request.
+
+    The token is passed only to Meta. It is never included in logs, exceptions, or
+    returned JSON. A matching Page ID proves the token resolves to the intended Page.
+    """
+    page_id = os.environ.get("FACEBOOK_PAGE_ID", "").strip()
+    token = os.environ.get("FACEBOOK_PAGE_TOKEN", "").strip()
+    if not page_id or not token:
+        return {
+            "ok": False,
+            "skipped": "no creds",
+            "missing": [
+                name for name, value in (
+                    ("FACEBOOK_PAGE_ID", page_id),
+                    ("FACEBOOK_PAGE_TOKEN", token),
+                ) if not value
+            ],
+        }
+
+    try:
+        response = requests.get(
+            f"https://graph.facebook.com/v27.0/{page_id}",
+            params={"fields": "id,name", "access_token": token},
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        # Exception strings may contain request URLs, including query parameters.
+        return {
+            "ok": False,
+            "error": f"Meta Graph API request failed: {type(exc).__name__}",
+        }
+
+    try:
+        payload = response.json() if response.content else {}
+    except ValueError:
+        payload = {}
+
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if response.status_code >= 300 or isinstance(error, dict):
+        safe_error = error if isinstance(error, dict) else {}
+        message = str(safe_error.get("message") or "Meta rejected the Page credential")
+        # Defensive redaction in case an upstream response echoes the Page token.
+        message = message.replace(token, "[REDACTED]")[:250]
+        code = safe_error.get("code")
+        subcode = safe_error.get("error_subcode")
+        details = {"http_status": response.status_code, "message": message}
+        if code is not None:
+            details["code"] = code
+        if subcode is not None:
+            details["error_subcode"] = subcode
+        invalid = code == 190 or subcode in {460, 463, 467}
+        return {
+            "ok": False,
+            "error": f"Meta Page token validation failed: {json.dumps(details, ensure_ascii=False)}",
+            "auth_blocked": invalid,
+        }
+
+    returned_id = str(payload.get("id") or "") if isinstance(payload, dict) else ""
+    if returned_id != page_id:
+        return {
+            "ok": False,
+            "error": "Meta returned a Page identity that does not match FACEBOOK_PAGE_ID",
+        }
+
+    return {
+        "ok": True,
+        "page_id": returned_id,
+        "page_name": str(payload.get("name") or ""),
+        "validation": "Meta Graph API read-only Page identity check",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
@@ -302,7 +375,12 @@ def main() -> int:
         results = {}
         for destination in DESTINATIONS:
             try:
-                results[destination] = _post_one(destination, dummy, cfg, True)
+                if destination == "facebook":
+                    results[destination] = _check_facebook_page_credentials()
+                else:
+                    # Rumble remains an owner-reviewed manual handoff. Its dry-run
+                    # check confirms credential presence without signing in or posting.
+                    results[destination] = _post_one(destination, dummy, cfg, True)
             except Exception as exc:
                 results[destination] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
             print(json.dumps({
@@ -313,8 +391,9 @@ def main() -> int:
         missing = [name for name, result in results.items()
                    if not result.get("ok") and result.get("skipped") == "no creds"]
         errors = [name for name, result in results.items() if result.get("error")]
-        log(f"Social credential preflight: {len(DESTINATIONS)-len(missing)-len(errors)}/{len(DESTINATIONS)} configured")
-        return 1 if errors else 0
+        configured = sum(1 for result in results.values() if result.get("ok"))
+        log(f"Social destination preflight: {configured}/{len(DESTINATIONS)} validated/configured")
+        return 1 if missing or errors else 0
 
     state_path = STATE / "longform_social_ledger.json"
     state = _load_state(state_path)
