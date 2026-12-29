@@ -3155,3 +3155,58 @@ class PersistentInfluencerLayoutTests(unittest.TestCase):
                         Path(temp) / "pip.mp4",
                         {"influencer": {"pip_position": "center"}},
                     )
+
+
+class WikimediaCommonsVideoDownloadHeaderTests(unittest.TestCase):
+    def test_commons_video_download_sends_user_agent_and_file_page_referer(self):
+        candidate = {
+            "id": "wikimedia-commons-video:header-test",
+            "provider": "Wikimedia Commons Video",
+            "url": "https://upload.wikimedia.test/server-room.webm",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Server_room.webm",
+        }
+
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def iter_content(chunk_size):
+                return [b"verified moving video bytes"]
+
+        with TemporaryDirectory() as temporary_dir:
+            destination = Path(temporary_dir) / "commons.webm"
+            with (
+                patch.object(generate_video.requests, "get", return_value=FakeResponse()) as request_get,
+                patch.object(generate_video, "_is_video_valid", return_value=True),
+            ):
+                self.assertTrue(generate_video._download_candidate(candidate, destination, 10))
+
+            self.assertTrue(destination.is_file())
+            headers = request_get.call_args.kwargs["headers"]
+            self.assertIn("AstroTobbyLongform/1.0", headers["User-Agent"])
+            self.assertEqual(headers["Referer"], candidate["source_url"])
+            self.assertIn("video/*", headers["Accept"])
+
+    def test_non_commons_video_download_does_not_receive_commons_headers(self):
+        candidate = {
+            "id": "coverr:header-test",
+            "provider": "Coverr",
+            "url": "https://cdn.coverr.test/clip.mp4",
+        }
+
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def iter_content(chunk_size):
+                return [b"verified moving video bytes"]
+
+        with TemporaryDirectory() as temporary_dir:
+            destination = Path(temporary_dir) / "coverr.mp4"
+            with (
+                patch.object(generate_video.requests, "get", return_value=FakeResponse()) as request_get,
+                patch.object(generate_video, "_is_video_valid", return_value=True),
+            ):
+                self.assertTrue(generate_video._download_candidate(candidate, destination, 10))
+
+            self.assertNotIn("headers", request_get.call_args.kwargs)
