@@ -2,8 +2,7 @@
 title: "Anthropic caught deploying undisclosed device scanning software in desktop app"
 description: "Anthropic faced backlash after deploying an undisclosed data-collection experiment called Umber Finch through the Claude desktop application."
 pubDate: 2026-12-29
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "cybersecurity server room abstract digital data"
+image: "https://images.pexels.com/photos/37730211/pexels-photo-37730211.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [anthropic, llm, tech-news, policy]
 author: "Astro Tobby"
 ---
