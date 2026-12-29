@@ -2641,6 +2641,17 @@ def narration_word_count(text):
     return len(re.findall(r"\b[\w'-]+\b", text))
 
 
+def assert_longform_word_gate(narration, stage):
+    """Fail closed unless the spoken script is still inside the 1,500-2,200 word gate."""
+    words = narration_word_count(narration)
+    if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
+        raise NarrativeQualityGateError(
+            f"{stage} produced {words} words; expected "
+            f"{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
+        )
+    return words
+
+
 def trim_narration_to_word_limit(text, max_words):
     """Keep whole sentences where possible while enforcing the spoken-word ceiling."""
     if max_words <= 0:
@@ -3874,7 +3885,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             log(f"Continuation attempt {attempt+1} remained below the {MIN_LONGFORM_WORDS:,}-word minimum; requesting one bounded top-up")
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS: raise RuntimeError(f"Script word count outside bounds: {words} (minimum {MIN_LONGFORM_WORDS:,}; maximum {MAX_LONGFORM_WORDS:,})")
     narration = repair_narration_integrity(narration, lead["title"], sources, model, system)
-    words = narration_word_count(narration)
+    words = assert_longform_word_gate(narration, "Narration continuity repair")
     weak_dimensions = []
     initial_manus_review = dict(manus_result.get("review") or {}) if manus_result else None
     for revision in range(ENGAGEMENT_MAX_REVISIONS + 1):
@@ -3958,7 +3969,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 review=review, revision=revision + 1,
             )
         narration = repair_narration_integrity(narration, lead["title"], sources, model, system)
-        words = narration_word_count(narration)
+        words = assert_longform_word_gate(narration, "Post-revision continuity repair")
     else:
         raise RuntimeError("Narration engagement review ended without a pass result")
     log(
@@ -3966,7 +3977,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         + ", ".join(f"{key}={review[key]:.1f}/10" for key in (*ENGAGEMENT_DIMENSIONS, "overall"))
     )
     narration = strip_video_brand_names(narration)
-    words = narration_word_count(narration)
+    words = assert_longform_word_gate(narration, "Final packaged narration")
     final_integrity_issues = narration_integrity_issues(narration)
     if final_integrity_issues:
         raise NarrativeQualityGateError("Narration continuity gate failed: " + "; ".join(final_integrity_issues[:3]))

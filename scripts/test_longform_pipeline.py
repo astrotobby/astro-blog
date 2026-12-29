@@ -1037,6 +1037,87 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("additional", top_up_prompt)
         self.assertIn("SOURCE BUNDLE:", top_up_prompt)
 
+    def test_integrity_repair_cannot_drop_the_packaged_script_below_the_word_gate(self):
+        narration = " ".join(["supported"] * 1500)
+        response = json.dumps({
+            "title": "A source-grounded technology story",
+            "description": "A short, accurate report.",
+            "tags": ["technology", "AI", "analysis", "software", "news", "research", "innovation", "explainer"],
+            "narration": narration,
+        })
+        source = {
+            "publisher": "Example Publisher",
+            "published_at": "2026-11-19T00:00:00Z",
+            "title": "Primary report about the event",
+            "url": "https://news.example/report",
+            "article_text": "The verified report describes the event, the people involved and the documented timeline.",
+            "summary": "A corroborating summary.",
+        }
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
+        with (
+            patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)),
+            patch.object(pipeline.manus_pool.ManusPool, "is_configured", return_value=False),
+            patch.object(pipeline, "_generate_text", return_value=response),
+            patch.object(
+                pipeline, "repair_narration_integrity",
+                return_value=" ".join(["short"] * 1400),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                pipeline.NarrativeQualityGateError,
+                "Narration continuity repair produced 1400 words",
+            ):
+                pipeline.create_package(
+                    "digital_nomad",
+                    {"title": "Verified lead story", "url": "https://news.example/lead"},
+                    [source],
+                )
+
+    def test_final_package_rechecks_the_word_gate_after_brand_stripping(self):
+        narration = " ".join(["supported"] * 1500)
+        response = json.dumps({
+            "title": "A source-grounded technology story",
+            "description": "A short, accurate report.",
+            "tags": ["technology", "AI", "analysis", "software", "news", "research", "innovation", "explainer"],
+            "narration": narration,
+        })
+        source = {
+            "publisher": "Example Publisher",
+            "published_at": "2026-11-19T00:00:00Z",
+            "title": "Primary report about the event",
+            "url": "https://news.example/report",
+            "article_text": "The verified report describes the event, the people involved and the documented timeline.",
+            "summary": "A corroborating summary.",
+        }
+        values = {"GEMINI_API_KEY": "test-key", "ALLOW_GEMINI_API": "true", "GEMINI_MODEL": "gemini-3.5-flash-lite", "LONGFORM_MODEL": "test-model"}
+        real_strip = pipeline.strip_video_brand_names
+        narration_strips = {"count": 0}
+
+        def strip_after_first_full_narration(text):
+            cleaned = real_strip(text)
+            if pipeline.narration_word_count(cleaned) >= pipeline.MIN_LONGFORM_WORDS:
+                narration_strips["count"] += 1
+                if narration_strips["count"] >= 2:
+                    return " ".join(cleaned.split()[:1490])
+            return cleaned
+
+        with (
+            patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)),
+            patch.object(pipeline.manus_pool.ManusPool, "is_configured", return_value=False),
+            patch.object(pipeline, "_generate_text", return_value=response),
+            patch.object(pipeline, "repair_narration_integrity", side_effect=lambda text, *args, **kwargs: text),
+            patch.object(pipeline, "strip_video_brand_names", side_effect=strip_after_first_full_narration),
+        ):
+            with self.assertRaisesRegex(
+                pipeline.NarrativeQualityGateError,
+                "Final packaged narration produced 1490 words",
+            ):
+                pipeline.create_package(
+                    "digital_nomad",
+                    {"title": "Verified lead story", "url": "https://news.example/lead"},
+                    [source],
+                )
+
 
 class NarrativeQualityRecoveryTests(unittest.TestCase):
     def test_manus_engagement_revision_gets_explicit_repetition_cleanup_instructions(self):

@@ -2122,6 +2122,42 @@ class FootageBriefTests(unittest.TestCase):
             result = generate_video._coverr_video_search(
                 "factory", 1920, 1080, excluded_ids={"coverr:already-used"}
             )
+        self.assertEqual(result, [])
+        request_get.assert_not_called()
+
+    def test_coverr_budget_exhaustion_reuses_only_query_relevant_cached_clips(self):
+        values = {
+            "COVERR_API_KEY": "budget-pool-relevant-first",
+            "COVERR_API_KEY_2": "budget-pool-relevant-second",
+        }
+        counts = {
+            hashlib.sha256(values["COVERR_API_KEY"].encode("utf-8")).hexdigest():
+                generate_video.COVERR_MAX_REQUESTS_PER_KEY_PER_RUN,
+            hashlib.sha256(values["COVERR_API_KEY_2"].encode("utf-8")).hexdigest():
+                generate_video.COVERR_MAX_REQUESTS_PER_KEY_PER_RUN,
+        }
+        cache = {
+            generate_video._cache_key("coverr", "software developer laptop", 1920, 1080): {
+                "cached_at": __import__("time").time(),
+                "candidates": [{
+                    "id": "coverr:pooled-laptop",
+                    "provider": "Coverr",
+                    "url": "https://cdn.test/pooled-laptop.mp4",
+                    "query": "software developer laptop",
+                    "title": "Developer working on a laptop",
+                    "score": 0.9,
+                }],
+            }
+        }
+        with (
+            patch.object(generate_video, "_search_cache", cache),
+            patch.object(generate_video, "_coverr_request_counts", counts),
+            patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+            patch.object(generate_video.requests, "get") as request_get,
+        ):
+            result = generate_video._coverr_video_search(
+                "developer laptop", 1920, 1080, excluded_ids={"coverr:already-used"}
+            )
         self.assertEqual([item["id"] for item in result], ["coverr:pooled-laptop"])
         request_get.assert_not_called()
 
@@ -2237,7 +2273,8 @@ class FootageBriefTests(unittest.TestCase):
             "url": "https://images-assets.nasa.gov/video/robotics.mp4",
             "source_url": "https://images.nasa.gov/details/SSC2026m000132",
             "query": "robotic arm factory",
-            "title": "FIRST Robotics Competition",
+            "title": "Robotic arm on a factory assembly line",
+            "description": "A robotic arm moves parts across a factory floor.",
             "license": "pdm",
         }
 
@@ -2356,6 +2393,9 @@ class FootageBriefTests(unittest.TestCase):
                 patch.object(generate_video, "_extract_footage_segment", side_effect=fake_extract),
                 patch.object(generate_video, "_video_motion_score", return_value=3.2),
                 patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "_visual_hashes", return_value=["segment-hash-a", "segment-hash-b"]),
+                patch.object(generate_video, "_find_visual_duplicate", return_value=None),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
             ):
                 asset, provenance = generate_video._fetch_video_asset(
                     82,
@@ -2366,6 +2406,47 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(provenance["id"], "coverr:long-factory#segment-8000")
         self.assertEqual(provenance["provider"], "Coverr")
         self.assertEqual(provenance["motion_score"], 3.2)
+
+    def test_accepted_clip_reserves_full_duration_so_later_segments_cannot_overlap(self):
+        with TemporaryDirectory() as temporary_dir:
+            source_path = Path(temporary_dir) / "long-source.mp4"
+            source_path.write_bytes(b"long-source-bytes" * 256)
+            with (
+                patch.object(generate_video, "_accepted_footage_sources", []),
+                patch.object(generate_video, "ffprobe_duration", return_value=20.0),
+                patch.object(generate_video, "_visual_hashes", return_value=["full-clip-hash"]),
+            ):
+                generate_video._remember_accepted_footage(
+                    {"id": "coverr:long-factory", "provider": "Coverr", "query": "factory"},
+                    source_path,
+                    {"id": "coverr:long-factory"},
+                )
+                reserved = generate_video._accepted_footage_sources[0]
+                segments = generate_video._unused_footage_segment_candidates()
+        self.assertEqual(reserved["used_until"], 20.0)
+        self.assertEqual(segments, [])
+
+    def test_nasa_search_rejects_candidates_unrelated_to_the_scene_query(self):
+        self.assertFalse(
+            generate_video._candidate_matches_footage_query(
+                {
+                    "query": "robotic arm factory",
+                    "title": "Earth views from the International Space Station",
+                    "description": "Orbital sunrise over the Pacific Ocean",
+                },
+                "robotic arm factory",
+            )
+        )
+        self.assertTrue(
+            generate_video._candidate_matches_footage_query(
+                {
+                    "query": "robotic arm factory",
+                    "title": "Robotic arm on a factory assembly line",
+                    "description": "A robotic arm moves parts across a factory floor.",
+                },
+                "robotic arm factory",
+            )
+        )
 
 
 class VoiceAndEditTimingTests(unittest.TestCase):

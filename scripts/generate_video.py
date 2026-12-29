@@ -295,15 +295,16 @@ def _coverr_unused_cached_candidates(excluded_ids=None, query="", target_w=1920,
             pooled.append(scored)
     pooled.sort(key=lambda item: item.get("score") or 0, reverse=True)
     if query_terms:
-        relevant = [
+        # Cross-query harvest may recover unused clips, but only when the cached
+        # metadata still matches the current scene. Unrelated leftovers would
+        # violate the real-footage relevance bar.
+        pooled = [
             item for item in pooled
             if query_terms & set(re.findall(
                 r"[a-z0-9]+",
                 " ".join(str(item.get(key) or "") for key in ("query", "title", "description")).casefold(),
             ))
         ]
-        if relevant:
-            pooled = relevant + [item for item in pooled if item not in relevant]
     return pooled[: max(1, int(limit))]
 
 
@@ -1652,6 +1653,12 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             clip_id = str(candidate.get("id") or "").strip()
             if not clip_id or clip_id in used_clips or clip_id in recent_ids:
                 continue
+            if not _candidate_matches_footage_query(candidate, nasa_query):
+                log(
+                    f"scene {index} [{variant}] rejected NASA footage {clip_id}: "
+                    f"title/description does not match {nasa_query!r}"
+                )
+                continue
             remaining = deadline - time.monotonic()
             if remaining < 1.0:
                 break
@@ -1733,6 +1740,29 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 )
                 destination.unlink(missing_ok=True)
                 continue
+        try:
+            segment_hashes = _visual_hashes(destination)
+        except Exception as exc:
+            log(
+                f"scene {index} [{variant}] rejected footage segment {candidate['id']}: "
+                f"visual fingerprint failed ({type(exc).__name__}: {str(exc)[:140]})"
+            )
+            destination.unlink(missing_ok=True)
+            continue
+        duplicate = _find_visual_duplicate(
+            segment_hashes,
+            _load_footage_history() + [
+                {"id": source.get("id"), "visual_hashes": source.get("visual_hashes") or []}
+                for source in _accepted_footage_sources
+            ],
+        )
+        if duplicate:
+            log(
+                f"scene {index} [{variant}] rejected footage segment {candidate['id']}: "
+                f"near-duplicate of {duplicate.get('id', 'unknown')}"
+            )
+            destination.unlink(missing_ok=True)
+            continue
         used_clips.add(candidate["id"])
         for source in _accepted_footage_sources:
             if source.get("id") == candidate.get("source_id"):
@@ -2327,7 +2357,11 @@ def _nasa_video_search(query, target_w, target_h, excluded_ids=None):
     excluded_ids = {str(value) for value in (excluded_ids or set())}
     cached = _cache_get("nasa-images-video", query, target_w, target_h)
     if cached is not None:
-        fresh = [item for item in cached if str(item.get("id") or "") not in excluded_ids]
+        fresh = [
+            item for item in cached
+            if str(item.get("id") or "") not in excluded_ids
+            and _candidate_matches_footage_query(item, query)
+        ]
         if fresh:
             log(f"NASA Images video cache hit for {query!r}")
             return fresh
@@ -2370,7 +2404,10 @@ def _nasa_video_search(query, target_w, target_h, excluded_ids=None):
                 "attribution": "NASA",
                 "query": query,
             })
-        ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+        ranked = [
+            item for item in sorted(candidates, key=lambda item: item["score"], reverse=True)
+            if _candidate_matches_footage_query(item, query)
+        ]
         if ranked:
             _cache_put("nasa-images-video", query, target_w, target_h, ranked)
         log(f"NASA Images found {len(ranked)} public-domain video candidate(s) for {query!r}")
@@ -2380,11 +2417,42 @@ def _nasa_video_search(query, target_w, target_h, excluded_ids=None):
         return []
 
 
+def _footage_query_terms(query):
+    return {
+        token for token in re.findall(r"[a-z0-9]+", str(query or "").casefold())
+        if len(token) >= 4 and token not in _COVERR_QUERY_NOISE
+    }
+
+
+def _candidate_matches_footage_query(candidate, query):
+    """Keep last-resort footage only when catalogue metadata matches the scene."""
+    terms = _footage_query_terms(query)
+    if not terms:
+        return True
+    # Ignore the stamped search query: last-resort providers copy the scene
+    # query onto every hit, which would otherwise make unrelated clips look relevant.
+    blob = " ".join(
+        str((candidate or {}).get(key) or "")
+        for key in ("title", "description")
+    ).casefold()
+    if not blob.strip():
+        blob = str((candidate or {}).get("query") or "").casefold()
+    return bool(terms & set(re.findall(r"[a-z0-9]+", blob)))
+
+
 def _remember_accepted_footage(candidate, path, provenance):
     try:
         duration = ffprobe_duration(path)
     except Exception:
         duration = 0.0
+    hashes = []
+    try:
+        hashes = _visual_hashes(Path(path))
+    except Exception:
+        hashes = []
+    # Scene windows are unknown at download time, and a long narration window may
+    # consume the whole clip. Reserve the full source so a later "segment" cannot
+    # replay frames already used by the original scene.
     _accepted_footage_sources.append({
         "id": str((candidate or {}).get("id") or (provenance or {}).get("id") or ""),
         "path": str(path),
@@ -2398,7 +2466,8 @@ def _remember_accepted_footage(candidate, path, provenance):
         "license_version": (candidate or {}).get("license_version") or (provenance or {}).get("license_version"),
         "license_url": (candidate or {}).get("license_url") or (provenance or {}).get("license_url"),
         "attribution": (candidate or {}).get("attribution") or (provenance or {}).get("attribution"),
-        "used_until": min(float(duration or 0.0), FOOTAGE_SEGMENT_SECONDS),
+        "visual_hashes": hashes,
+        "used_until": float(duration or 0.0),
     })
 
 
