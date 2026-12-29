@@ -2,8 +2,7 @@
 title: "Why Industry Insiders Are Calling 2026 the Last Normal Year in AI"
 description: "According to The AI Grid, rapid AI milestones in math and coding throughout 2026 have experts warning that 2027 will bring unprecedented changes."
 pubDate: 2026-12-29
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic artificial intelligence technology"
+image: "https://images.pexels.com/photos/8386440/pexels-photo-8386440.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, research, llm, ai-agents]
 author: "Astro Tobby"
 ---
