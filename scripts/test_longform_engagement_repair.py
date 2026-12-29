@@ -81,6 +81,7 @@ class LongformNarrativeRepairTests(unittest.TestCase):
                     narration_with_words(1468),
                     narration_with_words(1499),
                     "",
+                    "",
                 ],
             ),
             patch.object(longform_pipeline, "env", return_value=""),
@@ -94,6 +95,82 @@ class LongformNarrativeRepairTests(unittest.TestCase):
                     "test-model",
                     "test-system",
                 )
+
+    def test_later_shorter_repair_does_not_discard_the_best_near_minimum_candidate(self):
+        with (
+            patch.object(
+                longform_pipeline, "env",
+                side_effect=lambda name, default=None: (
+                    "auto:longform" if name == "FREELLMAPI_REPAIR_MODELS" else default
+                ),
+            ),
+            patch.object(
+                longform_pipeline, "_generate_with_freellmapi",
+                side_effect=[
+                    narration_with_words(1484),
+                    narration_with_words(1405),
+                    narration_with_words(1405),
+                ],
+            ) as free_provider,
+            patch.object(
+                longform_pipeline, "_generate_text",
+                side_effect=[
+                    narration_with_words(1400),
+                    narration_with_words(1405),
+                    narration_with_words(1405),
+                    narration_with_words(56),
+                ],
+            ) as generate,
+        ):
+            narration, count = longform_pipeline.improve_narrative_engagement(
+                narration_with_words(1591),
+                "PlayStation Privacy Policy: 3 Ways AI Uses Your Data",
+                self.sources,
+                ["Improve pacing and clarity"],
+                "test-model",
+                "test-system",
+            )
+
+        self.assertEqual(
+            [call.kwargs["model_override"] for call in free_provider.call_args_list],
+            list(longform_pipeline.DEFAULT_LONGFORM_REPAIR_MODELS),
+        )
+        self.assertGreaterEqual(count, longform_pipeline.MIN_LONGFORM_WORDS)
+        self.assertLessEqual(count, longform_pipeline.MAX_LONGFORM_WORDS)
+        self.assertEqual(count, 1540)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1540)
+        self.assertIn("CURRENT CANDIDATE (1484 words)", generate.call_args_list[2].args[0])
+        self.assertIn("CURRENT COMPLETE NARRATION (1484 words)", generate.call_args_list[3].args[0])
+        self.assertNotIn("CURRENT COMPLETE NARRATION (1405 words)", generate.call_args_list[3].args[0])
+
+    def test_undersized_continuation_is_retried_from_the_combined_candidate(self):
+        with (
+            patch.object(
+                longform_pipeline, "_generate_text",
+                side_effect=[
+                    narration_with_words(1400),
+                    narration_with_words(1468),
+                    narration_with_words(1461),
+                    narration_with_words(20),
+                    narration_with_words(80),
+                ],
+            ) as generate,
+            patch.object(longform_pipeline, "env", return_value=""),
+        ):
+            narration, count = longform_pipeline.improve_narrative_engagement(
+                "previous narration",
+                "A verified story",
+                self.sources,
+                ["Improve the progression"],
+                "test-model",
+                "test-system",
+            )
+
+        self.assertEqual(generate.call_count, 5)
+        self.assertEqual(count, 1568)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1568)
+        self.assertIn("continuation", generate.call_args_list[4].args[0].lower())
+        self.assertIn("CURRENT COMPLETE NARRATION (1488 words)", generate.call_args_list[4].args[0])
 
 
 if __name__ == "__main__":

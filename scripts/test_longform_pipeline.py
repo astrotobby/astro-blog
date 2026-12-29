@@ -1210,7 +1210,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
             patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
             patch.object(
                 pipeline, "_generate_text",
-                side_effect=[short_edit, still_short, still_short_again, ""],
+                side_effect=[short_edit, still_short, still_short_again, "", ""],
             ) as generate,
         ):
             with self.assertRaisesRegex(
@@ -1225,7 +1225,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
                     "free-model",
                     "Use only verified evidence.",
                 )
-        self.assertEqual(generate.call_count, 4)
+        self.assertEqual(generate.call_count, 5)
 
     def test_failed_topic_is_replaced_with_another_corroborated_story(self):
         first = {"title": "First candidate that failed QA", "url": "https://news.example/first"}

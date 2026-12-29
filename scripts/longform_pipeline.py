@@ -2923,6 +2923,63 @@ Narration:
     return scores
 
 
+DEFAULT_LONGFORM_REPAIR_MODELS = (
+    "ovh/Mistral-Small-3.2-24B-Instruct-2506",
+    "ovh/Meta-Llama-3_3-70B-Instruct",
+    "ovh/gpt-oss-20b",
+)
+
+
+def normalize_spoken_narration(text):
+    cleaned = strip_video_brand_names(text or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def longform_repair_models():
+    """Return curated FreeLLMAPI text models for length repair.
+
+    Generic aliases such as auto:longform can resolve to a tiny model that
+    undershoots the 1,500-word gate. Keep explicit curated IDs when configured,
+    otherwise fall back to the verified text-generation list.
+    """
+    configured = env(
+        "FREELLMAPI_REPAIR_MODELS", ",".join(DEFAULT_LONGFORM_REPAIR_MODELS)
+    )
+    raw_models = [
+        item.strip()
+        for item in str(configured or "").split(",")
+        if item.strip()
+    ]
+    repair_models = [
+        item for item in raw_models
+        if not item.lower().startswith("auto:")
+    ][:3]
+    if raw_models and not repair_models:
+        return list(DEFAULT_LONGFORM_REPAIR_MODELS)
+    return repair_models
+
+
+def generate_length_repair_text(prompt, system, model):
+    """Run one repair generation without aborting the rest of the repair chain."""
+    try:
+        return _generate_text(prompt, system, model)
+    except RuntimeError as exc:
+        log(
+            "Length-repair provider chain unavailable "
+            f"({str(exc)[:180]}); keeping the best source-grounded candidate."
+        )
+        return ""
+
+
+def consider_length_repair_candidate(candidate, best_candidate, best_words):
+    """Keep the longest in-range source-grounded candidate seen so far."""
+    cleaned = normalize_spoken_narration(candidate)
+    words = narration_word_count(cleaned)
+    if words > best_words and words <= MAX_LONGFORM_WORDS:
+        return cleaned, words
+    return best_candidate, best_words
+
+
 def improve_narrative_engagement(
     narration, story_title, sources, weaknesses, model, system, review=None, revision=1
 ):
@@ -2978,7 +3035,7 @@ Non-negotiable craft rules:
 - Give the viewer a clear progression: what happened, how it happened, why it matters, what remains
   disputed or unresolved, and what happens next. End with a new insight or consequence, not another
   recap of the opening.
-- Aim for {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS-100:,} spoken words. Absolute bounds: {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words. Do not pad to hit the target.
+- The current narration has {narration_word_count(narration):,} spoken words. Return a complete rewrite of at least {MIN_LONGFORM_WORDS:,} words, aiming for 1,650-1,850. Absolute bounds: {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words. If you delete repetition, replace it with distinct source-supported detail so the rewrite stays inside those bounds. Do not return a shorter summary, and do not pad with repeated claims.
 - Return spoken narration only: no headings, chapter labels, bullets, markdown, URLs, stage directions,
   channel introductions, creator sign-offs, logos, watermarks, or project branding.
 - Never mention Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS. Preserve story-relevant
@@ -3056,29 +3113,22 @@ stage directions, channel branding, creator sign-off, or editing notes.
         # select a guard/classifier model that returns only a moderation label.
         # Use a short, curated list of verified text-generation models, then one
         # final policy-controlled provider-chain attempt if those are unavailable.
-        default_repair_models = (
-            "ovh/Mistral-Small-3.2-24B-Instruct-2506",
-            "ovh/Meta-Llama-3_3-70B-Instruct",
-            "ovh/gpt-oss-20b",
-        )
-        configured_repair_models = env(
-            "FREELLMAPI_REPAIR_MODELS", ",".join(default_repair_models)
-        )
-        repair_models = [
-            item.strip()
-            for item in str(configured_repair_models or "").split(",")
-            if item.strip()
-        ][:3]
+        repair_models = longform_repair_models()
         repaired = ""
         repaired_words = 0
+        best_candidate = revised
         best_repair_words = 0
+        candidate = ""
+        second_candidate = ""
         for repair_model in repair_models:
             candidate = _generate_with_freellmapi(
                 repair_prompt, system, model_override=repair_model
             )
-            candidate = strip_video_brand_names(candidate or "")
-            candidate = re.sub(r"\s+", " ", candidate).strip()
+            candidate = normalize_spoken_narration(candidate)
             candidate_words = narration_word_count(candidate)
+            best_candidate, _kept_words = consider_length_repair_candidate(
+                candidate, best_candidate, narration_word_count(best_candidate)
+            )
             best_repair_words = max(best_repair_words, candidate_words)
             log(
                 f"Source-grounded length repair via {repair_model} returned "
@@ -3095,15 +3145,23 @@ stage directions, channel branding, creator sign-off, or editing notes.
             )
 
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
-            candidate = _generate_text(repair_prompt, system, model)
-            candidate = strip_video_brand_names(candidate or "")
-            candidate = re.sub(r"\s+", " ", candidate).strip()
+            candidate = generate_length_repair_text(repair_prompt, system, model)
+            candidate = normalize_spoken_narration(candidate)
             candidate_words = narration_word_count(candidate)
+            previous_best_words = narration_word_count(best_candidate)
+            best_candidate, _kept_words = consider_length_repair_candidate(
+                candidate, best_candidate, previous_best_words
+            )
             best_repair_words = max(best_repair_words, candidate_words)
             log(
                 "Curated FreeLLMAPI repair models did not produce an accepted script; "
                 f"the configured free-provider chain returned {candidate_words} words."
             )
+            if candidate_words < previous_best_words:
+                log(
+                    "Keeping the longer source-grounded repair candidate "
+                    f"({previous_best_words} words) instead of the shorter rewrite."
+                )
             if MIN_LONGFORM_WORDS <= candidate_words <= MAX_LONGFORM_WORDS:
                 repaired, repaired_words = candidate, candidate_words
 
@@ -3112,7 +3170,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
         # expansion pass instead of rejecting a near-complete narration after
         # a single short response. The strict word-count gate remains unchanged.
         if repaired_words < MIN_LONGFORM_WORDS:
-            short_candidate = candidate if str(candidate or "").strip() else revised
+            short_candidate = best_candidate if str(best_candidate or "").strip() else revised
             short_candidate_words = narration_word_count(short_candidate)
             second_repair_prompt = f"""
 ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR — SECOND ATTEMPT.
@@ -3149,10 +3207,12 @@ CURRENT CANDIDATE ({short_candidate_words} words):
 Return the complete spoken narration only. No headings, lists, markdown, URLs,
 stage directions, channel branding, creator sign-off, or editing notes.
 """
-            second_candidate = _generate_text(second_repair_prompt, system, model)
-            second_candidate = strip_video_brand_names(second_candidate or "")
-            second_candidate = re.sub(r"\s+", " ", second_candidate).strip()
+            second_candidate = generate_length_repair_text(second_repair_prompt, system, model)
+            second_candidate = normalize_spoken_narration(second_candidate)
             second_words = narration_word_count(second_candidate)
+            best_candidate, _kept_words = consider_length_repair_candidate(
+                second_candidate, best_candidate, narration_word_count(best_candidate)
+            )
             best_repair_words = max(best_repair_words, second_words)
             log(
                 "Second source-grounded length repair returned "
@@ -3168,12 +3228,13 @@ stage directions, channel branding, creator sign-off, or editing notes.
             # instead of rewriting the entire script again (which often compresses
             # the narration a second time). This is not padding: the added passage
             # must supply new, supported detail and still pass the exact word gate.
-            base_candidate = max(
-                (revised, candidate, second_candidate),
-                key=narration_word_count,
-            )
-            base_words = narration_word_count(base_candidate)
-            if MIN_LONGFORM_WORDS > base_words <= MAX_LONGFORM_WORDS:
+            # Retry once if the first continuation undershoots, matching the
+            # initial-draft expansion budget.
+            for continuation_attempt in range(2):
+                base_candidate = best_candidate if str(best_candidate or "").strip() else revised
+                base_words = narration_word_count(base_candidate)
+                if not (MIN_LONGFORM_WORDS > base_words <= MAX_LONGFORM_WORDS):
+                    break
                 needed = MIN_LONGFORM_WORDS - base_words
                 target_additions = min(360, max(120, needed + 100))
                 continuation_prompt = f"""
@@ -3203,9 +3264,8 @@ CURRENT COMPLETE NARRATION ({base_words} words):
 
 Return only the additional spoken narration, not the full script.
 """
-                continuation = _generate_text(continuation_prompt, system, model)
-                continuation = strip_video_brand_names(continuation or "")
-                continuation = re.sub(r"\s+", " ", continuation).strip()
+                continuation = generate_length_repair_text(continuation_prompt, system, model)
+                continuation = normalize_spoken_narration(continuation)
                 continuation_words = narration_word_count(continuation)
                 available_words = max(0, MAX_LONGFORM_WORDS - base_words)
                 if continuation_words > available_words:
@@ -3213,16 +3273,20 @@ Return only the additional spoken narration, not the full script.
                     continuation_words = narration_word_count(continuation)
                 combined = (base_candidate.rstrip() + " " + continuation.lstrip()).strip()
                 combined_words = narration_word_count(combined)
+                best_candidate, _kept_words = consider_length_repair_candidate(
+                    combined, best_candidate, base_words
+                )
                 best_repair_words = max(best_repair_words, combined_words)
                 log(
-                    f"Source-grounded continuation added {continuation_words} words; "
-                    f"candidate now has {combined_words} words."
+                    f"Source-grounded continuation attempt {continuation_attempt + 1}/2 "
+                    f"added {continuation_words} words; candidate now has {combined_words} words."
                 )
                 if MIN_LONGFORM_WORDS <= combined_words <= MAX_LONGFORM_WORDS:
                     repaired, repaired_words = combined, combined_words
+                    break
 
         if not MIN_LONGFORM_WORDS <= repaired_words <= MAX_LONGFORM_WORDS:
-            raise RuntimeError(
+            raise NarrativeQualityGateError(
                 f"Engagement revision produced {words} words; curated source-grounded "
                 f"repair chain produced {best_repair_words} words; expected "
                 f"{MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}"
