@@ -2618,10 +2618,12 @@ class VisualManifestGateTests(unittest.TestCase):
              "visual_hashes": ["1111111111111111", "2222222222222222"]},
             {"id": "coverr:action", "provider": "Coverr", "media_type": "video", "motion_score": 3.1,
              "visual_hashes": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]},
+            {"id": "nasa-images-video:action", "provider": "NASA Images Video", "media_type": "video",
+             "motion_score": 2.9, "visual_hashes": ["cccccccccccccccc", "dddddddddddddddd"]},
         ]
         with patch.dict("os.environ", {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
-            result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 2, assets)
-        self.assertEqual(result["asset_count"], 2)
+            result = pipeline.validate_visual_manifest("digital_nomad", "motion-job", 3, assets)
+        self.assertEqual(result["asset_count"], 3)
         self.assertEqual(result["policy"], "global-zero-reuse")
 
     def test_motion_quality_gate_rejects_video_wrapped_static_frames(self):
