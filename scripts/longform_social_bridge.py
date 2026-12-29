@@ -228,6 +228,53 @@ def _facebook_token_invalid(result: dict) -> bool:
     )
 
 
+def _facebook_preflight() -> dict:
+    """Read-only check that the configured token resolves the configured Facebook Page.
+
+    This verifies token validity and Page identity only. It does not publish media or
+    prove that the token has every write permission required by the video-upload API.
+    """
+    page_id = str(os.environ.get("FACEBOOK_PAGE_ID") or "").strip()
+    token = str(os.environ.get("FACEBOOK_PAGE_TOKEN") or "").strip()
+    if not page_id or not token:
+        return {"ok": False, "skipped": "no creds"}
+
+    try:
+        response = requests.get(
+            f"https://graph.facebook.com/v27.0/{page_id}",
+            params={"fields": "id,name", "access_token": token},
+            timeout=30,
+        )
+        try:
+            payload = response.json() if response.content else {}
+        except (TypeError, ValueError):
+            payload = {}
+
+        if response.status_code >= 300 or not isinstance(payload, dict) or payload.get("error"):
+            detail = payload.get("error") if isinstance(payload, dict) else None
+            detail = detail or getattr(response, "text", "")[:260] or "empty response"
+            detail = str(detail).replace(token, "[redacted]")[:300]
+            return {
+                "ok": False,
+                "error": f"Facebook Page token preflight HTTP {response.status_code}: {detail}",
+            }
+
+        resolved_page_id = str(payload.get("id") or "")
+        if resolved_page_id != page_id:
+            return {"ok": False, "error": "Facebook token resolved a different Page ID"}
+
+        result = {"ok": True, "page_id": page_id}
+        page_name = str(payload.get("name") or "").strip()
+        if page_name:
+            result["page_name"] = page_name
+        return result
+    except Exception as exc:
+        detail = str(exc).replace(token, "[redacted]")[:220]
+        return {
+            "ok": False,
+            "error": f"Facebook Page token preflight failed: {type(exc).__name__}: {detail}",
+        }
+
 def _destination_done(
     result: dict | None,
     destination: str | None = None,
@@ -302,7 +349,10 @@ def main() -> int:
         results = {}
         for destination in DESTINATIONS:
             try:
-                results[destination] = _post_one(destination, dummy, cfg, True)
+                if destination == "facebook":
+                    results[destination] = _facebook_preflight()
+                else:
+                    results[destination] = _post_one(destination, dummy, cfg, True)
             except Exception as exc:
                 results[destination] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
             print(json.dumps({
@@ -313,8 +363,9 @@ def main() -> int:
         missing = [name for name, result in results.items()
                    if not result.get("ok") and result.get("skipped") == "no creds"]
         errors = [name for name, result in results.items() if result.get("error")]
-        log(f"Social credential preflight: {len(DESTINATIONS)-len(missing)-len(errors)}/{len(DESTINATIONS)} configured")
-        return 1 if errors else 0
+        passed = len(DESTINATIONS) - len(missing) - len(errors)
+        log(f"Social credential preflight: {passed}/{len(DESTINATIONS)} destinations passed")
+        return 1 if errors or missing else 0
 
     state_path = STATE / "longform_social_ledger.json"
     state = _load_state(state_path)

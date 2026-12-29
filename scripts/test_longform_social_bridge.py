@@ -54,6 +54,84 @@ class LongformSocialSessionTests(unittest.TestCase):
         )
 
 
+class FacebookCredentialPreflightTests(unittest.TestCase):
+    class Response:
+        def __init__(self, payload, status_code=200):
+            import json
+            self._payload = payload
+            self.status_code = status_code
+            self.content = json.dumps(payload).encode("utf-8")
+            self.text = self.content.decode("utf-8")
+
+        def json(self):
+            return self._payload
+
+    def test_valid_page_token_resolves_expected_page_without_uploading(self):
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "page-123",
+            "FACEBOOK_PAGE_TOKEN": "test-page-token",
+        }):
+            with patch.object(
+                longform_social_bridge.requests, "get",
+                return_value=self.Response({"id": "page-123", "name": "Astro Tobby"}),
+            ) as get:
+                result = longform_social_bridge._facebook_preflight()
+
+        self.assertEqual(result, {
+            "ok": True, "page_id": "page-123", "page_name": "Astro Tobby"
+        })
+        get.assert_called_once_with(
+            "https://graph.facebook.com/v27.0/page-123",
+            params={"fields": "id,name", "access_token": "test-page-token"},
+            timeout=30,
+        )
+
+    def test_invalid_page_token_fails_preflight_and_redacts_token(self):
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "page-123",
+            "FACEBOOK_PAGE_TOKEN": "secret-page-token",
+        }):
+            with patch.object(
+                longform_social_bridge.requests, "get",
+                return_value=self.Response({
+                    "error": {
+                        "message": "Error validating access token",
+                        "type": "OAuthException",
+                        "code": 190,
+                    }
+                }, status_code=400),
+            ):
+                result = longform_social_bridge._facebook_preflight()
+
+        self.assertFalse(result["ok"])
+        self.assertIn("HTTP 400", result["error"])
+        self.assertIn("190", result["error"])
+        self.assertNotIn("secret-page-token", str(result))
+
+    def test_page_identity_mismatch_fails_preflight(self):
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "expected-page",
+            "FACEBOOK_PAGE_TOKEN": "test-page-token",
+        }):
+            with patch.object(
+                longform_social_bridge.requests, "get",
+                return_value=self.Response({"id": "different-page", "name": "Other Page"}),
+            ):
+                result = longform_social_bridge._facebook_preflight()
+
+        self.assertEqual(result, {
+            "ok": False, "error": "Facebook token resolved a different Page ID"
+        })
+
+    def test_missing_page_credentials_are_not_reported_as_passed(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with patch.object(longform_social_bridge.requests, "get") as get:
+                result = longform_social_bridge._facebook_preflight()
+
+        self.assertEqual(result, {"ok": False, "skipped": "no creds"})
+        get.assert_not_called()
+
+
 class LongformSocialDownloadTests(unittest.TestCase):
     def test_incomplete_release_download_is_retried_and_atomically_saved(self):
         expected = 120_000
