@@ -967,6 +967,11 @@ def _footage_brief(
             else ENTERTAINMENT_FILM_BROLL_PROFILE
         )
     text = (segment or "").lower()
+    if any(_matches_footage_signal(text, signal) for signal in (
+        "cooling", "refrigeration", "chiller", "chillers", "thermal management",
+        "liquid cooling", "cooling tower", "hvac", "overheating",
+    )):
+        return "data center cooling", "industrial refrigeration technician"
     for signals, concrete_query in CONCRETE_FOOTAGE_MATCHES:
         if any(_matches_footage_signal(text, signal) for signal in signals):
             fallback = profile["fallbacks"][(len(concrete_query) + len(segment)) % len(profile["fallbacks"])]
@@ -1046,6 +1051,21 @@ def _scene_keywords(segment: str, post_title: str, n_kw: int = 3) -> str:
     return " ".join(top) if top else post_title.lower()
 
 
+def _scene_visual_context(segment: str, previous_segment: str = "") -> str:
+    """Resolve pronoun-led visual beats using the immediately preceding narration."""
+    current = " ".join(str(segment or "").split()).strip()
+    previous = " ".join(str(previous_segment or "").split()).strip()
+    if not current or not previous:
+        return current
+    if re.match(
+        r"^(?:these|those|such|this|that|they|it|their|its|the same|as a result|because of that)\b",
+        current,
+        flags=re.IGNORECASE,
+    ):
+        return f"{previous} {current}".strip()
+    return current
+
+
 def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
     """Generate cinematic, semantically-typed scene prompts.
 
@@ -1096,8 +1116,11 @@ def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
         # Generate both a scene-specific stock-footage brief and a matching fallback.
         # The visual prompt remains available only if all footage sources fail.
         seg_kws = _scene_keywords(segment, post["title"])
+        search_segment = _scene_visual_context(
+            segment, segments[i - 1] if i else ""
+        )
         broll_query, fallback_query = _footage_brief(
-            segment, cat, scene_type, media_focus=scene_focus
+            search_segment, cat, scene_type, media_focus=scene_focus
         )
         # The opening shot must be anchored to this episode's actual lead story.
         # Without this, broad category fallbacks can select the same stock photo
@@ -1108,17 +1131,21 @@ def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
                 broll_query = _metadata_value(f"{story_terms} {broll_query}")
                 fallback_query = _metadata_value(f"{story_terms} {fallback_query}")
         if broll_query in used_queries:
-            profile_pool = FOOTAGE_BROLL_PROFILES.get(cat, FOOTAGE_BROLL_PROFILES["general_ai"])["fallbacks"]
-            variety_pool = FOOTAGE_VARIETY_POOLS.get(cat, profile_pool)
-            candidate_pool = tuple(dict.fromkeys((*profile_pool, *variety_pool)))
-            pool = [q for q in candidate_pool if q not in used_queries]
-            if not pool:
-                # Query reuse is safer than switching to a different subject category;
-                # the visual fingerprint gate still rejects any repeated asset.
-                pool = list(candidate_pool)
-            if pool:
-                fallback_query = broll_query
-                broll_query = pool[(i * 7) % len(pool)]
+            # Use this scene's specific fallback before switching to global variety.
+            if fallback_query and fallback_query not in used_queries:
+                broll_query, fallback_query = fallback_query, broll_query
+            else:
+                profile_pool = FOOTAGE_BROLL_PROFILES.get(cat, FOOTAGE_BROLL_PROFILES["general_ai"])["fallbacks"]
+                variety_pool = FOOTAGE_VARIETY_POOLS.get(cat, profile_pool)
+                candidate_pool = tuple(dict.fromkeys((*profile_pool, *variety_pool)))
+                pool = [q for q in candidate_pool if q not in used_queries]
+                if not pool:
+                    # Query reuse is safer than switching to a different subject category;
+                    # the visual fingerprint gate still rejects any repeated asset.
+                    pool = list(candidate_pool)
+                if pool:
+                    fallback_query = broll_query
+                    broll_query = pool[(i * 7) % len(pool)]
         used_queries.add(broll_query)
         shot_variant = SCENE_SHOT_VARIANTS.get(scene_type, "editorial action shot")
         broll_query = _metadata_value(f"{broll_query} {shot_variant}")
