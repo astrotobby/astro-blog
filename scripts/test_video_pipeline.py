@@ -6,6 +6,7 @@ Run from the repository root:
 import copy
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 import os
 import sys
@@ -247,6 +248,20 @@ class FootageBriefTests(unittest.TestCase):
         self.cfg = copy.deepcopy(load_config())
         self.cfg["visuals"]["scenes"] = 7
         self.cfg["script"]["target_seconds"] = 40
+        self._footage_patches = [
+            patch.object(generate_video, "_search_cache", {}),
+            patch.object(generate_video, "_coverr_empty_searches", set()),
+            patch.object(generate_video, "_coverr_live_queries_this_run", set()),
+            patch.object(generate_video, "_coverr_scene_live_searches", 0),
+            patch.object(generate_video, "_coverr_request_counts", {}),
+            patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+            patch.object(generate_video, "_commons_empty_video_searches", set()),
+            patch.object(generate_video, "_commons_video_search_pages", {}),
+            patch.object(generate_video, "_accepted_footage_sources", []),
+            patch.object(generate_video, "_nasa_video_search", return_value=[]),
+        ]
+        for item in self._footage_patches:
+            item.start()
         self.post = {
             "slug": "llm-data-centers",
             "title": "Why LLM Inference Is Changing Data Centers",
@@ -260,6 +275,10 @@ class FootageBriefTests(unittest.TestCase):
             "url": "https://example.test/blog/llm-data-centers",
             "tags": ["AI"],
         }
+
+    def tearDown(self):
+        for item in reversed(getattr(self, "_footage_patches", [])):
+            item.stop()
 
     def test_source_headline_prevents_ai_title_from_misclassifying_gold_story(self):
         post = {
@@ -858,14 +877,14 @@ class FootageBriefTests(unittest.TestCase):
             "ftc sues roblox allegedly misleading software developer laptop dramatic close-up, fast movement",
             "ftc sues roblox allegedly misleading technology office team dramatic close-up, fast movement",
         )
-        self.assertEqual(query, "developer laptop")
+        self.assertEqual(query, "software developer laptop")
         self.assertEqual(
             generate_video._coverr_search_query("cinematic data center servers close-up", "server room"),
-            "center servers",
+            "data center servers",
         )
         self.assertEqual(
             generate_video._coverr_search_query("", "software developer laptop over-the-shoulder action"),
-            "developer laptop",
+            "software developer laptop",
         )
 
     def test_coverr_search_variants_broaden_without_combining_primary_and_fallback(self):
@@ -887,8 +906,8 @@ class FootageBriefTests(unittest.TestCase):
             "film awards ceremony and trophy stage over-the-shoulder action, "
             "hands interacting with technolog"
         )
-        self.assertEqual(generate_video._coverr_search_query(broll), "press photographers")
-        self.assertEqual(generate_video._coverr_search_query(fallback), "trophy stage")
+        self.assertEqual(generate_video._coverr_search_query(broll), "arrivals press photographers")
+        self.assertEqual(generate_video._coverr_search_query(fallback), "ceremony trophy stage")
         self.assertEqual(
             generate_video._coverr_search_variants(broll, fallback),
             ["arrivals press photographers", "press photographers", "photographers", "ceremony trophy stage"],
@@ -897,7 +916,7 @@ class FootageBriefTests(unittest.TestCase):
             generate_video._coverr_search_query(
                 "film production set with camera crew over-the-shoulder action, hands interacting with technolog"
             ),
-            "set crew",
+            "production set crew",
         )
 
     def test_coverr_quota_exhaustion_does_not_let_pexels_starve_pixabay_fallback(self):
@@ -1078,7 +1097,8 @@ class FootageBriefTests(unittest.TestCase):
         self.assertTrue(asset)
         self.assertEqual(provenance["id"], candidate["id"])
         self.assertEqual(provenance["motion_score"], 3.5)
-        self.assertEqual(searched[-2:], ["costume", "wardrobe"])
+        self.assertIn("costume", searched)
+        self.assertIn("wardrobe", searched)
 
     def test_coverr_uses_unique_cached_candidates_after_both_keys_are_blocked(self):
         keys = {"COVERR_API_KEY": "coverr-blocked-one", "COVERR_API_KEY_2": "coverr-blocked-two"}
@@ -1247,7 +1267,23 @@ class FootageBriefTests(unittest.TestCase):
             )
 
         self.assertEqual([item["id"] for item in result], ["coverr:cached-fresh"])
-        self.assertEqual(request_get.call_count, 2)
+        request_get.assert_not_called()
+
+        with (
+            patch.object(generate_video, "_search_cache", {}),
+            patch.object(generate_video, "_coverr_key_cursor", 0),
+            patch.object(generate_video, "_coverr_blocked_key_fingerprints", set()),
+            patch.object(generate_video, "_coverr_request_counts", {}),
+            patch.object(generate_video, "_coverr_empty_searches", set()),
+            patch.object(generate_video, "env", side_effect=lambda name, default=None: keys.get(name, default)),
+            patch.object(generate_video, "_cache_get", return_value=[cached[0]]),
+            patch.object(generate_video.requests, "get", return_value=Forbidden()) as forbidden_get,
+        ):
+            exhausted = generate_video._coverr_video_search(
+                "premiere", 1920, 1080, excluded_ids={"coverr:historical"}
+            )
+        self.assertEqual(exhausted, [])
+        self.assertEqual(forbidden_get.call_count, 2)
 
     def test_coverr_per_key_request_budget_uses_the_other_key(self):
         class Success:
@@ -1607,6 +1643,20 @@ class FootageBriefTests(unittest.TestCase):
             [call.kwargs["headers"]["x-api-key"] for call in request_get.call_args_list],
             ["primary-test-key", "secondary-test-key"],
         )
+
+    def test_nasa_video_is_accepted_by_strict_motion_manifest(self):
+        source = {
+            "id": "nasa-images-video:strict-motion-test",
+            "provider": "NASA Images Video",
+            "media_type": "video",
+            "motion_score": 2.8,
+            "visual_hashes": ["nasa-video-motion-hash"],
+        }
+        with patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}):
+            audit = longform_pipeline.validate_visual_manifest(
+                "astrotobby", "nasa-video-motion-test", 1, [source]
+            )
+        self.assertEqual(audit["asset_count"], 1)
 
     def test_commons_video_is_accepted_by_strict_motion_manifest(self):
         source = {
@@ -2020,6 +2070,303 @@ class FootageBriefTests(unittest.TestCase):
         self.assertNotIn("Pexels: Ava", result["yt_desc"])
         self.assertNotIn("Pixabay: Ben", result["yt_desc"])
 
+    def test_coverr_sparse_cache_with_unused_clip_does_not_spend_another_request(self):
+        cached = [{
+            "id": "coverr:still-fresh",
+            "provider": "Coverr",
+            "url": "https://cdn.test/fresh.mp4",
+            "query": "software developer laptop",
+        }]
+        with (
+            patch.object(generate_video, "_cache_get", return_value=cached),
+            patch.object(generate_video, "env", return_value="coverr-sparse-cache-key"),
+            patch.object(generate_video.requests, "get") as request_get,
+        ):
+            result = generate_video._coverr_video_search(
+                "software developer laptop", 1920, 1080,
+                excluded_ids={"coverr:already-used-elsewhere"},
+            )
+        self.assertEqual([item["id"] for item in result], ["coverr:still-fresh"])
+        request_get.assert_not_called()
+
+    def test_coverr_budget_exhaustion_reuses_unused_clips_from_other_cached_queries(self):
+        values = {
+            "COVERR_API_KEY": "budget-pool-first",
+            "COVERR_API_KEY_2": "budget-pool-second",
+        }
+        counts = {
+            hashlib.sha256(values["COVERR_API_KEY"].encode("utf-8")).hexdigest():
+                generate_video.COVERR_MAX_REQUESTS_PER_KEY_PER_RUN,
+            hashlib.sha256(values["COVERR_API_KEY_2"].encode("utf-8")).hexdigest():
+                generate_video.COVERR_MAX_REQUESTS_PER_KEY_PER_RUN,
+        }
+        cache = {
+            generate_video._cache_key("coverr", "laptop", 1920, 1080): {
+                "cached_at": __import__("time").time(),
+                "candidates": [{
+                    "id": "coverr:pooled-laptop",
+                    "provider": "Coverr",
+                    "url": "https://cdn.test/pooled-laptop.mp4",
+                    "query": "laptop",
+                    "title": "Developer working on a laptop",
+                    "score": 0.9,
+                }],
+            }
+        }
+        with (
+            patch.object(generate_video, "_search_cache", cache),
+            patch.object(generate_video, "_coverr_request_counts", counts),
+            patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+            patch.object(generate_video.requests, "get") as request_get,
+        ):
+            result = generate_video._coverr_video_search(
+                "factory", 1920, 1080, excluded_ids={"coverr:already-used"}
+            )
+        self.assertEqual([item["id"] for item in result], ["coverr:pooled-laptop"])
+        request_get.assert_not_called()
+
+    def test_commons_video_search_strips_camera_directions_and_accepts_mp4(self):
+        class FakeResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"query": {"pages": {
+                    "11": {
+                        "pageid": 11,
+                        "title": "File:robotic-arm-factory.mp4",
+                        "imageinfo": [{
+                            "url": "https://upload.wikimedia.test/robotic-arm-factory.mp4",
+                            "descriptionurl": "https://commons.wikimedia.org/wiki/File:robotic-arm-factory.mp4",
+                            "mime": "video/mp4",
+                            "size": 2_000_000,
+                            "width": 1920,
+                            "height": 1080,
+                            "extmetadata": {
+                                "LicenseShortName": {"value": "CC0"},
+                                "LicenseUrl": {"value": "https://creativecommons.org/publicdomain/zero/1.0/"},
+                                "Artist": {"value": "Factory Camera"},
+                                "ImageDescription": {"value": "Robotic arm working in a factory"},
+                            },
+                        }],
+                    }
+                }}}
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video.requests, "get", return_value=FakeResponse()) as request_get,
+            ):
+                candidates = generate_video._wikimedia_commons_video_search(
+                    "robotic arm factory over-the-shoulder action, hands interacting with technology",
+                    1920, 1080,
+                )
+        self.assertEqual([item["id"] for item in candidates], ["wikimedia-commons-video:11"])
+        self.assertTrue(candidates[0]["url"].endswith(".mp4"))
+        self.assertEqual(
+            request_get.call_args.kwargs["params"]["gsrsearch"],
+            "robotic arm factory filetype:video",
+        )
+
+    def test_commons_exhausted_cache_paginates_for_unused_clips(self):
+        class PageResponse:
+            status_code = 200
+
+            def __init__(self, page_id, offset):
+                self.page_id = page_id
+                self.offset = offset
+
+            def json(self):
+                payload = {"query": {"pages": {
+                    str(self.page_id): {
+                        "pageid": self.page_id,
+                        "title": f"File:computer-lab-{self.page_id}.webm",
+                        "imageinfo": [{
+                            "url": f"https://upload.wikimedia.test/{self.page_id}.webm",
+                            "descriptionurl": f"https://commons.wikimedia.org/wiki/File:{self.page_id}",
+                            "mime": "video/webm",
+                            "size": 2_000_000,
+                            "width": 1280,
+                            "height": 720,
+                            "extmetadata": {
+                                "LicenseShortName": {"value": "Public domain"},
+                                "Artist": {"value": "Lab Camera"},
+                                "ImageDescription": {"value": "Researchers working in a computer laboratory"},
+                            },
+                        }],
+                    }
+                }}}
+                if self.offset == 0:
+                    payload["continue"] = {"gsroffset": 50}
+                return payload
+
+        cached = [{
+            "id": "wikimedia-commons-video:1",
+            "provider": "Wikimedia Commons Video",
+            "url": "https://upload.wikimedia.test/1.webm",
+            "score": 0.8,
+            "query": "computer",
+        }]
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(
+                    generate_video.requests, "get",
+                    side_effect=lambda *args, **kwargs: PageResponse(
+                        99 if kwargs["params"].get("gsroffset") else 1,
+                        kwargs["params"].get("gsroffset") or 0,
+                    ),
+                ) as request_get,
+            ):
+                generate_video._cache_put("wikimedia-commons-video", "computer", 1920, 1080, cached)
+                candidates = generate_video._wikimedia_commons_video_search(
+                    "computer", 1920, 1080, excluded_ids={"wikimedia-commons-video:1"}
+                )
+        self.assertGreaterEqual(request_get.call_count, 1)
+        self.assertIn("wikimedia-commons-video:99", [item["id"] for item in candidates])
+        self.assertNotIn("wikimedia-commons-video:1", [item["id"] for item in candidates])
+
+    def test_late_scene_uses_nasa_video_after_coverr_budget_and_commons_are_exhausted(self):
+        candidate = {
+            "id": "nasa-images-video:SSC2026m000132",
+            "provider": "NASA Images Video",
+            "creator": "NASA",
+            "score": 0.72,
+            "url": "https://images-assets.nasa.gov/video/robotics.mp4",
+            "source_url": "https://images.nasa.gov/details/SSC2026m000132",
+            "query": "robotic arm factory",
+            "title": "FIRST Robotics Competition",
+            "license": "pdm",
+        }
+
+        def fake_download(_candidate, destination, _timeout):
+            Path(destination).write_bytes(b"nasa-moving-footage" * 256)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["robotic arm factory"]),
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_nasa_video_search", return_value=[candidate]),
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(generate_video, "_video_motion_score", return_value=3.6),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "ffprobe_duration", return_value=14.0),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    81,
+                    {
+                        "broll": "robotic arm factory over-the-shoulder action, hands interacting with technology",
+                        "fallback": "software developer laptop over-the-shoulder action, hands interacting with technology",
+                    },
+                    1920, 1080, set(), set(), set(), "horizontal",
+                    context_title="AI factory automation",
+                )
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], candidate["id"])
+        self.assertEqual(provenance["provider"], "NASA Images Video")
+        self.assertEqual(provenance["motion_score"], 3.6)
+
+    def test_high_scene_count_coverr_budget_stays_within_two_account_limit(self):
+        class Success:
+            status_code = 200
+
+            def __init__(self, query):
+                self.query = query
+
+            def json(self):
+                token = re.sub(r"[^a-z0-9]+", "-", self.query.casefold()).strip("-") or "clip"
+                return {
+                    "pages": 1,
+                    "hits": [{
+                        "id": f"{token}-{index}",
+                        "is_premium": False,
+                        "is_ai_generated": False,
+                        "max_width": 1920,
+                        "max_height": 1080,
+                        "duration": 12,
+                        "title": self.query,
+                        "urls": {"mp4_download": f"https://cdn.test/{token}-{index}.mp4"},
+                    } for index in range(4)]
+                }
+
+        values = {"COVERR_API_KEY": "scene-budget-one", "COVERR_API_KEY_2": "scene-budget-two"}
+        queries = [f"scene subject {index}" for index in range(90)]
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.object(generate_video, "FOOTAGE_CACHE_FILE", Path(temporary_dir) / "cache.json"),
+                patch.object(generate_video, "_search_cache", None),
+                patch.object(generate_video, "env", side_effect=lambda name, default=None: values.get(name, default)),
+                patch.object(
+                    generate_video.requests, "get",
+                    side_effect=lambda *args, **kwargs: Success(kwargs["params"]["query"]),
+                ) as request_get,
+            ):
+                used = set()
+                for query in queries:
+                    generate_video._coverr_scene_live_searches = 0
+                    results = generate_video._coverr_video_search(
+                        query, 1920, 1080, excluded_ids=used
+                    )
+                    for item in results:
+                        used.add(item["id"])
+                        break
+        self.assertLessEqual(request_get.call_count, 90)
+        self.assertGreaterEqual(len(used), 80)
+
+    def test_non_overlapping_segment_is_used_when_unique_source_ids_are_exhausted(self):
+        source_path = None
+
+        def fake_extract(_source, destination, _start, _duration):
+            Path(destination).write_bytes(b"segment-moving-footage" * 256)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            source_path = Path(temporary_dir) / "long-source.mp4"
+            source_path.write_bytes(b"long-source-bytes" * 256)
+            generate_video._accepted_footage_sources.append({
+                "id": "coverr:long-factory",
+                "path": str(source_path),
+                "duration": 20.0,
+                "provider": "Coverr",
+                "creator": "Factory Camera",
+                "source_url": "https://coverr.co/long-factory",
+                "query": "factory",
+                "title": "Factory floor",
+                "license": "Coverr free stock library",
+                "used_until": 8.0,
+            })
+            with (
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["factory"]),
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_extract_footage_segment", side_effect=fake_extract),
+                patch.object(generate_video, "_video_motion_score", return_value=3.2),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    82,
+                    {"broll": "robotic arm factory", "fallback": "factory"},
+                    1920, 1080, {"coverr:long-factory"}, set(), set(), "horizontal",
+                )
+        self.assertTrue(asset)
+        self.assertEqual(provenance["id"], "coverr:long-factory#segment-8000")
+        self.assertEqual(provenance["provider"], "Coverr")
+        self.assertEqual(provenance["motion_score"], 3.2)
+
 
 class VoiceAndEditTimingTests(unittest.TestCase):
     def test_elevenlabs_alignment_becomes_word_timings(self):
@@ -2098,6 +2445,20 @@ class VoiceAndEditTimingTests(unittest.TestCase):
 
 
 class VisualDuplicateGuardTests(unittest.TestCase):
+    def setUp(self):
+        self._footage_patches = [
+            patch.object(generate_video, "_search_cache", {}),
+            patch.object(generate_video, "_accepted_footage_sources", []),
+            patch.object(generate_video, "_nasa_video_search", return_value=[]),
+            patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+        ]
+        for item in self._footage_patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(getattr(self, "_footage_patches", [])):
+            item.stop()
+
     def _pattern_image(self, path, checker=False):
         from PIL import Image
         image = Image.new("RGB", (192, 128))

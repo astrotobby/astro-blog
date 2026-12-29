@@ -64,11 +64,24 @@ FOOTAGE_MAX_DOWNLOAD_ATTEMPTS = 8
 COVERR_PAGE_SIZE = 100
 COVERR_MAX_SEARCH_PAGES = 2
 COVERR_SPARSE_RESULT_THRESHOLD = 12
+# Any unused cached clip is enough to skip another Coverr request. Production
+# always passes a non-empty history blocklist, so requiring 12 fresh cache hits
+# re-queried sparse catalogues on nearly every scene and exhausted the budget.
+COVERR_MIN_FRESH_CACHE_CANDIDATES = 1
+# Keep live Coverr traffic available for later scenes in 80–120+ shot episodes.
+COVERR_MAX_LIVE_SEARCHES_PER_SCENE = 3
 FOOTAGE_MIN_UNIQUE_CANDIDATES = 3
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 4
 # Coverr Demo keys are limited to 50 API requests/hour. Keep a safety margin for
 # shared/other workflow activity and let cached candidates serve later scenes.
 COVERR_MAX_REQUESTS_PER_KEY_PER_RUN = 45
+NASA_IMAGES_API_URL = "https://images-api.nasa.gov/search"
+NASA_SEARCH_TIMEOUT_SECONDS = 12
+NASA_MAX_COLLECTION_LOOKUPS = 6
+WIKIMEDIA_COMMONS_VIDEO_PAGE_SIZE = 50
+WIKIMEDIA_COMMONS_VIDEO_MAX_PAGES = 3
+FOOTAGE_SEGMENT_MIN_SOURCE_SECONDS = 12.0
+FOOTAGE_SEGMENT_SECONDS = 8.0
 POLLINATIONS_TIMEOUT_SECONDS = 12
 POLLINATIONS_ATTEMPTS = 2
 OPENVERSE_IMAGES_URL = "https://api.openverse.org/v1/images/"
@@ -93,6 +106,11 @@ _coverr_request_counts = {}
 # deliberately not persisted: a later run must be able to retry a provider
 # query that may have been temporarily sparse or affected by an indexing delay.
 _coverr_empty_searches = set()
+_coverr_live_queries_this_run = set()
+_coverr_scene_live_searches = 0
+_commons_empty_video_searches = set()
+_commons_video_search_pages = {}
+_accepted_footage_sources = []
 
 def _coverr_api_keys():
     """Return configured Coverr accounts in stable order without logging credentials."""
@@ -162,7 +180,11 @@ def _coverr_search_query(primary, fallback=""):
     # less useful when the primary and category fallback are concatenated: its
     # token matching can turn six otherwise relevant terms into an empty result.
     # The caller tries the fallback as a second, separately cached query.
-    selected = primary_terms[-2:] if len(primary_terms) >= 2 else fallback_terms[-2:]
+    # Prefer three concrete tokens so phrases such as "data center servers"
+    # are not reduced to the empty catalogue query "center servers".
+    selected = primary_terms[-3:] if len(primary_terms) >= 3 else (
+        primary_terms[-2:] if len(primary_terms) >= 2 else fallback_terms[-3:] or fallback_terms[-2:]
+    )
     return " ".join(selected) or "computer work"
 
 def _coverr_search_variants(primary, fallback=""):
@@ -180,7 +202,11 @@ def _coverr_search_variants(primary, fallback=""):
     if len(primary_terms) >= 3:
         values.append(" ".join(primary_terms[-3:]))
     if len(primary_terms) >= 2:
-        values.append(" ".join(primary_terms[-2:]))
+        two_token = " ".join(primary_terms[-2:])
+        # Drop leftover fragments such as "center servers" or "arm factory"
+        # that burned Coverr requests and returned no catalogue matches.
+        if primary_terms[-2] not in {"center", "arm", "modern"}:
+            values.append(two_token)
     if primary_terms:
         values.append(primary_terms[-1])
     if fallback_terms:
@@ -207,6 +233,78 @@ def _load_search_cache():
 def _cache_key(provider, query, target_w, target_h):
     raw = f"{provider.lower()}|{query.strip().lower()}|{target_w}x{target_h}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _normalize_stock_video_query(query):
+    """Strip camera directions so licensed-video catalogues search the subject."""
+    text = _strip_coverr_scene_style(query)
+    text = " ".join(str(text or "").split()).split(",", 1)[0].strip()
+    return text[:140]
+
+
+def _coverr_key_fingerprint(api_key):
+    return hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()
+
+
+def _coverr_live_budget_remaining():
+    remaining = 0
+    for _label, api_key in _coverr_api_keys():
+        fingerprint = _coverr_key_fingerprint(api_key)
+        if fingerprint in _coverr_blocked_key_fingerprints:
+            continue
+        remaining += max(
+            0,
+            COVERR_MAX_REQUESTS_PER_KEY_PER_RUN - int(_coverr_request_counts.get(fingerprint, 0)),
+        )
+    return remaining
+
+
+def _coverr_unused_cached_candidates(excluded_ids=None, query="", target_w=1920, target_h=1080, limit=40):
+    """Return unused Coverr clips already cached under any query in this state dir."""
+    excluded_ids = {str(value) for value in (excluded_ids or set())}
+    query_terms = {
+        token for token in re.findall(r"[a-z0-9]+", str(query or "").casefold())
+        if len(token) >= 3 and token not in _COVERR_QUERY_NOISE
+    }
+    pooled = []
+    seen = set()
+    now = time.time()
+    ttl_seconds = 6 * 60 * 60
+    for entry in _load_search_cache().values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("candidates"), list):
+            continue
+        if now - float(entry.get("cached_at", 0) or 0) > ttl_seconds:
+            continue
+        for item in entry["candidates"]:
+            if str(item.get("provider") or "").strip().casefold() != "coverr":
+                continue
+            candidate_id = str(item.get("id") or "").strip()
+            if not candidate_id or candidate_id in seen or candidate_id in excluded_ids:
+                continue
+            seen.add(candidate_id)
+            scored = dict(item)
+            blob = " ".join(
+                str(scored.get(key) or "") for key in ("query", "title", "description")
+            ).casefold()
+            overlap = len(query_terms & set(re.findall(r"[a-z0-9]+", blob))) if query_terms else 0
+            try:
+                base_score = float(scored.get("score") or 0)
+            except (TypeError, ValueError):
+                base_score = 0.0
+            scored["score"] = base_score + (0.04 * overlap)
+            pooled.append(scored)
+    pooled.sort(key=lambda item: item.get("score") or 0, reverse=True)
+    if query_terms:
+        relevant = [
+            item for item in pooled
+            if query_terms & set(re.findall(
+                r"[a-z0-9]+",
+                " ".join(str(item.get(key) or "") for key in ("query", "title", "description")).casefold(),
+            ))
+        ]
+        if relevant:
+            pooled = relevant + [item for item in pooled if item not in relevant]
+    return pooled[: max(1, int(limit))]
 
 
 def _cache_get(provider, query, target_w, target_h):
@@ -832,7 +930,7 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
     page 0 yields fewer than the minimum number of eligible clips, limiting
     extra requests on the Demo quota while widening sparse searches.
     """
-    global _coverr_key_cursor
+    global _coverr_key_cursor, _coverr_scene_live_searches
     accounts = _coverr_api_keys()
     excluded_ids = {str(value) for value in (excluded_ids or set())}
     cache_key = _cache_key("coverr", query, target_w, target_h)
@@ -844,21 +942,24 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
     # Coverr returns a rate-limit/authorization response later in a long render,
     # cached clips that are still unique remain perfectly usable.
     cached = _cache_get("coverr", query, target_w, target_h)
+    cached_fresh_items = [
+        item for item in (cached or [])
+        if str(item.get("id") or "") not in excluded_ids
+    ]
+    cached_fresh = len(cached_fresh_items)
     if cached is not None:
-        cached_fresh = sum(
-            1 for item in cached if item.get("id") not in excluded_ids
-        )
         # An empty cached list is a negative result, not a useful cache hit.
         # Recheck it on the next production run; providers can temporarily return
         # no results while their catalogue or API is updating.
+        already_searched = cache_key in _coverr_live_queries_this_run
         cache_is_sufficient = bool(cached) and (
-            not excluded_ids
-            or cached_fresh >= COVERR_SPARSE_RESULT_THRESHOLD
+            cached_fresh >= COVERR_MIN_FRESH_CACHE_CANDIDATES
+            or already_searched
             or len(cached) >= COVERR_PAGE_SIZE * COVERR_MAX_SEARCH_PAGES
         )
         if cache_is_sufficient:
             log(f"Coverr cache hit for {query!r} ({cached_fresh} fresh candidates)")
-            return cached
+            return cached_fresh_items if excluded_ids else cached
         if cached:
             log(
                 f"Coverr cache for {query!r} has only {cached_fresh} fresh candidates; "
@@ -872,18 +973,36 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         if hashlib.sha256(str(key).encode("utf-8")).hexdigest()
         not in _coverr_blocked_key_fingerprints
     ]
-    if not accounts:
-        cached_fallback = [
-            item for item in (cached or [])
-            if str(item.get("id") or "") not in excluded_ids
-        ]
+    budget_exhausted = _coverr_live_budget_remaining() <= 0
+    scene_cap_reached = _coverr_scene_live_searches >= COVERR_MAX_LIVE_SEARCHES_PER_SCENE
+    if not accounts or budget_exhausted or scene_cap_reached:
+        cached_fallback = list(cached_fresh_items)
+        if not cached_fallback:
+            cached_fallback = _coverr_unused_cached_candidates(
+                excluded_ids, query, target_w, target_h
+            )
         if cached_fallback:
+            reason = (
+                "rate-limited/unavailable" if not accounts
+                else "per-run safety budget exhausted" if budget_exhausted
+                else "per-scene live-search cap reached"
+            )
             log(
-                f"Coverr API keys are rate-limited/unavailable; using "
+                f"Coverr API keys are {reason}; using "
                 f"{len(cached_fallback)} still-unique cached candidate(s) for {query!r}"
             )
             return cached_fallback
-        log("All Coverr keys returned an authorization/rate-limit response earlier in this run; using other cached/provider fallbacks")
+        if not accounts:
+            log("All Coverr keys returned an authorization/rate-limit response earlier in this run; using other cached/provider fallbacks")
+        elif budget_exhausted:
+            log(
+                f"Coverr reached the {COVERR_MAX_REQUESTS_PER_KEY_PER_RUN}-request "
+                f"per-run safety budget; no unused cached footage remained for {query!r}"
+            )
+        else:
+            log(
+                f"Coverr per-scene live-search cap reached; no unused cached footage remained for {query!r}"
+            )
         return []
 
     start = _coverr_key_cursor % len(accounts)
@@ -907,7 +1026,15 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
                 )
                 account_failed = True
                 break
+            if _coverr_scene_live_searches >= COVERR_MAX_LIVE_SEARCHES_PER_SCENE:
+                log(
+                    f"Coverr per-scene live-search cap of {COVERR_MAX_LIVE_SEARCHES_PER_SCENE} "
+                    f"reached while searching {query!r}; using cached footage or another provider"
+                )
+                account_failed = True
+                break
             _coverr_request_counts[key_fingerprint] = _coverr_request_counts.get(key_fingerprint, 0) + 1
+            _coverr_scene_live_searches += 1
             try:
                 response = requests.get(
                     "https://api.coverr.co/videos",
@@ -1022,6 +1149,7 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
             continue
 
         ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
+        _coverr_live_queries_this_run.add(cache_key)
         if ranked:
             _cache_put("coverr", query, target_w, target_h, ranked)
         else:
@@ -1039,6 +1167,10 @@ def _coverr_video_search(query, target_w, target_h, excluded_ids=None):
         item for item in (cached or [])
         if str(item.get("id") or "") not in excluded_ids
     ]
+    if not cached_fallback:
+        cached_fallback = _coverr_unused_cached_candidates(
+            excluded_ids, query, target_w, target_h
+        )
     if cached_fallback:
         log(
             f"Coverr search unavailable for {query!r}; retaining "
@@ -1183,7 +1315,7 @@ def _interleave_video_candidates(candidates):
     Candidate scores still determine ordering within each provider. The round-robin
     order preserves Coverr as primary, then Pexels, Pixabay and licensed Commons video.
     """
-    preferred = ("coverr", "pexels", "pixabay", "wikimedia commons video")
+    preferred = ("coverr", "pexels", "pixabay", "wikimedia commons video", "nasa images video")
     buckets = {}
     for candidate in candidates:
         provider = str(candidate.get("provider") or "unknown").strip().casefold()
@@ -1208,6 +1340,8 @@ def _interleave_video_candidates(candidates):
 def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creators,
                        recent_ids, variant, context_title=""):
     """Download a relevant clip while avoiding exact, contributor, and recent repeats."""
+    global _coverr_scene_live_searches
+    _coverr_scene_live_searches = 0
     destination = OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
@@ -1271,6 +1405,25 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 break
         if time.monotonic() >= stock_deadline:
             break
+        fresh_coverr_ids = {
+            item.get("id")
+            for item in candidates
+            if item.get("id")
+            and item.get("id") not in used_clips
+            and item.get("id") not in recent_ids
+        }
+        if len(fresh_coverr_ids) < FOOTAGE_MIN_UNIQUE_CANDIDATES:
+            pooled = _coverr_unused_cached_candidates(
+                used_clips | recent_ids, query, target_w, target_h
+            )
+            if pooled:
+                log(
+                    f"Coverr unused cached pool supplied {len(pooled)} candidate(s) "
+                    f"for scene {index} query {query!r}"
+                )
+                candidates.extend(pooled)
+        if time.monotonic() >= stock_deadline:
+            break
         candidates.extend(_pexels_video_search(query, target_w, target_h))
         if time.monotonic() >= stock_deadline:
             break
@@ -1279,7 +1432,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             break
         if len(candidates) < FOOTAGE_MIN_UNIQUE_CANDIDATES:
             candidates.extend(_wikimedia_commons_video_search(
-                query, target_w, target_h, excluded_ids=used_clips | recent_ids
+                _normalize_stock_video_query(query) or query,
+                target_w, target_h, excluded_ids=used_clips | recent_ids
             ))
         if time.monotonic() >= stock_deadline:
             break
@@ -1365,6 +1519,7 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 provenance["media_type"] = "video"
                 if motion_score is not None:
                     provenance["motion_score"] = motion_score
+                _remember_accepted_footage(candidate, destination, provenance)
                 log(f"scene {index} [{variant}] -> {candidate['provider']} footage for {query!r}")
                 # A second angle on the same idea lets long scenes cut between shots
                 # instead of sitting on one clip for 6+ seconds.
@@ -1472,11 +1627,138 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             provenance["media_type"] = "video"
             if motion_score is not None:
                 provenance["motion_score"] = motion_score
+            _remember_accepted_footage(candidate, destination, provenance)
             log(
                 f"scene {index} [{variant}] -> licensed Wikimedia Commons Video "
                 f"last-resort footage for {commons_query!r}"
             )
             return destination, provenance
+
+    nasa_queries = []
+    for query in (
+        [_normalize_stock_video_query(meta.get("broll")), _normalize_stock_video_query(meta.get("fallback"))]
+        + _commons_video_search_queries(meta, context_title)
+    ):
+        cleaned = str(query or "").strip()
+        if cleaned and cleaned.casefold() not in {item.casefold() for item in nasa_queries}:
+            nasa_queries.append(cleaned)
+    for nasa_query in nasa_queries[:4]:
+        if deadline - time.monotonic() < NASA_SEARCH_TIMEOUT_SECONDS + 1:
+            break
+        nasa_candidates = _nasa_video_search(
+            nasa_query, target_w, target_h, excluded_ids=used_clips | recent_ids
+        )
+        for candidate in nasa_candidates[:FOOTAGE_MAX_DOWNLOAD_ATTEMPTS]:
+            clip_id = str(candidate.get("id") or "").strip()
+            if not clip_id or clip_id in used_clips or clip_id in recent_ids:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining < 1.0:
+                break
+            if not _download_candidate(candidate, destination, remaining):
+                continue
+            motion_score = None
+            if _longform_motion_required():
+                try:
+                    motion_score = _video_motion_score(destination)
+                except Exception as exc:
+                    log(
+                        f"scene {index} [{variant}] rejected NASA footage {clip_id}: "
+                        f"motion analysis failed ({type(exc).__name__}: {str(exc)[:140]})"
+                    )
+                    used_clips.add(clip_id)
+                    destination.unlink(missing_ok=True)
+                    continue
+                if motion_score < MIN_VISIBLE_MOTION_SCORE:
+                    log(
+                        f"scene {index} [{variant}] rejected NASA footage {clip_id}: "
+                        f"motion score {motion_score:.2f} is below "
+                        f"{MIN_VISIBLE_MOTION_SCORE:.2f}"
+                    )
+                    used_clips.add(clip_id)
+                    destination.unlink(missing_ok=True)
+                    continue
+            used_clips.add(clip_id)
+            if candidate.get("creator"):
+                used_creators.add(candidate["creator"])
+            provenance = {
+                key: candidate.get(key)
+                for key in (
+                    "id", "provider", "creator", "source_url", "query",
+                    "title", "license", "license_version", "license_url", "attribution",
+                )
+                if candidate.get(key) is not None
+            }
+            provenance["scene"] = index
+            provenance["variant"] = variant
+            provenance["media_type"] = "video"
+            if motion_score is not None:
+                provenance["motion_score"] = motion_score
+            _remember_accepted_footage(candidate, destination, provenance)
+            log(
+                f"scene {index} [{variant}] -> licensed NASA Images Video "
+                f"footage for {nasa_query!r}"
+            )
+            return destination, provenance
+
+    for candidate in _unused_footage_segment_candidates(used_clips | recent_ids):
+        source_path = Path(candidate.get("path") or "")
+        if not source_path.is_file():
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining < 1.0:
+            break
+        if not _extract_footage_segment(
+            source_path, destination,
+            candidate.get("segment_start") or 0.0,
+            candidate.get("segment_duration") or FOOTAGE_SEGMENT_SECONDS,
+        ):
+            continue
+        motion_score = None
+        if _longform_motion_required():
+            try:
+                motion_score = _video_motion_score(destination)
+            except Exception as exc:
+                log(
+                    f"scene {index} [{variant}] rejected footage segment {candidate['id']}: "
+                    f"motion analysis failed ({type(exc).__name__}: {str(exc)[:140]})"
+                )
+                destination.unlink(missing_ok=True)
+                continue
+            if motion_score < MIN_VISIBLE_MOTION_SCORE:
+                log(
+                    f"scene {index} [{variant}] rejected footage segment {candidate['id']}: "
+                    f"motion score {motion_score:.2f} is below "
+                    f"{MIN_VISIBLE_MOTION_SCORE:.2f}"
+                )
+                destination.unlink(missing_ok=True)
+                continue
+        used_clips.add(candidate["id"])
+        for source in _accepted_footage_sources:
+            if source.get("id") == candidate.get("source_id"):
+                source["used_until"] = float(candidate.get("segment_start") or 0.0) + float(
+                    candidate.get("segment_duration") or FOOTAGE_SEGMENT_SECONDS
+                )
+                break
+        provenance = {
+            key: candidate.get(key)
+            for key in (
+                "id", "provider", "creator", "source_url", "query",
+                "title", "license", "license_version", "license_url", "attribution",
+            )
+            if candidate.get(key) is not None
+        }
+        provenance["scene"] = index
+        provenance["variant"] = variant
+        provenance["media_type"] = "video"
+        provenance["segment_start"] = candidate.get("segment_start")
+        if motion_score is not None:
+            provenance["motion_score"] = motion_score
+        log(
+            f"scene {index} [{variant}] -> non-overlapping {candidate.get('provider')} "
+            f"footage segment for {candidate.get('query')!r}"
+        )
+        return destination, provenance
 
     log(f"scene {index}: no suitable unique stock-video clip for {queries!r}; returning to the long-form motion fallback policy")
     return None, None
@@ -1854,104 +2136,311 @@ def _wikimedia_commons_image_search(query, target_w, target_h):
         return []
 
 
+def _commons_video_candidate_from_page(page, query, query_terms, target_w, target_h, excluded_ids):
+    title = str(page.get("title") or "")
+    allowed_extensions = {".webm", ".ogv", ".ogg", ".ogx", ".mpeg", ".mpg", ".mp4", ".m4v"}
+    if Path(title).suffix.lower() not in allowed_extensions:
+        return None
+    info = (page.get("imageinfo") or [{}])[0]
+    mime = str(info.get("mime") or "").lower()
+    if mime and not (mime.startswith("video/") or mime in {"application/ogg", "application/mp4"}):
+        return None
+    try:
+        file_size = int(info.get("size") or 0)
+        width, height = int(info.get("width") or 0), int(info.get("height") or 0)
+    except (TypeError, ValueError):
+        return None
+    if file_size and file_size > 120_000_000:
+        return None
+    if width < 640 or height < 360:
+        return None
+    metadata = info.get("extmetadata") or {}
+    license_id, license_label = _commons_license(metadata)
+    if not license_id:
+        return None
+    artist = _commons_plain_text((metadata.get("Artist") or {}).get("value"))
+    description = _commons_plain_text((metadata.get("ImageDescription") or {}).get("value"))
+    license_url = _commons_plain_text((metadata.get("LicenseUrl") or {}).get("value"))
+    file_url = info.get("url")
+    if not file_url:
+        return None
+    page_id = str(page.get("pageid") or "").strip()
+    if not page_id:
+        return None
+    asset_id = f"wikimedia-commons-video:{page_id}"
+    if asset_id in excluded_ids:
+        return None
+    asset_terms = _commons_terms(" ".join((title, description, artist)))
+    # MediaWiki search already restricts the result set to this query.
+    # Requiring two metadata-token overlaps rejects useful licensed clips
+    # whose file titles are abbreviated but whose metadata is still relevant.
+    if query_terms and not (query_terms & asset_terms):
+        return None
+    artist_label = artist or "Unknown creator"
+    return {
+        "id": asset_id,
+        "provider": "Wikimedia Commons Video",
+        "url": file_url,
+        "score": max(0.0, _aspect_score(width, height, target_w, target_h) - 0.05),
+        "creator": artist_label,
+        "source_url": info.get("descriptionurl") or ("https://commons.wikimedia.org/wiki/" + title.replace(" ", "_")),
+        "title": title.removeprefix("File:") or description or "Wikimedia Commons video",
+        "description": description,
+        "license": license_id,
+        "license_version": license_label,
+        "license_url": license_url,
+        "attribution": f"{artist_label} / {license_label or license_id}",
+        "query": query,
+        "width": width,
+        "height": height,
+        "size_bytes": file_size,
+    }
+
+
 def _wikimedia_commons_video_search(query, target_w, target_h, excluded_ids=None):
     """Search Wikimedia Commons for freely licensed, downloadable real video clips."""
-    query = " ".join((query or "").split()).strip()[:140]
+    query = _normalize_stock_video_query(query)
     if not query:
         return []
-    cached = _cache_get("wikimedia-commons-video", query, target_w, target_h)
-    if cached is not None:
-        log(f"Wikimedia Commons video cache hit for {query!r}")
-        return cached
+    excluded_ids = {str(value) for value in (excluded_ids or set())}
+    cache_key = _cache_key("wikimedia-commons-video", query, target_w, target_h)
+    if cache_key in _commons_empty_video_searches:
+        log(f"Wikimedia Commons empty video search already checked in this render for {query!r}")
+        return []
 
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": f"{query} filetype:video",
-        "gsrnamespace": 6,
-        "gsrlimit": 50,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata|size|mime|mediatype",
+    cached = _cache_get("wikimedia-commons-video", query, target_w, target_h)
+    cached_fresh = [
+        item for item in (cached or [])
+        if str(item.get("id") or "") not in excluded_ids
+    ]
+    pages_fetched = int(_commons_video_search_pages.get(cache_key, 0) or 0)
+    if cached is not None and cached_fresh:
+        log(f"Wikimedia Commons video cache hit for {query!r}")
+        return cached_fresh
+    if cached is not None and not cached_fresh and pages_fetched >= WIKIMEDIA_COMMONS_VIDEO_MAX_PAGES:
+        log(
+            f"Wikimedia Commons video cache for {query!r} has no unused clips "
+            "and pagination is exhausted"
+        )
+        return []
+
+    query_terms = _commons_terms(query)
+    merged = {
+        str(item.get("id")): item
+        for item in (cached or [])
+        if item.get("id")
     }
     try:
+        while pages_fetched < WIKIMEDIA_COMMONS_VIDEO_MAX_PAGES:
+            params = {
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": f"{query} filetype:video",
+                "gsrnamespace": 6,
+                "gsrlimit": WIKIMEDIA_COMMONS_VIDEO_PAGE_SIZE,
+                "gsroffset": pages_fetched * WIKIMEDIA_COMMONS_VIDEO_PAGE_SIZE,
+                "prop": "imageinfo",
+                "iiprop": "url|extmetadata|size|mime|mediatype",
+            }
+            response = requests.get(
+                WIKIMEDIA_COMMONS_API_URL,
+                params=params,
+                headers={"User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video search)"},
+                timeout=(4, WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS),
+            )
+            payload = {}
+            try:
+                payload = response.json()
+            except (TypeError, ValueError):
+                payload = {}
+            error_code = str(((payload.get("error") or {}).get("code") or "")).casefold()
+            if response.status_code != 200 or error_code:
+                if "too-busy" in error_code or response.status_code in {429, 500, 502, 503, 504}:
+                    time.sleep(1.0)
+                    response = requests.get(
+                        WIKIMEDIA_COMMONS_API_URL,
+                        params=params,
+                        headers={"User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video search)"},
+                        timeout=(4, WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS),
+                    )
+                    payload = response.json()
+                    error_code = str(((payload.get("error") or {}).get("code") or "")).casefold()
+                if response.status_code != 200 or error_code:
+                    raise RuntimeError(
+                        f"Commons video search failed ({response.status_code} {error_code or 'http'})"
+                    )
+            pages = ((payload.get("query") or {}).get("pages") or {})
+            pages_fetched += 1
+            _commons_video_search_pages[cache_key] = pages_fetched
+            for page in pages.values():
+                candidate = _commons_video_candidate_from_page(
+                    page, query, query_terms, target_w, target_h, set()
+                )
+                if candidate:
+                    merged[candidate["id"]] = candidate
+            unused = [
+                item for item in merged.values()
+                if str(item.get("id") or "") not in excluded_ids
+            ]
+            continue_offset = ((payload.get("continue") or {}).get("gsroffset"))
+            if unused and (cached_fresh or pages_fetched == 1 or not continue_offset):
+                break
+            if not pages or not continue_offset:
+                break
+        ranked = sorted(merged.values(), key=lambda item: item["score"], reverse=True)
+        unused_ranked = [
+            item for item in ranked
+            if str(item.get("id") or "") not in excluded_ids
+        ]
+        if ranked:
+            _cache_put("wikimedia-commons-video", query, target_w, target_h, ranked)
+        else:
+            _commons_empty_video_searches.add(cache_key)
+        log(f"Wikimedia Commons found {len(unused_ranked)} eligible licensed video(s) for {query!r}")
+        return unused_ranked
+    except Exception as exc:
+        log(f"Wikimedia Commons video search unavailable ({type(exc).__name__}): {str(exc)[:160]}")
+        return cached_fresh
+
+
+def _nasa_video_file_url(collection_href):
+    response = requests.get(
+        collection_href,
+        headers={"User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video search)"},
+        timeout=(4, NASA_SEARCH_TIMEOUT_SECONDS),
+    )
+    response.raise_for_status()
+    urls = [str(item) for item in (response.json() or []) if str(item).lower().endswith(".mp4")]
+    for marker in ("~medium.mp4", "~large.mp4", "~orig.mp4", "~mobile.mp4"):
+        for url in urls:
+            if url.endswith(marker):
+                return url.replace("http://", "https://", 1)
+    return (urls[0].replace("http://", "https://", 1) if urls else "")
+
+
+def _nasa_video_search(query, target_w, target_h, excluded_ids=None):
+    """Search NASA Images for public-domain real-world moving footage."""
+    query = _normalize_stock_video_query(query)
+    if not query:
+        return []
+    excluded_ids = {str(value) for value in (excluded_ids or set())}
+    cached = _cache_get("nasa-images-video", query, target_w, target_h)
+    if cached is not None:
+        fresh = [item for item in cached if str(item.get("id") or "") not in excluded_ids]
+        if fresh:
+            log(f"NASA Images video cache hit for {query!r}")
+            return fresh
+    try:
         response = requests.get(
-            WIKIMEDIA_COMMONS_API_URL,
-            params=params,
+            NASA_IMAGES_API_URL,
+            params={"q": query, "media_type": "video", "page_size": 12},
             headers={"User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video search)"},
-            timeout=(4, WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS),
+            timeout=(4, NASA_SEARCH_TIMEOUT_SECONDS),
         )
         response.raise_for_status()
-        pages = ((response.json().get("query") or {}).get("pages") or {})
+        items = ((response.json().get("collection") or {}).get("items") or [])
         candidates = []
-        excluded_ids = {str(value) for value in (excluded_ids or set())}
-        query_terms = _commons_terms(query)
-        allowed_extensions = {".webm", ".ogv", ".ogg", ".ogx", ".mpeg", ".mpg"}
-        for page in pages.values():
-            title = str(page.get("title") or "")
-            if Path(title).suffix.lower() not in allowed_extensions:
+        for item in items[:NASA_MAX_COLLECTION_LOOKUPS]:
+            data = ((item.get("data") or [{}])[0]) or {}
+            nasa_id = str(data.get("nasa_id") or "").strip()
+            collection_href = str(item.get("href") or "").strip()
+            if not nasa_id or not collection_href:
                 continue
-            info = (page.get("imageinfo") or [{}])[0]
-            if not str(info.get("mime") or "").lower().startswith("video/"):
-                continue
-            try:
-                file_size = int(info.get("size") or 0)
-                width, height = int(info.get("width") or 0), int(info.get("height") or 0)
-            except (TypeError, ValueError):
-                continue
-            if file_size and file_size > 120_000_000:
-                continue
-            if width < 640 or height < 360:
-                continue
-            metadata = info.get("extmetadata") or {}
-            license_id, license_label = _commons_license(metadata)
-            if not license_id:
-                continue
-            artist = _commons_plain_text((metadata.get("Artist") or {}).get("value"))
-            description = _commons_plain_text((metadata.get("ImageDescription") or {}).get("value"))
-            license_url = _commons_plain_text((metadata.get("LicenseUrl") or {}).get("value"))
-            file_url = info.get("url")
-            if not file_url:
-                continue
-            page_id = str(page.get("pageid") or "").strip()
-            if not page_id:
-                continue
-            asset_id = f"wikimedia-commons-video:{page_id}"
+            asset_id = f"nasa-images-video:{nasa_id}"
             if asset_id in excluded_ids:
                 continue
-            asset_terms = _commons_terms(" ".join((title, description, artist)))
-            # MediaWiki search already restricts the result set to this query.
-            # Requiring two metadata-token overlaps rejects useful licensed clips
-            # whose file titles are abbreviated but whose metadata is still relevant.
-            if query_terms and not (query_terms & asset_terms):
+            file_url = _nasa_video_file_url(collection_href)
+            if not file_url:
                 continue
-            artist_label = artist or "Unknown creator"
+            title = str(data.get("title") or nasa_id)
+            description = str(data.get("description") or "")
             candidates.append({
                 "id": asset_id,
-                "provider": "Wikimedia Commons Video",
+                "provider": "NASA Images Video",
                 "url": file_url,
-                "score": max(0.0, _aspect_score(width, height, target_w, target_h) - 0.05),
-                "creator": artist_label,
-                "source_url": info.get("descriptionurl") or ("https://commons.wikimedia.org/wiki/" + title.replace(" ", "_")),
-                "title": title.removeprefix("File:") or description or "Wikimedia Commons video",
+                "score": 0.72,
+                "creator": str(data.get("center") or data.get("photographer") or "NASA"),
+                "source_url": f"https://images.nasa.gov/details/{urllib.parse.quote(nasa_id)}",
+                "title": title,
                 "description": description,
-                "license": license_id,
-                "license_version": license_label,
-                "license_url": license_url,
-                "attribution": f"{artist_label} / {license_label or license_id}",
+                "license": "pdm",
+                "license_version": "Public Domain (NASA)",
+                "license_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+                "attribution": "NASA",
                 "query": query,
-                "width": width,
-                "height": height,
-                "size_bytes": file_size,
             })
         ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
         if ranked:
-            _cache_put("wikimedia-commons-video", query, target_w, target_h, ranked)
-        log(f"Wikimedia Commons found {len(ranked)} eligible licensed video(s) for {query!r}")
-        return ranked
+            _cache_put("nasa-images-video", query, target_w, target_h, ranked)
+        log(f"NASA Images found {len(ranked)} public-domain video candidate(s) for {query!r}")
+        return [item for item in ranked if item["id"] not in excluded_ids]
     except Exception as exc:
-        log(f"Wikimedia Commons video search unavailable ({type(exc).__name__}): {str(exc)[:160]}")
+        log(f"NASA Images video search unavailable ({type(exc).__name__}): {str(exc)[:160]}")
         return []
+
+
+def _remember_accepted_footage(candidate, path, provenance):
+    try:
+        duration = ffprobe_duration(path)
+    except Exception:
+        duration = 0.0
+    _accepted_footage_sources.append({
+        "id": str((candidate or {}).get("id") or (provenance or {}).get("id") or ""),
+        "path": str(path),
+        "duration": float(duration or 0.0),
+        "provider": (candidate or {}).get("provider") or (provenance or {}).get("provider"),
+        "creator": (candidate or {}).get("creator") or (provenance or {}).get("creator"),
+        "source_url": (candidate or {}).get("source_url") or (provenance or {}).get("source_url"),
+        "query": (candidate or {}).get("query") or (provenance or {}).get("query"),
+        "title": (candidate or {}).get("title") or (provenance or {}).get("title"),
+        "license": (candidate or {}).get("license") or (provenance or {}).get("license"),
+        "license_version": (candidate or {}).get("license_version") or (provenance or {}).get("license_version"),
+        "license_url": (candidate or {}).get("license_url") or (provenance or {}).get("license_url"),
+        "attribution": (candidate or {}).get("attribution") or (provenance or {}).get("attribution"),
+        "used_until": min(float(duration or 0.0), FOOTAGE_SEGMENT_SECONDS),
+    })
+
+
+def _extract_footage_segment(source_path, destination, start_seconds, duration_seconds):
+    try:
+        run([
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{max(0.0, float(start_seconds)):.3f}",
+            "-i", str(source_path),
+            "-t", f"{max(0.5, float(duration_seconds)):.3f}",
+            "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(destination),
+        ])
+        return _is_video_valid(destination)
+    except Exception as exc:
+        log(f"footage segment extract failed: {exc}")
+        return False
+
+
+def _unused_footage_segment_candidates(excluded_ids=None):
+    excluded_ids = {str(value) for value in (excluded_ids or set())}
+    candidates = []
+    for source in _accepted_footage_sources:
+        duration = float(source.get("duration") or 0.0)
+        used_until = float(source.get("used_until") or 0.0)
+        if duration < FOOTAGE_SEGMENT_MIN_SOURCE_SECONDS:
+            continue
+        start = used_until
+        if start + FOOTAGE_SEGMENT_SECONDS > duration + 0.05:
+            continue
+        segment_id = f"{source['id']}#segment-{int(start * 1000)}"
+        if not source.get("id") or segment_id in excluded_ids:
+            continue
+        candidates.append({
+            **source,
+            "id": segment_id,
+            "source_id": source["id"],
+            "segment_start": start,
+            "segment_duration": FOOTAGE_SEGMENT_SECONDS,
+            "score": 0.55,
+        })
+    return candidates
 
 def _download_commons_image(candidate, destination: Path, timeout_seconds=None) -> bool:
     """Download and verify a real Wikimedia Commons image before rendering."""
@@ -2839,7 +3328,7 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     if _longform_motion_required():
         raise RuntimeError(
             f"Scene {index + 1} has no sufficiently active unique real-world footage "
-            "from Coverr, Pexels, Pixabay, or Wikimedia Commons Video. The long-form standard requires genuine "
+            "from Coverr, Pexels, Pixabay, Wikimedia Commons Video, or NASA Images Video. The long-form standard requires genuine "
             "moving footage; AI-generated scenes, still images, slideshows, pan/zoom, "
             "looped clips, and motion-graphic substitutes are not accepted."
         )
@@ -3900,8 +4389,8 @@ def _source_credits(sources):
             continue
         creator = source.get("creator", "contributor")
         source_url = source.get("source_url") or ("https://www.pexels.com/" if provider == "Pexels" else "https://pixabay.com/")
-        if provider in {"Openverse", "Wikimedia Commons", "Wikimedia Commons Video"}:
-            is_video = provider == "Wikimedia Commons Video"
+        if provider in {"Openverse", "Wikimedia Commons", "Wikimedia Commons Video", "NASA Images Video"}:
+            is_video = provider in {"Wikimedia Commons Video", "NASA Images Video"}
             title = (source.get("title") or ("Untitled video" if is_video else "Untitled image")).strip()[:120]
             license_id = (source.get("license") or "cc0").lower()
             license_label = source.get("license_version") or ("CC BY" if license_id == "by" else license_id.upper())
@@ -3909,7 +4398,7 @@ def _source_credits(sources):
             creator_url = source.get("creator_url") or ""
             creator_credit = f"{creator} ({creator_url})" if creator_url else creator
             media_label = "video" if is_video else "image"
-            provider_label = "Wikimedia Commons" if is_video else provider
+            provider_label = "Wikimedia Commons" if provider == "Wikimedia Commons Video" else provider
             credits.append(
                 f"{provider_label} {media_label}: {title} - {creator_credit}; source: {source_url}; "
                 f"license: {license_label} {license_url}".strip()
