@@ -162,6 +162,90 @@ class LongformSocialDestinationSafetyTests(unittest.TestCase):
 
 
 
+class FacebookCredentialPreflightTests(unittest.TestCase):
+    class Response:
+        def __init__(self, payload, status_code=200):
+            import json
+            self._payload = payload
+            self.status_code = status_code
+            self.content = json.dumps(payload).encode("utf-8")
+
+        def json(self):
+            return self._payload
+
+    def test_validates_page_identity_with_read_only_graph_request(self):
+        response = self.Response({"id": "123456", "name": "Astro Tobby"})
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "123456",
+            "FACEBOOK_PAGE_TOKEN": "page-secret",
+        }, clear=False), patch.object(
+            longform_social_bridge.requests, "get", return_value=response
+        ) as get:
+            result = longform_social_bridge._check_facebook_page_credentials()
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["page_id"], "123456")
+        self.assertEqual(result["page_name"], "Astro Tobby")
+        self.assertNotIn("page-secret", str(result))
+        get.assert_called_once()
+        self.assertEqual(
+            get.call_args.args[0],
+            "https://graph.facebook.com/v27.0/123456",
+        )
+        self.assertEqual(get.call_args.kwargs["params"]["fields"], "id,name")
+        self.assertEqual(get.call_args.kwargs["params"]["access_token"], "page-secret")
+        self.assertEqual(get.call_args.kwargs["timeout"], 30)
+
+    def test_revoked_page_token_returns_safe_auth_error(self):
+        response = self.Response({
+            "error": {
+                "message": "Error validating access token: Session has been invalidated",
+                "type": "OAuthException",
+                "code": 190,
+                "error_subcode": 463,
+            }
+        }, status_code=400)
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "123456",
+            "FACEBOOK_PAGE_TOKEN": "never-log-this-token",
+        }, clear=False), patch.object(
+            longform_social_bridge.requests, "get", return_value=response
+        ):
+            result = longform_social_bridge._check_facebook_page_credentials()
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["auth_blocked"])
+        self.assertIn("invalidated", result["error"])
+        self.assertNotIn("never-log-this-token", str(result))
+
+    def test_page_identity_mismatch_is_rejected(self):
+        response = self.Response({"id": "654321", "name": "Different Page"})
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "123456",
+            "FACEBOOK_PAGE_TOKEN": "page-secret",
+        }, clear=False), patch.object(
+            longform_social_bridge.requests, "get", return_value=response
+        ):
+            result = longform_social_bridge._check_facebook_page_credentials()
+
+        self.assertFalse(result["ok"])
+        self.assertIn("does not match", result["error"])
+
+    def test_missing_facebook_credentials_are_reported_without_request(self):
+        with patch.dict("os.environ", {
+            "FACEBOOK_PAGE_ID": "",
+            "FACEBOOK_PAGE_TOKEN": "",
+        }, clear=False), patch.object(longform_social_bridge.requests, "get") as get:
+            result = longform_social_bridge._check_facebook_page_credentials()
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["skipped"], "no creds")
+        self.assertEqual(
+            set(result["missing"]),
+            {"FACEBOOK_PAGE_ID", "FACEBOOK_PAGE_TOKEN"},
+        )
+        get.assert_not_called()
+
 class FacebookResumableUploadTests(unittest.TestCase):
     class Response:
         def __init__(self, payload, status_code=200):
