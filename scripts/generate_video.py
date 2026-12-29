@@ -1147,10 +1147,20 @@ def _download_candidate(candidate, destination: Path, timeout_seconds=None) -> b
             FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS,
             max(1.0, float(timeout_seconds or FOOTAGE_DOWNLOAD_TIMEOUT_SECONDS)),
         )
-        response = requests.get(
-            candidate["url"], stream=True,
-            timeout=(min(5.0, read_timeout), read_timeout),
-        )
+        request_kwargs = {
+            "stream": True,
+            "timeout": (min(5.0, read_timeout), read_timeout),
+        }
+        if str(candidate.get("provider") or "").strip().casefold() == "wikimedia commons video":
+            # Wikimedia's upload CDN rejects anonymous requests. The search API
+            # already sends an identifying User-Agent; carry that identity and
+            # the Commons file-page Referer through to the actual media request.
+            request_kwargs["headers"] = {
+                "User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; licensed video download)",
+                "Referer": str(candidate.get("source_url") or "https://commons.wikimedia.org/"),
+                "Accept": "video/*,application/ogg,application/octet-stream;q=0.9,*/*;q=0.8",
+            }
+        response = requests.get(candidate["url"], **request_kwargs)
         if response.status_code != 200:
             log(f"clip download returned HTTP {response.status_code} for {candidate.get('id')}")
             return False
