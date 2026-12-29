@@ -2,8 +2,7 @@
 title: "Anthropic Faces Backlash Over Secret Codebase Spying And Safety Controversies"
 description: "Matthew Berman reports on Anthropic spying on users, sabotaging AI research, and internal safety debates."
 pubDate: 2026-12-29
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "futuristic corporate office security"
+image: "https://images.pexels.com/photos/37538043/pexels-photo-37538043.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [anthropic, ai, policy, research]
 author: "Astro Tobby"
 ---
