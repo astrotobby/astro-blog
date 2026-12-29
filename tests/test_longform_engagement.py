@@ -221,10 +221,10 @@ class LongformEngagementTests(unittest.TestCase):
 
     def test_create_package_retries_engagement_revision_until_quality_gate_passes(self):
         initial_narration = " ".join(["initial"] * 1300)
-        revision_one = " ".join(["improved"] * 1260)
-        revision_two = " ".join(["stronger"] * 1240)
-        revision_three = " ".join(["clearer"] * 1230)
-        revision_four = " ".join(["sharper"] * 1220)
+        revision_one = " ".join(["improved"] * 1600)
+        revision_two = " ".join(["stronger"] * 1580)
+        revision_three = " ".join(["clearer"] * 1560)
+        revision_four = " ".join(["sharper"] * 1540)
         initial_response = json.dumps({
             "title": "A verified technology story",
             "description": "A concise viewer-focused report.",
@@ -275,7 +275,7 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(review.call_count, 5)
         self.assertEqual(improve.call_count, 4)
         self.assertEqual(package["narration"], revision_four)
-        self.assertEqual(package["word_count"], 1220)
+        self.assertEqual(package["word_count"], 1540)
 
 
 if __name__ == "__main__":
