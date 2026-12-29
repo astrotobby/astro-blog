@@ -43,7 +43,7 @@ GEMINI_FALLBACK_ATTEMPTS = 1
 LONGFORM_AUTO_RETRY_DELAY = timedelta(minutes=30)
 LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 4
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
-ANTHROPIC_REQUEST_TIMEOUT = 120
+ANTHROPIC_REQUEST_TIMEOUT = 300
 ANTHROPIC_DEFAULT_INPUT_PRICE_PER_MILLION_USD = 2.0
 ANTHROPIC_DEFAULT_OUTPUT_PRICE_PER_MILLION_USD = 10.0
 _ANTHROPIC_USAGE = {
@@ -225,7 +225,7 @@ def similarity(a,b):
     return len(x&y)/min(len(x),len(y)) if min(len(x),len(y))>=3 else 0.0
 
 
-def publish_time(channel,slot,target_date=None,now=None):
+def publish_time(channel,slot,target_date=None,now=None,*,allow_past=False):
     if channel not in CHANNELS or slot not in CHANNELS[channel]["slots"]:
         raise ValueError(f"Unsupported channel/slot: {channel}/{slot}")
     current=(now or datetime.now(EAT)).astimezone(EAT)
@@ -233,7 +233,7 @@ def publish_time(channel,slot,target_date=None,now=None):
     hour,minute=map(int,slot.split(":"))
     local=datetime.combine(day,clock_time(hour,minute),tzinfo=EAT)
     if local<=current+timedelta(minutes=5) and not target_date: local+=timedelta(days=1)
-    if local<=current+timedelta(minutes=5): raise ValueError("Publication slot is not in the future")
+    if local<=current+timedelta(minutes=5) and not allow_past: raise ValueError("Publication slot is not in the future")
     return local.astimezone(timezone.utc).replace(microsecond=0)
 
 
@@ -2163,7 +2163,7 @@ def _generate_with_claude_code_subscription(prompt, system, model):
     """Use Claude Code subscription OAuth only after explicit repository-variable opt-in."""
     if env("ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK", "false").strip().lower() != "true":
         return ""
-    oauth = env("CLAUDE_CODE_OAUTH_TOKEN")
+    oauth = env("CLAUDE_CODE_OAUTH_TOKEN").strip()
     if not oauth:
         return ""
     executable = shutil.which("claude")
@@ -2189,7 +2189,16 @@ def _generate_with_claude_code_subscription(prompt, system, model):
                 "[REDACTED]",
                 result.stderr or "",
             )
-            log(f"Claude Code OAuth fallback failed (exit {result.returncode}): {detail[-280:] or 'no CLI error details'}")
+            stdout_detail = re.sub(
+                r"(?i)(?:Bearer\s+|sk-ant-)[A-Za-z0-9._-]{12,}",
+                "[REDACTED]",
+                result.stdout or "",
+            )
+            combined = (detail or stdout_detail).strip()
+            log(
+                f"Claude Code OAuth fallback failed (exit {result.returncode}): "
+                f"{combined[-280:] or 'no CLI error details'}"
+            )
             return ""
         output = (result.stdout or "").strip()
         if not output:
@@ -2237,6 +2246,15 @@ def _generate_with_anthropic_api(prompt, system, model):
         return ""
     budget, input_price, output_price, configured_max_tokens = settings
     selected_model = env("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-5-6").strip() or model
+    model_candidates = []
+    for candidate in (
+        selected_model,
+        env("ANTHROPIC_FALLBACK_MODEL_ALIASES", ""),
+    ):
+        for item in str(candidate).split(","):
+            name = item.strip()
+            if name and name not in model_candidates:
+                model_candidates.append(name)
 
     # A two-character/token estimate is deliberately conservative for prose.
     prompt_chars = len(str(system or "")) + len(str(prompt or ""))
@@ -2249,7 +2267,7 @@ def _generate_with_anthropic_api(prompt, system, model):
         if max_tokens < 512:
             log(
                 "Anthropic API fallback skipped: conservative request estimate exceeds "
-                f"the remaining per-render budget \${max(0.0, remaining):.4f} (cap \${budget:.2f})."
+                f"the remaining per-render budget ${max(0.0, remaining):.4f} (cap ${budget:.2f})."
             )
             return ""
         projected_usd = estimated_input_cost + max_tokens * output_price / 1_000_000
@@ -2258,13 +2276,64 @@ def _generate_with_anthropic_api(prompt, system, model):
     settled = False
     try:
         import anthropic
-        client = anthropic.Anthropic(api_key=api_key, timeout=ANTHROPIC_REQUEST_TIMEOUT)
-        response = client.messages.create(
-            model=selected_model,
-            max_tokens=max_tokens,
-            system=str(system or ""),
-            messages=[{"role": "user", "content": str(prompt or "")}],
+        api_version = env("ANTHROPIC_API_VERSION", "2026-10-21").strip() or "2026-10-21"
+        effort = env("ANTHROPIC_FALLBACK_EFFORT", "medium").strip() or "medium"
+        client = anthropic.Anthropic(
+            api_key=api_key,
+            timeout=ANTHROPIC_REQUEST_TIMEOUT,
+            default_headers={"anthropic-version": api_version},
         )
+        response = None
+        last_error = None
+        for candidate_model in model_candidates:
+            request = {
+                "model": candidate_model,
+                "max_tokens": max_tokens,
+                "system": str(system or ""),
+                "messages": [{"role": "user", "content": str(prompt or "")}],
+            }
+            if candidate_model.startswith("claude-sonnet-5") or candidate_model.startswith("claude-opus-5"):
+                request["output_config"] = {"effort": effort}
+            try:
+                response = client.messages.create(**request)
+                selected_model = candidate_model
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                status = getattr(exc, "status_code", None)
+                detail = re.sub(
+                    r"(?i)(?:Bearer\s+|sk-ant-)[A-Za-z0-9._-]{12,}",
+                    "[REDACTED]",
+                    str(exc),
+                )
+                log(
+                    f"Anthropic API model {candidate_model} unavailable "
+                    f"(HTTP {status or type(exc).__name__}): {detail[:180]}"
+                )
+                if status == 400 and "output_config" in request:
+                    request.pop("output_config", None)
+                    try:
+                        response = client.messages.create(**request)
+                        selected_model = candidate_model
+                        last_error = None
+                        break
+                    except Exception as retry_exc:
+                        last_error = retry_exc
+                        status = getattr(retry_exc, "status_code", None)
+                        detail = re.sub(
+                            r"(?i)(?:Bearer\s+|sk-ant-)[A-Za-z0-9._-]{12,}",
+                            "[REDACTED]",
+                            str(retry_exc),
+                        )
+                        log(
+                            f"Anthropic API model {candidate_model} retry without output_config failed "
+                            f"(HTTP {status or type(retry_exc).__name__}): {detail[:180]}"
+                        )
+                if status not in (400, 404):
+                    raise last_error
+        if response is None:
+            raise last_error or RuntimeError("Anthropic API returned no response")
         output = "".join(
             block.text for block in (response.content or [])
             if getattr(block, "type", "") == "text" and getattr(block, "text", None)
@@ -2291,17 +2360,25 @@ def _generate_with_anthropic_api(prompt, system, model):
         if not output:
             log(
                 "Anthropic API fallback returned an empty completion; "
-                f"estimated billed cost \${actual_usd:.4f}."
+                f"estimated billed cost ${actual_usd:.4f}."
             )
             return ""
         log(
             f"Anthropic API fallback completed via {selected_model}; "
-            f"estimated billed cost \${actual_usd:.4f}."
+            f"estimated billed cost ${actual_usd:.4f}."
         )
         return output
     except Exception as exc:
         status = getattr(exc, "status_code", None)
-        log(f"Anthropic API fallback unavailable (HTTP {status or type(exc).__name__}); trying the next provider.")
+        detail = re.sub(
+            r"(?i)(?:Bearer\s+|sk-ant-)[A-Za-z0-9._-]{12,}",
+            "[REDACTED]",
+            str(exc),
+        )
+        log(
+            f"Anthropic API fallback unavailable (HTTP {status or type(exc).__name__}): "
+            f"{detail[:180]}; trying the next provider."
+        )
         return ""
     finally:
         if not settled:
@@ -4173,7 +4250,7 @@ def mark_job_failed(channel, slot, target_date, dry_run, error):
     remote YouTube state may be ambiguous and must be reconciled before retry.
     """
     try:
-        target = publish_time(channel, slot, target_date)
+        target = publish_time(channel, slot, target_date, allow_past=True)
         key = make_job_id(channel, slot, target)
         ledger = load_ledger()
         job = (ledger.get("jobs") or {}).get(key)
@@ -4225,7 +4302,7 @@ def yt_service(channel):
     target=next((t for t in cfg.get("targets",[]) if t.get("platform")=="youtube" and
                  (t.get("channel") or "").casefold()==profile["title"].casefold()),None)
     if not target: raise RuntimeError("No matching YouTube target in AI-GEMS config")
-    creds=publish._yt_creds(target)
+    creds=publish._yt_working_creds(target)
     if not creds: raise RuntimeError("No YouTube token available in cache or Actions secrets")
     access=publish._yt_access_token(creds)
     credentials = Credentials(
@@ -4924,7 +5001,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         raise ValueError("--publish-now cannot be combined with --dry-run")
     if quality_check_only and (dry_run or publish_now):
         raise ValueError("--quality-check-only requires upload mode and cannot be combined with --publish-now")
-    target=publish_time(channel,slot,target_date)
+    target=publish_time(channel,slot,target_date,allow_past=quality_check_only)
     current_run_id=os.environ.get("GITHUB_RUN_ID","")
     key=make_job_id(
         channel,slot,target,

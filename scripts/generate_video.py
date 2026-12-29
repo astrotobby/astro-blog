@@ -52,8 +52,8 @@ VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0
 # Require obvious scene movement; tiny compression/camera drift is not enough.
 MIN_VISIBLE_MOTION_SCORE = 2.0
 VISUAL_SELECTION_ATTEMPTS = 5
-EDGE_TTS_MAX_ATTEMPTS = 5
-EDGE_TTS_RETRY_DELAYS_SECONDS = (2, 5, 10, 20)
+EDGE_TTS_MAX_ATTEMPTS = 8
+EDGE_TTS_RETRY_DELAYS_SECONDS = (2, 5, 10, 20, 30, 45, 60)
 ORIGINAL_EDITORIAL_UNIQUENESS_ATTEMPTS = 64
 # Bound each scene's network work so a slow stock provider cannot stall a full episode.
 FOOTAGE_SEARCH_TIMEOUT_SECONDS = 12

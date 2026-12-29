@@ -60,6 +60,30 @@ class PermanentLongformSourceReleaseTests(unittest.TestCase):
             self.assertEqual(manifest["source_sha256"], source_release.sha256_file(video))
             self.assertEqual(json.loads(json.dumps(manifest))["asset_files"], ["video_16x9.mp4"])
 
+    def test_completed_handoff_can_resolve_the_active_job_after_the_slot_time(self):
+        ledger = {
+            "_active_job_id": "20261229_digital_nomad_1200",
+            "jobs": {
+                "20261229_digital_nomad_1200": {
+                    "status": "scheduled",
+                    "video_id": "abc123",
+                    "channel": "digital_nomad",
+                }
+            },
+        }
+        with patch.dict("os.environ", {
+            "CHANNEL": "digital_nomad",
+            "SLOT": "12:00",
+            "TARGET_DATE": "2026-12-29",
+            "GH_TOKEN": "token",
+        }, clear=False), patch.object(source_release.lp, "load_ledger", return_value=ledger), \
+             patch.object(source_release.lp, "CHANNELS", {"digital_nomad": {"slots": ["12:00"], "title": "DIJITOL NOMAD"}}), \
+             patch.object(source_release, "_run", return_value=type("R", (), {"returncode": 1, "stderr": "", "stdout": ""})()), \
+             patch.object(source_release, "OUT", Path("/tmp/missing-longform-out")):
+            # The original MP4 is absent, so the handoff skips instead of raising
+            # "Publication slot is not in the future" after a long render.
+            self.assertEqual(source_release.main(), 0)
+
     def test_sha256_changes_when_source_bytes_change(self):
         with tempfile.TemporaryDirectory() as directory:
             video = Path(directory) / "video.mp4"

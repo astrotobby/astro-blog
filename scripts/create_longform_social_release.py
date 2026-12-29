@@ -175,10 +175,18 @@ def main() -> int:
     if channel not in lp.CHANNELS or not slot:
         raise SystemExit("Missing or invalid CHANNEL/SLOT inputs")
 
-    target = lp.publish_time(channel, slot, target_date)
-    job_id = lp.make_job_id(channel, slot, target)
     ledger = lp.load_ledger()
-    job = (ledger.get("jobs") or {}).get(job_id)
+    jobs = ledger.get("jobs") or {}
+    job_id = str(ledger.get("_active_job_id") or "")
+    job = jobs.get(job_id) if job_id else None
+    if not job:
+        # After a long render the scheduled clock time may already have passed.
+        # Resolve the completed slot without requiring a still-future publish time.
+        target = lp.publish_time(channel, slot, target_date, allow_past=True)
+        job_id = lp.make_job_id(channel, slot, target)
+        job = jobs.get(job_id)
+    else:
+        target = lp.publish_time(channel, slot, target_date, allow_past=True)
     if not job or job.get("status") not in ("scheduled", "published") or not job.get("video_id"):
         log(f"Social handoff skipped: long-form job {job_id} is not a verified YouTube upload")
         return 0

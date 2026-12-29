@@ -2831,7 +2831,7 @@ class StrictNarrationAndVisualTextTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     RuntimeError,
-                    "failed after 5 attempts: RuntimeError: HTTP 403",
+                    "failed after 8 attempts: RuntimeError: HTTP 403",
                 ):
                     generate_video._make_voice_fallback("A short test narration.", cfg)
             gtts.assert_not_called()
