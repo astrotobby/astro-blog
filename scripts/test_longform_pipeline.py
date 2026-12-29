@@ -785,10 +785,48 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]["model"], "claude-sonnet-5-6")
         self.assertLessEqual(created[0]["max_tokens"], 8500)
+        self.assertEqual(created[0]["output_config"], {"effort": "medium"})
         usage = pipeline.anthropic_usage_snapshot()
         self.assertEqual(usage["calls"], 1)
         self.assertAlmostEqual(usage["spent_usd"], 0.014, places=6)
         self.assertEqual(usage["reserved_usd"], 0.0)
+
+    def test_anthropic_fallback_logs_http_400_details_and_does_not_invent_aliases(self):
+        values = {
+            "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "ALLOW_PAID_ANTHROPIC_FALLBACK": "true",
+            "ANTHROPIC_FALLBACK_MODEL": "claude-sonnet-5-6",
+            "ANTHROPIC_MAX_RUN_USD": "0.50",
+            "ANTHROPIC_INPUT_PRICE_PER_MILLION_USD": "2",
+            "ANTHROPIC_OUTPUT_PRICE_PER_MILLION_USD": "10",
+            "ANTHROPIC_MAX_OUTPUT_TOKENS": "8500",
+        }
+        created = []
+
+        class FakeError(Exception):
+            status_code = 400
+
+        def create(**kwargs):
+            created.append(kwargs["model"])
+            raise FakeError("output_config.effort is invalid for this request")
+
+        module = SimpleNamespace(
+            Anthropic=lambda **kwargs: SimpleNamespace(
+                messages=SimpleNamespace(create=create)
+            )
+        )
+        with pipeline._ANTHROPIC_USAGE_LOCK:
+            pipeline._ANTHROPIC_USAGE.update({
+                "spent_usd": 0.0, "reserved_usd": 0.0, "calls": 0,
+                "input_tokens": 0, "output_tokens": 0,
+            })
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.dict(sys.modules, {"anthropic": module}):
+                with patch.object(pipeline, "log") as logged:
+                    output = pipeline._generate_with_anthropic_api("short prompt", "short system", "unused-model")
+        self.assertEqual(output, "")
+        self.assertEqual(created, ["claude-sonnet-5-6", "claude-sonnet-5-6"])
+        self.assertTrue(any("HTTP 400" in str(call) and "output_config.effort" in str(call) for call in logged.call_args_list))
 
     def test_anthropic_api_fallback_remains_disabled_without_opt_in(self):
         with patch.object(
@@ -1552,6 +1590,13 @@ class ScheduleTests(unittest.TestCase):
         now = datetime(2026, 11, 18, 11, 0, tzinfo=pipeline.EAT)
         with self.assertRaisesRegex(ValueError, "future"):
             pipeline.publish_time("astrotobby", "10:00", "2026-11-18", now)
+
+    def test_quality_check_and_completed_handoff_may_resolve_a_past_slot(self):
+        now = datetime(2026, 11, 18, 11, 0, tzinfo=pipeline.EAT)
+        target = pipeline.publish_time(
+            "astrotobby", "10:00", "2026-11-18", now, allow_past=True
+        )
+        self.assertEqual(target.isoformat(), "2026-11-18T07:00:00+00:00")
 
     def test_job_ids_are_stable_and_slot_specific(self):
         target = datetime(2026, 11, 19, 7, 0, tzinfo=timezone.utc)
