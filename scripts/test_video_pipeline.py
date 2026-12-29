@@ -91,6 +91,52 @@ class ManusEngagementReviewTests(unittest.TestCase):
         self.assertIn("repeated_ideas", schema["required"])
 
 
+class NarrationIntegrityTests(unittest.TestCase):
+    def test_flags_incomplete_question_spliced_to_new_financial_section(self):
+        broken = (
+            "The question is whether we are racing toward something that "
+            "The financial strain of the AI race is already reshaping the industry."
+        )
+        issues = longform_pipeline.narration_integrity_issues(broken)
+        self.assertTrue(issues)
+        self.assertIn("continuation splice", issues[0].lower())
+
+    def test_flags_sentence_ending_with_a_dangling_clause(self):
+        issues = longform_pipeline.narration_integrity_issues(
+            "The result depends on several factors because."
+        )
+        self.assertTrue(any("incomplete sentence" in item.lower() for item in issues))
+
+    def test_accepts_a_complete_question_followed_by_a_new_section(self):
+        narration = (
+            "Are we racing toward a meaningful goal, or simply trying to keep up? "
+            "The financial strain of the AI race is already reshaping the industry."
+        )
+        self.assertEqual(longform_pipeline.narration_integrity_issues(narration), [])
+
+    def test_does_not_treat_a_publisher_name_as_a_splice(self):
+        narration = (
+            "The report that The Verge published on Monday explains several "
+            "different competitions in the AI industry."
+        )
+        self.assertEqual(longform_pipeline.narration_integrity_issues(narration), [])
+
+    def test_saved_broken_narration_is_rejected_before_scene_render(self):
+        package = {
+            "title": "A broken story",
+            "description": "A documentary description.",
+            "tags": ["AI"],
+            "narration": (
+                "The question is whether we are racing toward something that "
+                "The financial strain of the AI race is already reshaping the industry."
+            ),
+        }
+        with self.assertRaisesRegex(RuntimeError, "Saved narration rejected before rendering"):
+            longform_pipeline.build_render_script(
+                "broken-test", {}, [], package, {}
+            )
+
+
 class LongformJobIdIsolationTests(unittest.TestCase):
     def test_private_qa_job_id_does_not_claim_real_scheduled_slot(self):
         target = datetime(2026, 12, 26, 7, 0, tzinfo=timezone.utc)

@@ -2579,6 +2579,118 @@ def trim_narration_to_word_limit(text, max_words):
     return bounded.rstrip(" ,;:-") + "."
 
 
+_NARRATION_STITCH_WORDS = (
+    "financial", "economic", "business", "company", "companies", "industry",
+    "market", "debt", "spending", "investment", "race", "answer", "question",
+    "problem", "story", "next", "same", "entire", "world", "infrastructure",
+    "data", "technology", "budget", "cost", "costs", "money", "capital",
+    "pressure", "result", "effect", "impact", "trend",
+)
+_NARRATION_STITCH_RE = re.compile(
+    r"\b(?:that|which|because|although|while|if|when|where|who|what|how)\s+"
+    r"(?:The|This|These|Those|A|An|But|Meanwhile|However|For example|In addition)\s+"
+    r"(?:" + "|".join(_NARRATION_STITCH_WORDS) + r")\b"
+)
+_NARRATION_DANGLING_WORDS = {
+    "that", "which", "because", "although", "while", "if", "when", "where",
+    "who", "what", "how", "and", "but", "or", "to", "of", "for", "with",
+    "from", "as", "than",
+}
+
+
+def narration_integrity_issues(text):
+    """Detect obvious continuation seams and sentences cut off at a clause boundary."""
+    value = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not value:
+        return ["Narration is empty."]
+    issues = []
+    for match in _NARRATION_STITCH_RE.finditer(value):
+        excerpt = value[max(0, match.start() - 55):min(len(value), match.end() + 65)]
+        issues.append(f"Possible missing sentence boundary / continuation splice: ...{excerpt}...")
+    for sentence in re.split(r"(?<=[.!?])\s+", value):
+        words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", sentence)
+        if len(words) >= 4 and words[-1].casefold() in _NARRATION_DANGLING_WORDS:
+            issues.append(
+                f"Incomplete sentence ending in {words[-1]!r}: {sentence[-150:]}"
+            )
+    return list(dict.fromkeys(issues))
+
+
+def repair_narration_integrity(narration, story_title, sources, model, system):
+    """Use the configured revision chain to repair a detected splice before rendering."""
+    issues = narration_integrity_issues(narration)
+    if not issues:
+        return str(narration or "").strip()
+
+    evidence = []
+    for index, source in enumerate((sources or [])[:5], 1):
+        evidence.append(
+            f"SOURCE {index}: {source.get('title', '')}\n"
+            f"Publisher: {source.get('publisher') or 'Unknown'}\n"
+            f"Evidence: {(source.get('article_text') or source.get('summary') or '')[:650]}"
+        )
+    prompt = f"""
+ROLE: SENIOR DOCUMENTARY SCRIPT CONTINUITY EDITOR.
+
+Repair the narration below. It contains a broken sentence or a splice where a continuation
+was appended before the previous thought was complete.
+
+DETECTED ISSUES:
+{chr(10).join('- ' + issue for issue in issues)}
+
+Rules:
+- Return the COMPLETE corrected narration, not an explanation or a patch.
+- Repair incomplete clauses, punctuation, paragraph joins and abrupt continuations.
+- Remove duplicated passages when they repeat an earlier idea without adding new evidence.
+- Preserve all verified facts, attribution and uncertainty; do not invent names, dates,
+  figures, quotations, motives, events or causal links.
+- Keep a coherent 5-10 minute documentary progression and a satisfying ending.
+- Keep {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} spoken words.
+- No headings, bullets, URLs, stage directions, creator branding or channel names.
+- Read every sentence boundary again before returning. No sentence may end with a
+  dangling conjunction, preposition or relative pronoun.
+
+STORY: {story_title}
+
+VERIFIED SOURCE BUNDLE:
+{chr(10).join(evidence)[:12000]}
+
+NARRATION TO REPAIR:
+{narration}
+
+Return only the complete corrected narration.
+"""
+    def valid_repair(candidate):
+        cleaned = strip_video_brand_names(str(candidate or ""))
+        count = narration_word_count(cleaned)
+        return (
+            MIN_LONGFORM_WORDS <= count <= MAX_LONGFORM_WORDS
+            and not VIDEO_BRAND_NAME_PATTERN.search(cleaned)
+            and not narration_integrity_issues(cleaned)
+        )
+
+    revised = _generate_text(
+        prompt,
+        system,
+        model,
+        validator=valid_repair,
+        prefer_fallback=True,
+        provider_order=SCRIPT_REVISION_PROVIDER_ORDER,
+    )
+    revised = re.sub(r"\s+", " ", strip_video_brand_names(str(revised or ""))).strip()
+    remaining = narration_integrity_issues(revised)
+    if remaining:
+        raise RuntimeError(
+            "Narration continuity repair did not clear the integrity gate: "
+            + "; ".join(remaining[:3])
+        )
+    log(
+        "Narration continuity repair completed: "
+        f"{narration_word_count(narration)} -> {narration_word_count(revised)} words."
+    )
+    return revised
+
+
 def parse_model_json(raw):
     """Parse strict model JSON, then repair common LLM formatting errors without losing valid content."""
     raw = str(raw or "").strip()
@@ -3501,6 +3613,7 @@ Make the stakes understandable early. Each movement must add a new fact, consequ
 transitions and varied sentence rhythm. Sustain curiosity with meaningful questions and mini-payoffs roughly every 45-60 seconds,
 then resolve them. Avoid repeated summaries, filler, hype, artificial cliffhangers and bullet-list narration. End with a memorable
 takeaway and a concrete, source-supported "what happens next" insight.
+Check every sentence and paragraph join for completeness. Never append a continuation after an unfinished clause; every sentence must have a grammatical ending, and every transition must read naturally when spoken aloud.
 Use multiple sources. Clearly distinguish facts from analysis. Do not invent information to fill length.
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 {style_directive}
@@ -3512,6 +3625,8 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             description = str(value.get("description") or "").strip()
             tags = value.get("tags") or []
             narration = strip_video_brand_names(value.get("narration") or "")
+            if narration_integrity_issues(narration):
+                return False
             if isinstance(tags, str):
                 tags = [part.strip() for part in tags.split(",") if part.strip()]
             return bool(
@@ -3608,12 +3723,17 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                     f"trimmed it to {narration_word_count(expanded)} words at a sentence boundary"
                 )
             narration=f"{narration} {expanded}".strip()
+            seam_issues = narration_integrity_issues(narration)
+            if seam_issues:
+                narration = repair_narration_integrity(narration, lead["title"], sources, model, system)
             words=narration_word_count(narration)
             log(f"Appended sourced narration; continuation attempt {attempt+1}/2; final length: {words} words")
             if words>=MIN_LONGFORM_WORDS:
                 break
             log(f"Continuation attempt {attempt+1} remained below the {MIN_LONGFORM_WORDS:,}-word minimum; requesting one bounded top-up")
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS: raise RuntimeError(f"Script word count outside bounds: {words} (minimum {MIN_LONGFORM_WORDS:,}; maximum {MAX_LONGFORM_WORDS:,})")
+    narration = repair_narration_integrity(narration, lead["title"], sources, model, system)
+    words = narration_word_count(narration)
     weak_dimensions = []
     initial_manus_review = dict(manus_result.get("review") or {}) if manus_result else None
     for revision in range(ENGAGEMENT_MAX_REVISIONS + 1):
@@ -3696,6 +3816,8 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 narration, lead["title"], sources, editorial_feedback, model, system,
                 review=review, revision=revision + 1,
             )
+        narration = repair_narration_integrity(narration, lead["title"], sources, model, system)
+        words = narration_word_count(narration)
     else:
         raise RuntimeError("Narration engagement review ended without a pass result")
     log(
@@ -3704,6 +3826,9 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     )
     narration = strip_video_brand_names(narration)
     words = narration_word_count(narration)
+    final_integrity_issues = narration_integrity_issues(narration)
+    if final_integrity_issues:
+        raise NarrativeQualityGateError("Narration continuity gate failed: " + "; ".join(final_integrity_issues[:3]))
     title=strip_video_brand_names(re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip())[:95]
     desc=strip_video_brand_names(str(data.get("description") or "").strip())
     # Keep YouTube descriptions concise and free of citations/source lists for both channels.
@@ -3798,6 +3923,9 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
 
 def build_render_script(job_id,lead,sources,package,cfg,channel=None):
     narration=package["narration"]
+    integrity_issues = narration_integrity_issues(narration)
+    if integrity_issues:
+        raise RuntimeError("Saved narration rejected before rendering: " + "; ".join(integrity_issues[:3]))
     promotion=package.get("promotion")
     if promotion:
         # Spoken promotion is a short post-roll, added only after the story passes editorial QA.
@@ -4722,6 +4850,9 @@ def load_private_quality_check_package(package_path, channel):
     title = str(package.get("title") or "").strip()
     description = str(package.get("description") or "").strip()
     narration = str(package.get("narration") or "").strip()
+    integrity_issues = narration_integrity_issues(narration)
+    if integrity_issues:
+        raise RuntimeError("Private QA narration has incomplete sentence/continuation splice: " + "; ".join(integrity_issues[:3]))
     tags = package.get("tags")
     if not title or not description or not isinstance(tags, list) or len(tags) < 10:
         raise RuntimeError("Private QA package requires a title, description, and at least ten tags")
