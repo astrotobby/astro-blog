@@ -373,7 +373,7 @@ class LLMAuthenticationTests(unittest.TestCase):
                         ):
                             package = pipeline.create_package("digital_nomad", lead, sources)
 
-        self.assertEqual(package["word_count"], 1500)
+        self.assertEqual(package["word_count"], 1000)
         self.assertEqual(package["title"], "A source-grounded technology story")
         generate.assert_called_once()
 
@@ -1110,7 +1110,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 pipeline.NarrativeQualityGateError,
-                "Final packaged narration produced 1490 words",
+                "Final packaged narration produced 990 words",
             ):
                 pipeline.create_package(
                     "digital_nomad",
@@ -2534,7 +2534,7 @@ class MediaGateTests(unittest.TestCase):
                 pipeline.subprocess, "run", return_value=probe
             ):
                 result = pipeline.check_media(path)
-            self.assertEqual(result["duration_seconds"], 600.5)
+            self.assertEqual(result["duration_seconds"], 599.5)
             self.assertEqual(result["width"], 1920)
             self.assertEqual(result["height"], 1080)
 
