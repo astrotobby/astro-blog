@@ -140,19 +140,31 @@ video:
   horizontal: { w: 1920, h: 1080 } # YouTube main
   make_horizontal: true
   captions: true                    # burn-in subtitles (huge for retention)
-  caption_margin_v: 560             # vertical: captions sit ~70% down, clear of TikTok/Reels UI
-  caption_margin_h: 110             # horizontal lower-third margin
+  caption_margin_v: 540             # vertical: captions sit ~70% down, clear of TikTok/Reels UI
+  caption_margin_h: 108             # horizontal lower-third safe zone, clear of faces & player bar
   caption_font: "Anton"             # shipped in assets/fonts (SIL OFL)
-  caption_size_v: 104
-  caption_size_h: 78
+  caption_size_v: 114
+  caption_size_h: 92
   caption_highlight: "&H0035E1FF"   # active-word colour, ASS BGR order (= #FFE135)
+  caption_keyword_accent: "&H00FFF040" # emphasis-word colour, ASS BGR order (= #40F0FF)
+  caption_box: true                 # translucent dark backing pill behind outlined text
+  caption_max_words: 3              # short punchy chunks for retention
+  caption_max_chars_v: 16
+  caption_max_chars_h: 22
+  hook_overlay: true                # top-safe-zone hook title banner in the opening seconds
+  section_callouts: true            # spaced top-left topic callout pills for long-form retention
+  lighting_enabled: true            # per-clip adaptive exposure lift + bright finishing grade
+  target_luma: 128                  # target mean YAVG (0-255) for dark-clip lift
+  max_gamma_lift: 1.38              # cap shadow lift so dark footage stays clean
+  max_brightness_lift: 0.09         # cap additive brightness lift
+  bright_luma_threshold: 155        # protect already-bright clips from blowing out
   shot_seconds: 2.6                 # max time on one shot before cutting to a new angle
   tail_seconds: 0.6                 # breathing room after the last word
   music: true
   music_volume: 0.14                # pre-duck level; sidechain pulls it under the voice
-  # ---- Caption style ----
-  # Animated 1-3 word karaoke captions, the spoken word highlighted. Captions are
-  # the only on-screen text — no hook card, lower third, or end card.
+  # ---- Caption & on-screen text style ----
+  # Bold animated 1-3 word karaoke captions with translucent backing box, keyword
+  # accent colour, opening hook banner, and spaced section callout badges.
 
 # ---- Talking avatar (Wav2Lip, runs inside the GitHub runner — no external Space) ----
 # Needs the HF_TOKEN secret (to download weights) + an avatar image at the path below.

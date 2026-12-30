@@ -3773,3 +3773,101 @@ class WikimediaCommonsVideoDownloadHeaderTests(unittest.TestCase):
                 self.assertTrue(generate_video._download_candidate(candidate, destination, 10))
 
             self.assertNotIn("headers", request_get.call_args.kwargs)
+
+
+class LightingAndRetentionCaptionTests(unittest.TestCase):
+    def test_adaptive_exposure_lifts_dark_and_protects_bright_clips(self):
+        dark_filter = generate_video._adaptive_exposure_filter(45.0)
+        mid_filter = generate_video._adaptive_exposure_filter(135.0)
+        bright_filter = generate_video._adaptive_exposure_filter(168.0)
+        very_bright_filter = generate_video._adaptive_exposure_filter(205.0)
+
+        self.assertIn("eq=brightness=", dark_filter)
+        dark_gamma = float(re.search(r"gamma=([0-9.]+)", dark_filter).group(1))
+        dark_bright = float(re.search(r"brightness=(-?[0-9.]+)", dark_filter).group(1))
+        self.assertGreater(dark_gamma, 1.25)
+        self.assertGreater(dark_bright, 0.05)
+
+        mid_gamma = float(re.search(r"gamma=([0-9.]+)", mid_filter).group(1))
+        self.assertGreaterEqual(mid_gamma, 1.0)
+        self.assertLessEqual(mid_gamma, 1.05)
+
+        bright_gamma = float(re.search(r"gamma=([0-9.]+)", bright_filter).group(1))
+        self.assertLess(bright_gamma, 1.0)
+        very_bright_gamma = float(re.search(r"gamma=([0-9.]+)", very_bright_filter).group(1))
+        self.assertLess(very_bright_gamma, bright_gamma)
+
+        self.assertEqual(
+            generate_video._adaptive_exposure_filter(45.0, {"video": {"lighting_enabled": False}}),
+            "",
+        )
+
+    def test_measure_asset_luma_returns_none_for_missing_file(self):
+        self.assertIsNone(generate_video._measure_asset_luma(Path("/nonexistent/clip.mp4")))
+
+    def test_default_and_topic_grades_do_not_darken_or_heavy_vignette(self):
+        grades = [generate_video.DEFAULT_GRADE] + [
+            profile["grade"] for profile in build_script.TOPIC_VISUAL_PROFILES.values()
+        ]
+        for grade in grades:
+            self.assertNotIn("vignette=PI/4", grade)
+            self.assertNotIn("vignette=PI/5", grade)
+            gamma_match = re.search(r"gamma=([0-9.]+)", grade)
+            self.assertIsNotNone(gamma_match, grade)
+            self.assertGreaterEqual(float(gamma_match.group(1)), 1.04, grade)
+            bright_match = re.search(r"brightness=(-?[0-9.]+)", grade)
+            self.assertIsNotNone(bright_match, grade)
+            self.assertGreaterEqual(float(bright_match.group(1)), 0.02, grade)
+
+    def test_write_ass_captions_renders_box_keywords_hook_and_callouts(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "captions.ass"
+            words = [
+                {"text": "This", "start": 0.2, "end": 0.5},
+                {"text": "$500M", "start": 0.55, "end": 1.0},
+                {"text": "secret", "start": 1.05, "end": 1.5},
+                {"text": "changes", "start": 1.6, "end": 2.1},
+                {"text": "90%", "start": 2.15, "end": 2.6},
+                {"text": "now.", "start": 2.65, "end": 3.1},
+            ]
+            prompts = [
+                "Intro dark studio",
+                "Solar grid breakthrough",
+                "Autonomous robotics factory line",
+            ]
+            windows = [(0.0, 15.0), (20.0, 70.0), (70.0, 120.0)]
+            generate_video.write_ass_captions(
+                words,
+                {"w": 1920, "h": 1080},
+                out,
+                cfg={"video": {}},
+                hook_text="Astro Tobby: The $500M AI Shift Nobody Saw Coming",
+                scene_prompts=prompts,
+                scene_windows=windows,
+            )
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("Style: CapBox,", text)
+            self.assertIn("Style: Cap,", text)
+            self.assertIn("Style: Hook,", text)
+            self.assertIn("Style: Callout,", text)
+            self.assertIn("Dialogue: 0,", text)
+            self.assertIn("Dialogue: 1,", text)
+            self.assertIn("\\fad(55,35)", text)
+            self.assertIn("&H00FFF040", text)  # keyword accent on $500M / SECRET / 90%
+            self.assertIn("THE $500M AI SHIFT", text)
+            self.assertNotIn("ASTRO TOBBY", text)  # brand names stripped
+            self.assertIn("SOLAR GRID BREAKTHROUGH", text)
+            self.assertIn("AUTONOMOUS ROBOTICS FACTORY", text)
+
+            # DIJITOL NOMAD profile skips generic callouts so it does not duplicate its own overlays
+            out_dn = Path(tmp) / "captions_dn.ass"
+            generate_video.write_ass_captions(
+                words,
+                {"w": 1920, "h": 1080},
+                out_dn,
+                cfg={"video": {}},
+                scene_prompts=prompts,
+                scene_windows=windows,
+                style_profile="dijitol_nomad_animated_tech_explainer",
+            )
+            self.assertNotIn(",Callout,", out_dn.read_text(encoding="utf-8"))
