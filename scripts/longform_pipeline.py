@@ -5734,6 +5734,9 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     script=build_render_script(key,lead,sources,package,cfg,channel=channel)
     write_json(f"out/longform_{key}.json",script)
     job["status"]="rendering"; save_ledger(ledger,dry_run)
+    if os.environ.get("CHATTERBOX_PARALLEL_ENABLED", "").strip().lower() == "true":
+        from voice_parallel import prefetch
+        prefetch(script["narration"], cfg, channel)
     assets,stock_sources=renderer.fetch_scene_assets(script,cfg,"horizontal")
     assets,stock_sources=apply_longform_motion_graphics(
         script,cfg,assets,stock_sources,channel,key
