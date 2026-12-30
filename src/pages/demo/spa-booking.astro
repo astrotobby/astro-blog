@@ -1,0 +1,451 @@
+---
+import BaseHead from '../../components/BaseHead.astro';
+import Header from '../../components/Header.astro';
+import Footer from '../../components/Footer.astro';
+
+export const prerender = true;
+
+const title = 'Interactive Spa Booking Demo';
+const description = 'Try a sample customer booking journey and staff booking dashboard built by Astro Tobby.';
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <BaseHead title={title} description={description} suppressGlobalAds />
+    <meta name="robots" content="noindex,follow" />
+  </head>
+  <body class="spa-demo-body">
+    <Header />
+    <main>
+      <div class="demo-notice">
+        <span class="notice-dot"></span>
+        INTERACTIVE PREVIEW · SAMPLE BUSINESS · NO REAL BOOKINGS
+      </div>
+
+      <section class="demo-hero">
+        <div class="demo-shell demo-hero-grid">
+          <div>
+            <p class="demo-eyebrow">ASTRO TOBBY · BOOKING SYSTEMS</p>
+            <h1>A calmer way to manage a <span>busy treatment diary.</span></h1>
+            <p class="demo-lede">A sample customer booking experience with a simple team dashboard. Choose a treatment, request a slot, then switch views to see how the team can manage incoming requests.</p>
+            <div class="demo-hero-actions">
+              <a class="demo-button demo-button-primary" href="#try-demo">Try the booking demo <span aria-hidden="true">↓</span></a>
+              <a class="demo-button demo-button-light" href="/services/">View business packages</a>
+            </div>
+            <p class="demo-disclaimer">Coastline Wellness is a fictional demo brand. Service names, durations and all displayed data are illustrative and can be configured for a real business.</p>
+          </div>
+          <div class="hero-preview-card" aria-label="Illustrative booking notification">
+            <div class="preview-card-top"><span>COASTLINE WELLNESS</span><span class="preview-live">DEMO</span></div>
+            <div class="preview-avatar">CW</div>
+            <p class="preview-kicker">NEW APPOINTMENT REQUEST</p>
+            <h2>Your diary, in one place.</h2>
+            <div class="preview-detail"><span>Customer journey</span><strong>Website → Request → Team review</strong></div>
+            <div class="preview-progress"><span></span><span></span><span></span></div>
+            <p class="preview-caption">Illustrative workflow — no customer data or real appointment is created.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="demo-shell demo-workspace" id="try-demo">
+        <div class="workspace-heading">
+          <div>
+            <p class="demo-eyebrow">EXPLORE THE WORKFLOW</p>
+            <h2>Try both sides of the booking experience.</h2>
+            <p>Submit a sample request, then manage it from the staff dashboard.</p>
+          </div>
+          <div class="demo-tabs" role="tablist" aria-label="Demo views">
+            <button class="demo-tab active" id="bookingTab" type="button" role="tab" aria-selected="true" aria-controls="bookingPanel" data-panel="bookingPanel">Customer view</button>
+            <button class="demo-tab" id="dashboardTab" type="button" role="tab" aria-selected="false" aria-controls="dashboardPanel" data-panel="dashboardPanel">Team dashboard</button>
+          </div>
+        </div>
+
+        <section id="bookingPanel" class="demo-panel" role="tabpanel" aria-labelledby="bookingTab">
+          <div class="booking-panel-grid">
+            <form id="spaBookingForm" class="booking-form">
+              <div class="form-heading">
+                <span class="form-step">01 / CUSTOMER</span>
+                <h3>Request an appointment</h3>
+                <p>Fill in the sample details to see the request appear in the team dashboard.</p>
+              </div>
+              <div class="demo-form-grid">
+                <label>Full name
+                  <input name="customerName" autocomplete="name" required maxlength="90" placeholder="Your name" />
+                </label>
+                <label>Mobile number
+                  <input name="phone" autocomplete="tel" type="tel" required maxlength="24" placeholder="+254 7XX XXX XXX" />
+                </label>
+                <label class="field-wide">Treatment
+                  <select name="service" id="demoService" required>
+                    <option value="">Choose a treatment</option>
+                    <option value="Swedish Massage">Swedish Massage · 60 min</option>
+                    <option value="Deep Tissue Massage">Deep Tissue Massage · 60 min</option>
+                    <option value="Hot Stone Massage">Hot Stone Massage · 75 min</option>
+                    <option value="Couples Massage">Couples Massage · 60 min</option>
+                    <option value="Facial Treatment">Facial Treatment · 60 min</option>
+                  </select>
+                </label>
+                <label>Preferred date
+                  <input name="date" id="demoDate" type="date" required />
+                </label>
+                <label>Preferred time
+                  <select name="time" required>
+                    <option value="">Choose a time</option>
+                    <option>09:00</option><option>10:30</option><option>12:00</option>
+                    <option>13:30</option><option>15:00</option><option>16:30</option>
+                  </select>
+                </label>
+                <label class="field-wide">Appointment location
+                  <select name="location" required>
+                    <option value="">Choose a location</option>
+                    <option>At the spa</option>
+                    <option>Home visit (subject to service area)</option>
+                    <option>Hotel visit (subject to service area)</option>
+                  </select>
+                </label>
+                <label class="field-wide">Additional note <span>(optional)</span>
+                  <textarea name="notes" rows="3" maxlength="700" placeholder="Anything the team should know before confirming?"></textarea>
+                </label>
+              </div>
+              <button class="demo-button demo-button-primary submit-demo" type="submit">Send sample request <span aria-hidden="true">→</span></button>
+              <p id="bookingFeedback" class="booking-feedback" role="status" aria-live="polite">Demo mode: submitting creates a temporary sample record in this browser only.</p>
+            </form>
+
+            <aside class="booking-aside">
+              <div class="aside-tag">THE CUSTOMER JOURNEY</div>
+              <h3>Simple for customers. Clear for the team.</h3>
+              <ol class="journey-list">
+                <li><span>1</span><div><strong>Choose a treatment</strong><small>Services and durations shown clearly.</small></div></li>
+                <li><span>2</span><div><strong>Request a preferred slot</strong><small>Capture the date, time and contact details.</small></div></li>
+                <li><span>3</span><div><strong>Team reviews the request</strong><small>Confirm or decline after checking availability.</small></div></li>
+              </ol>
+              <div class="availability-note"><span class="availability-icon">i</span><p>A request is not a confirmed appointment. In a real deployment, the business controls availability and sends its own confirmation.</p></div>
+            </aside>
+          </div>
+        </section>
+
+        <section id="dashboardPanel" class="demo-panel" role="tabpanel" aria-labelledby="dashboardTab" hidden>
+          <div class="dashboard-topline">
+            <div><span class="form-step">02 / STAFF</span><h3>Appointment requests</h3><p>Manage sample requests and update their status.</p></div>
+            <span class="dashboard-status"><span></span> SAMPLE WORKSPACE</span>
+          </div>
+          <div class="dashboard-metrics">
+            <div><span>Pending</span><strong id="pendingCount">0</strong></div>
+            <div><span>Confirmed</span><strong id="confirmedCount">0</strong></div>
+            <div><span>Total requests</span><strong id="totalCount">0</strong></div>
+          </div>
+          <div id="bookingList" class="booking-list">
+            <div class="empty-bookings"><span>✓</span><h4>No sample requests yet</h4><p>Go to Customer view and submit the form to add a request here.</p><button type="button" class="text-demo-link" data-go-booking>← Back to customer view</button></div>
+          </div>
+          <p id="dashboardFeedback" class="dashboard-feedback" role="status" aria-live="polite">All records in this workspace are temporary demo data.</p>
+        </section>
+
+        <div class="workspace-footnote"><span>DEMO SAFETY</span><span>No SMS, WhatsApp, email, payment, database write or real appointment is triggered.</span></div>
+      </section>
+
+      <section class="demo-bottom-cta">
+        <div class="demo-shell bottom-cta-inner">
+          <div><p class="demo-eyebrow">MAKE IT YOURS</p><h2>Your business. Your services. Your booking rules.</h2><p>We can tailor this workflow to your actual treatments, team, opening hours, service area and customer process.</p></div>
+          <a class="demo-button demo-button-primary" href="mailto:goodluck@astrotobby.site?subject=Custom%20spa%20booking%20system">Discuss a custom build <span aria-hidden="true">→</span></a>
+        </div>
+      </section>
+    </main>
+    <Footer />
+  </body>
+</html>
+
+<script is:inline>
+  (function () {
+    var tabs = Array.from(document.querySelectorAll('.demo-tab'));
+    var panels = Array.from(document.querySelectorAll('.demo-panel'));
+    var form = document.getElementById('spaBookingForm');
+    var list = document.getElementById('bookingList');
+    var bookingFeedback = document.getElementById('bookingFeedback');
+    var dashboardFeedback = document.getElementById('dashboardFeedback');
+    var dateInput = document.getElementById('demoDate');
+    var bookings = [];
+    var nextId = 1;
+
+    function localDateValue(date) {
+      var y = date.getFullYear();
+      var m = String(date.getMonth() + 1).padStart(2, '0');
+      var d = String(date.getDate()).padStart(2, '0');
+      return y + '-' + m + '-' + d;
+    }
+
+    if (dateInput) {
+      var today = new Date();
+      dateInput.min = localDateValue(today);
+      dateInput.value = localDateValue(today);
+    }
+
+    function switchPanel(panelId) {
+      tabs.forEach(function (tab) {
+        var selected = tab.getAttribute('data-panel') === panelId;
+        tab.classList.toggle('active', selected);
+        tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      });
+      panels.forEach(function (panel) { panel.hidden = panel.id !== panelId; });
+    }
+
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { switchPanel(tab.getAttribute('data-panel')); });
+    });
+
+    document.querySelectorAll('[data-go-booking]').forEach(function (button) {
+      button.addEventListener('click', function () { switchPanel('bookingPanel'); });
+    });
+
+    function formatDate(value) {
+      if (!value) return 'Date not set';
+      var parts = value.split('-');
+      var date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    function updateMetrics() {
+      var pending = bookings.filter(function (item) { return item.status === 'Pending'; }).length;
+      var confirmed = bookings.filter(function (item) { return item.status === 'Confirmed'; }).length;
+      document.getElementById('pendingCount').textContent = String(pending);
+      document.getElementById('confirmedCount').textContent = String(confirmed);
+      document.getElementById('totalCount').textContent = String(bookings.length);
+    }
+
+    function createBookingCard(booking) {
+      var card = document.createElement('article');
+      card.className = 'booking-record';
+
+      var top = document.createElement('div');
+      top.className = 'record-topline';
+      var reference = document.createElement('span');
+      reference.className = 'record-reference';
+      reference.textContent = booking.reference;
+      var status = document.createElement('span');
+      status.className = 'record-status status-' + booking.status.toLowerCase();
+      status.textContent = booking.status;
+      top.append(reference, status);
+
+      var heading = document.createElement('h4');
+      heading.textContent = booking.customerName;
+      var details = document.createElement('p');
+      details.className = 'record-treatment';
+      details.textContent = booking.service + ' · ' + booking.time + ' · ' + formatDate(booking.date);
+
+      var contact = document.createElement('p');
+      contact.className = 'record-contact';
+      contact.textContent = booking.phone + ' · ' + booking.location;
+
+      card.append(top, heading, details, contact);
+
+      if (booking.notes) {
+        var note = document.createElement('p');
+        note.className = 'record-note';
+        note.textContent = booking.notes;
+        card.append(note);
+      }
+
+      if (booking.status === 'Pending') {
+        var actions = document.createElement('div');
+        actions.className = 'record-actions';
+        var confirm = document.createElement('button');
+        confirm.type = 'button';
+        confirm.className = 'record-confirm';
+        confirm.textContent = 'Confirm request';
+        confirm.addEventListener('click', function () { updateBooking(booking.id, 'Confirmed'); });
+        var decline = document.createElement('button');
+        decline.type = 'button';
+        decline.className = 'record-decline';
+        decline.textContent = 'Decline';
+        decline.addEventListener('click', function () { updateBooking(booking.id, 'Declined'); });
+        actions.append(confirm, decline);
+        card.append(actions);
+      }
+      return card;
+    }
+
+    function renderBookings() {
+      list.replaceChildren();
+      if (!bookings.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-bookings';
+        var icon = document.createElement('span'); icon.textContent = '✓';
+        var heading = document.createElement('h4'); heading.textContent = 'No sample requests yet';
+        var body = document.createElement('p'); body.textContent = 'Go to Customer view and submit the form to add a request here.';
+        var link = document.createElement('button'); link.type = 'button'; link.className = 'text-demo-link'; link.textContent = '← Back to customer view';
+        link.addEventListener('click', function () { switchPanel('bookingPanel'); });
+        empty.append(icon, heading, body, link);
+        list.append(empty);
+      } else {
+        bookings.slice().reverse().forEach(function (booking) { list.append(createBookingCard(booking)); });
+      }
+      updateMetrics();
+    }
+
+    function updateBooking(id, status) {
+      var item = bookings.find(function (booking) { return booking.id === id; });
+      if (!item) return;
+      item.status = status;
+      renderBookings();
+      dashboardFeedback.textContent = status + ' in the sample dashboard only. No customer notification was sent.';
+    }
+
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        if (!form.reportValidity()) return;
+        var data = new FormData(form);
+        var booking = {
+          id: nextId,
+          reference: 'DEMO-' + String(nextId).padStart(3, '0'),
+          customerName: String(data.get('customerName') || '').trim(),
+          phone: String(data.get('phone') || '').trim(),
+          service: String(data.get('service') || ''),
+          date: String(data.get('date') || ''),
+          time: String(data.get('time') || ''),
+          location: String(data.get('location') || ''),
+          notes: String(data.get('notes') || '').trim(),
+          status: 'Pending'
+        };
+        if (!booking.customerName || !booking.phone || !booking.service || !booking.date || !booking.time || !booking.location) return;
+        bookings.push(booking);
+        nextId += 1;
+        renderBookings();
+        form.reset();
+        if (dateInput) {
+          var todayAgain = new Date();
+          dateInput.min = localDateValue(todayAgain);
+          dateInput.value = localDateValue(todayAgain);
+        }
+        bookingFeedback.textContent = 'Sample request added to the demo dashboard. No real appointment was sent or created.';
+        switchPanel('dashboardPanel');
+        dashboardFeedback.textContent = 'New sample request received. You can confirm or decline it here; no real customer will be notified.';
+      });
+    }
+
+    renderBookings();
+  })();
+</script>
+
+<style>
+  .spa-demo-body { margin: 0; background: #f6f7f3; color: #1b302b; }
+  .demo-shell { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+  .demo-notice { display: flex; justify-content: center; align-items: center; gap: 9px; padding: 11px 16px; background: #e5eee8; color: #42645a; font-size: .67rem; font-weight: 850; letter-spacing: .12em; text-align: center; }
+  .notice-dot { width: 7px; height: 7px; border-radius: 50%; background: #b47d39; box-shadow: 0 0 0 4px rgba(180,125,57,.13); }
+  .demo-hero { padding: clamp(56px, 8vw, 96px) 0; background: radial-gradient(circle at 80% 12%, rgba(195,177,139,.2), transparent 28%), linear-gradient(135deg, #f4f5ef, #e8eee7); }
+  .demo-hero-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 64px; align-items: center; }
+  .demo-eyebrow { margin: 0 0 15px; color: #8c7650; font-size: .72rem; font-weight: 850; letter-spacing: .16em; }
+  .demo-hero h1 { max-width: 690px; margin: 0; color: #1c342c; font-size: clamp(2.7rem, 6vw, 4.6rem); line-height: 1.03; letter-spacing: -.055em; }
+  .demo-hero h1 span { color: #718875; }
+  .demo-lede { max-width: 620px; margin: 22px 0 0; color: #62756b; font-size: 1.05rem; line-height: 1.8; }
+  .demo-hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+  .demo-button { display: inline-flex; min-height: 48px; align-items: center; justify-content: center; gap: 12px; padding: 0 20px; border: 0; border-radius: 8px; font: inherit; font-size: .88rem; font-weight: 780; text-decoration: none; cursor: pointer; transition: transform .18s ease, background .18s ease, box-shadow .18s ease; }
+  .demo-button:hover { transform: translateY(-2px); }
+  .demo-button-primary { background: #365d4c; color: #fff; box-shadow: 0 11px 25px rgba(54,93,76,.16); }
+  .demo-button-primary:hover { background: #294a3c; }
+  .demo-button-light { border: 1px solid #cbd7cd; background: rgba(255,255,255,.65); color: #355548; }
+  .demo-disclaimer { max-width: 600px; margin: 22px 0 0; color: #859188; font-size: .76rem; line-height: 1.65; }
+  .hero-preview-card { padding: 28px; border: 1px solid #e1e5dc; border-radius: 18px; background: #fff; box-shadow: 0 26px 60px rgba(37,65,51,.1); }
+  .preview-card-top { display: flex; justify-content: space-between; color: #87938a; font-size: .68rem; font-weight: 850; letter-spacing: .12em; }
+  .preview-live { color: #9a7543; }
+  .preview-avatar { display: grid; width: 54px; height: 54px; margin-top: 38px; place-items: center; border-radius: 50%; background: #e9eee6; color: #42614e; font-family: Georgia, serif; font-size: 1rem; }
+  .preview-kicker { margin: 22px 0 7px; color: #a08354; font-size: .67rem; font-weight: 850; letter-spacing: .14em; }
+  .hero-preview-card h2 { margin: 0; color: #294438; font-family: Georgia, serif; font-size: 1.8rem; font-weight: 500; }
+  .preview-detail { display: grid; gap: 7px; margin-top: 26px; padding: 17px 0; border-top: 1px solid #edf0e9; border-bottom: 1px solid #edf0e9; }
+  .preview-detail span { color: #99a299; font-size: .72rem; }
+  .preview-detail strong { color: #405a4b; font-size: .83rem; }
+  .preview-progress { display: flex; gap: 7px; margin-top: 22px; }
+  .preview-progress span { height: 5px; flex: 1; border-radius: 5px; background: #dce6dc; }
+  .preview-progress span:first-child { background: #668a71; }
+  .preview-caption { margin: 13px 0 0; color: #9aa39b; font-size: .68rem; line-height: 1.55; }
+  .demo-workspace { padding-top: 84px; padding-bottom: 84px; }
+  .workspace-heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 28px; }
+  .workspace-heading h2 { margin: 0; color: #213a30; font-size: clamp(1.9rem, 4vw, 2.8rem); letter-spacing: -.045em; line-height: 1.1; }
+  .workspace-heading p:not(.demo-eyebrow) { margin: 10px 0 0; color: #7b8980; font-size: .9rem; }
+  .demo-tabs { display: flex; gap: 4px; padding: 5px; border: 1px solid #dfe6de; border-radius: 9px; background: #edf1eb; }
+  .demo-tab { padding: 10px 15px; border: 0; border-radius: 6px; background: transparent; color: #76847b; font: inherit; font-size: .8rem; font-weight: 750; cursor: pointer; }
+  .demo-tab.active { background: #fff; color: #365d4c; box-shadow: 0 2px 8px rgba(30,54,42,.08); }
+  .demo-panel { padding: clamp(20px, 4vw, 36px); border: 1px solid #e0e6de; border-radius: 16px; background: #fff; box-shadow: 0 14px 36px rgba(28,54,39,.045); }
+  .booking-panel-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(28px, 5vw, 58px); }
+  .form-heading { margin-bottom: 23px; }
+  .form-step { color: #a18455; font-size: .67rem; font-weight: 850; letter-spacing: .13em; }
+  .form-heading h3, .dashboard-topline h3 { margin: 10px 0 6px; color: #274235; font-family: Georgia, serif; font-size: 1.75rem; font-weight: 500; }
+  .form-heading p, .dashboard-topline p { margin: 0; color: #8a958c; font-size: .84rem; line-height: 1.6; }
+  .demo-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .demo-form-grid label { display: flex; flex-direction: column; gap: 7px; color: #52675b; font-size: .78rem; font-weight: 750; }
+  .demo-form-grid label span { color: #9aa39b; font-weight: 500; }
+  .demo-form-grid input, .demo-form-grid select, .demo-form-grid textarea { width: 100%; min-width: 0; padding: 12px 13px; border: 1px solid #dce4dc; border-radius: 7px; background: #fbfcf9; color: #32493c; font: inherit; font-size: .84rem; }
+  .demo-form-grid input:focus, .demo-form-grid select:focus, .demo-form-grid textarea:focus { outline: 3px solid rgba(91,132,101,.14); border-color: #75947b; }
+  .demo-form-grid textarea { resize: vertical; min-height: 86px; }
+  .field-wide { grid-column: 1 / -1; }
+  .submit-demo { margin-top: 20px; }
+  .booking-feedback, .dashboard-feedback { color: #909b91; font-size: .75rem; line-height: 1.55; }
+  .booking-aside { align-self: start; padding: 28px; border-radius: 12px; background: #f2f5ef; }
+  .aside-tag { color: #9a8159; font-size: .66rem; font-weight: 850; letter-spacing: .14em; }
+  .booking-aside h3 { margin: 13px 0 22px; color: #2c4838; font-family: Georgia, serif; font-size: 1.5rem; font-weight: 500; line-height: 1.2; }
+  .journey-list { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; }
+  .journey-list li { display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start; }
+  .journey-list li > span { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 50%; background: #dfe9dc; color: #52705a; font-size: .75rem; font-weight: 850; }
+  .journey-list strong { display: block; color: #405b4a; font-size: .83rem; }
+  .journey-list small { display: block; margin-top: 4px; color: #87958a; font-size: .74rem; line-height: 1.5; }
+  .availability-note { display: flex; gap: 10px; margin-top: 26px; padding-top: 18px; border-top: 1px solid #dfe7db; }
+  .availability-icon { display: grid; width: 19px; height: 19px; flex: 0 0 19px; place-items: center; border: 1px solid #a7b8a6; border-radius: 50%; color: #68816a; font-size: .7rem; font-weight: 800; }
+  .availability-note p { margin: 0; color: #829086; font-size: .71rem; line-height: 1.6; }
+  .dashboard-topline { display: flex; justify-content: space-between; align-items: start; gap: 20px; }
+  .dashboard-status { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #e5e9de; border-radius: 30px; color: #8e987e; font-size: .62rem; font-weight: 850; letter-spacing: .1em; }
+  .dashboard-status span { width: 7px; height: 7px; border-radius: 50%; background: #b88a4d; }
+  .dashboard-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 26px 0; }
+  .dashboard-metrics > div { padding: 17px; border: 1px solid #e8ece5; border-radius: 10px; background: #fbfcfa; }
+  .dashboard-metrics span { display: block; color: #8d9a8e; font-size: .72rem; }
+  .dashboard-metrics strong { display: block; margin-top: 7px; color: #385646; font-size: 1.7rem; font-weight: 750; }
+  .booking-list { display: grid; gap: 12px; }
+  .empty-bookings { padding: 44px 20px; border: 1px dashed #dce5db; border-radius: 12px; text-align: center; background: #fbfcfa; }
+  .empty-bookings > span { display: inline-grid; width: 40px; height: 40px; place-items: center; border-radius: 50%; background: #e9f0e7; color: #63846a; font-size: 1.1rem; }
+  .empty-bookings h4 { margin: 14px 0 5px; color: #385344; font-size: .95rem; }
+  .empty-bookings p { margin: 0; color: #909b91; font-size: .79rem; }
+  .text-demo-link { margin-top: 17px; padding: 0; border: 0; background: transparent; color: #54765d; font: inherit; font-size: .78rem; font-weight: 750; cursor: pointer; }
+  .booking-record { padding: 18px; border: 1px solid #e4eae2; border-radius: 10px; background: #fcfdfa; }
+  .record-topline { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+  .record-reference { color: #9c8a65; font-size: .66rem; font-weight: 850; letter-spacing: .1em; }
+  .record-status { padding: 5px 9px; border-radius: 20px; background: #fff3dc; color: #9b6f2e; font-size: .68rem; font-weight: 800; }
+  .status-confirmed { background: #e4f2e7; color: #39704b; }
+  .status-declined { background: #f7e8e5; color: #9b5349; }
+  .booking-record h4 { margin: 12px 0 5px; color: #375443; font-size: 1rem; }
+  .record-treatment { margin: 0; color: #536e5b; font-size: .83rem; font-weight: 700; }
+  .record-contact, .record-note { margin: 7px 0 0; color: #909b91; font-size: .76rem; line-height: 1.5; }
+  .record-actions { display: flex; gap: 8px; margin-top: 15px; }
+  .record-actions button { padding: 8px 12px; border: 1px solid #dbe5dc; border-radius: 6px; background: #fff; color: #526e58; font: inherit; font-size: .74rem; font-weight: 750; cursor: pointer; }
+  .record-actions .record-confirm { border-color: #557b61; background: #557b61; color: #fff; }
+  .record-actions .record-decline { color: #9b5d55; }
+  .workspace-footnote { display: flex; justify-content: space-between; gap: 18px; margin-top: 15px; color: #98a198; font-size: .69rem; line-height: 1.55; }
+  .workspace-footnote span:first-child { color: #a38454; font-weight: 850; letter-spacing: .1em; }
+  .demo-bottom-cta { padding: 65px 0; background: #e8eee7; }
+  .bottom-cta-inner { display: flex; justify-content: space-between; align-items: center; gap: 32px; }
+  .bottom-cta-inner h2 { max-width: 610px; margin: 0; color: #2b4437; font-family: Georgia, serif; font-size: clamp(1.8rem, 4vw, 2.7rem); font-weight: 500; line-height: 1.12; }
+  .bottom-cta-inner p:not(.demo-eyebrow) { max-width: 600px; margin: 12px 0 0; color: #7a897e; font-size: .88rem; line-height: 1.7; }
+  @media (max-width: 900px) {
+    .demo-hero-grid, .booking-panel-grid { grid-template-columns: 1fr; }
+    .demo-hero-grid { gap: 34px; }
+    .hero-preview-card { max-width: 520px; }
+    .workspace-heading { align-items: start; flex-direction: column; }
+    .bottom-cta-inner { align-items: start; flex-direction: column; }
+  }
+  @media (max-width: 620px) {
+    .demo-shell { width: min(100% - 28px, 1120px); }
+    .demo-hero { padding: 52px 0; }
+    .demo-hero-actions, .demo-tabs { width: 100%; }
+    .demo-hero-actions { flex-direction: column; }
+    .demo-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+    .demo-tab { padding: 10px 7px; }
+    .demo-panel { padding: 18px; }
+    .demo-form-grid { grid-template-columns: 1fr; }
+    .field-wide { grid-column: auto; }
+    .dashboard-topline { flex-direction: column; }
+    .dashboard-metrics { gap: 7px; }
+    .dashboard-metrics > div { padding: 12px; }
+    .dashboard-metrics span { font-size: .64rem; }
+    .dashboard-metrics strong { font-size: 1.4rem; }
+    .workspace-footnote { flex-direction: column; gap: 5px; }
+    .demo-workspace { padding-top: 60px; padding-bottom: 60px; }
+    .demo-button { width: 100%; }
+  }
+</style>
