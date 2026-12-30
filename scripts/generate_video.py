@@ -733,7 +733,8 @@ def make_voice(narration, cfg, tag=""):
     # existing voice providers continue unchanged.
     nvidia_result = None
     if (
-        not male_voice_required
+        not clone_required
+        and not male_voice_required
         and os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
         and os.environ.get("NVIDIA_API_KEY", "").strip()
     ):
@@ -756,11 +757,11 @@ def make_voice(narration, cfg, tag=""):
     # VoiceStudio is intentionally behind cloud providers. It is loopback-only by
     # default, so it is useful for a local desktop render but not reachable from
     # a standard GitHub-hosted runner.
-    local_voice = None if male_voice_required else _voicestudio_voice(narration, voice_cfg, tag)
+    local_voice = None if (male_voice_required or clone_required) else _voicestudio_voice(narration, voice_cfg, tag)
     if local_voice:
         return local_voice[0], local_voice[1], None, "voicestudio"
 
-    if not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
+    if not clone_required and not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
         # Free, no-quota neural voice; captions are aligned from the actual audio.
         try:
             from tts_kokoro import synthesize as kokoro_synthesize
