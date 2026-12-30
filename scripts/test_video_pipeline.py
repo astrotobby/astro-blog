@@ -2461,6 +2461,55 @@ class VoiceAndEditTimingTests(unittest.TestCase):
         self.assertEqual([w["text"] for w in words], ["Hi", "there."])
         self.assertEqual((words[1]["start"], words[1]["end"]), (0.3, 0.9))
 
+    def _late_short_sentence_fixture(self, trailing_sentences):
+        word_count, speech = 1245, 455.1
+        tokens = ["word"] * word_count
+        for i in range(word_count - trailing_sentences, word_count):
+            tokens[i] = "word."
+        narration = " ".join(tokens)
+        words = [
+            {"start": i * speech / word_count, "end": (i + 1) * speech / word_count}
+            for i in range(word_count)
+        ]
+        return words, narration, speech + 0.6
+
+    def test_late_short_scenes_never_get_zero_or_negative_durations(self):
+        """Regression for AI-GEMS run 52723677500 (DIJITOL NOMAD, scene 82/84).
+
+        Several one-word sentences near the end made the 0.8s minimum cut
+        spacing push late cut points past the end of the narration. Clipping
+        each window to the total duration then gave scene 82 a negative
+        duration: "Scene 82 has an invalid duration." Every scene must keep a
+        positive duration, windows must stay contiguous, and the timeline must
+        still end exactly at the narration total.
+        """
+        for trailing in (5, 9, 12, 30):
+            with self.subTest(trailing_sentences=trailing):
+                words, narration, total = self._late_short_sentence_fixture(trailing)
+                windows = generate_video.scene_windows(words, narration, 84, total)
+                self.assertEqual(len(windows), 84)
+                self.assertEqual(windows[0][0], 0.0)
+                self.assertAlmostEqual(windows[-1][1], total, places=6)
+                for index, (start, end) in enumerate(windows):
+                    self.assertGreater(end - start, 0.0, f"scene {index + 1}: {start} -> {end}")
+                    self.assertLessEqual(end, total + 1e-9, f"scene {index + 1} ends after the timeline")
+                    if index:
+                        self.assertAlmostEqual(windows[index - 1][1], start, places=6,
+                                               msg=f"scene {index + 1} is not contiguous")
+                self.assertAlmostEqual(sum(end - start for start, end in windows), total, places=6)
+
+    def test_normal_scene_windows_are_unchanged_by_timeline_fit(self):
+        words, narration, total = self._late_short_sentence_fixture(0)
+        windows = generate_video.scene_windows(words, narration, 84, total)
+        times = [0.0]
+        slices = generate_video.sentence_aware_word_slices(narration, 84)
+        for start_index, _ in slices[1:]:
+            mapped = min(len(words) - 1, int(round(start_index * len(words) / len(narration.split()))))
+            times.append(max(times[-1] + 0.8, words[mapped]["start"] - 0.08))
+        times.append(total)
+        self.assertEqual([round(s, 6) for s, _ in windows], [round(t, 6) for t in times[:-1]])
+        self.assertAlmostEqual(windows[-1][1], total, places=6)
+
     def test_scene_cuts_follow_spoken_words(self):
         narration = "one two three four five six seven eight"
         words = [{"text": t, "start": i * 1.0, "end": i * 1.0 + 0.8}
