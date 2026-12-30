@@ -4183,6 +4183,86 @@ def _encode_args(fps):
             *_video_encoder_args("preview")]
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        return float(default)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _lighting_config(cfg=None) -> dict:
+    video_cfg = (cfg or {}).get("video", {}) if isinstance(cfg, dict) else {}
+    return {
+        "enabled": _env_bool("VIDEO_LIGHTING_ENABLED", bool(video_cfg.get("lighting_enabled", True))),
+        "target_luma": _env_float("VIDEO_TARGET_LUMA", float(video_cfg.get("target_luma", 128.0))),
+        "max_gamma_lift": _env_float("VIDEO_MAX_GAMMA_LIFT", float(video_cfg.get("max_gamma_lift", 1.38))),
+        "max_brightness_lift": _env_float("VIDEO_MAX_BRIGHTNESS_LIFT", float(video_cfg.get("max_brightness_lift", 0.09))),
+        "bright_luma_threshold": _env_float("VIDEO_BRIGHT_LUMA_THRESHOLD", float(video_cfg.get("bright_luma_threshold", 155.0))),
+    }
+
+
+def _measure_asset_luma(asset: Path, sample_offset: float = 0.0) -> float | None:
+    """Measure mean luma (YAVG, 0-255) on a single downscaled frame of an asset."""
+    path = Path(asset)
+    if not path.is_file():
+        return None
+    cmd = ["ffmpeg", "-v", "error"]
+    if path.suffix.lower() == ".mp4" and sample_offset > 0:
+        cmd += ["-ss", f"{sample_offset:.3f}"]
+    cmd += [
+        "-i", str(path),
+        "-frames:v", "1",
+        "-vf", "scale=160:90:flags=area,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-",
+        "-f", "null", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    except Exception:
+        return None
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    match = re.search(r"lavfi\.signalstats\.YAVG=([0-9]+(?:\.[0-9]+)?)", combined)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
+
+
+def _adaptive_exposure_filter(mean_luma: float | None, cfg=None) -> str:
+    """Return a per-clip FFmpeg eq filter that brightens dark clips without blowing out bright ones."""
+    lc = _lighting_config(cfg)
+    if not lc["enabled"]:
+        return ""
+    if mean_luma is None:
+        return "eq=brightness=0.030:contrast=1.040:gamma=1.080:saturation=1.050"
+    target = max(64.0, min(180.0, lc["target_luma"]))
+    bright_threshold = max(target + 10.0, lc["bright_luma_threshold"])
+    if mean_luma < target:
+        deficit = min(0.75, max(0.0, (target - mean_luma) / target))
+        gamma = min(lc["max_gamma_lift"], 1.0 + deficit * 0.58)
+        brightness = min(lc["max_brightness_lift"], deficit * 0.11)
+        contrast = 1.02 + min(0.05, deficit * 0.06)
+        saturation = 1.04 + min(0.06, deficit * 0.08)
+        return (f"eq=brightness={brightness:.3f}:contrast={contrast:.3f}:"
+                f"gamma={gamma:.3f}:saturation={saturation:.3f}")
+    if mean_luma < bright_threshold:
+        return "eq=brightness=0.010:contrast=1.030:gamma=1.030:saturation=1.040"
+    if mean_luma > 190.0:
+        return "eq=brightness=-0.035:contrast=1.000:gamma=0.920:saturation=1.010"
+    return "eq=brightness=-0.020:contrast=1.010:gamma=0.950:saturation=1.020"
+
+
 def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_duration=None):
     """Cut a montage whose shots change on the beat of the narration."""
     width, height = size["w"], size["h"]
@@ -4192,6 +4272,17 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
     total_frames = int(round(total_duration * fps))
     shots = _plan_shots(scene_assets, windows, fps, cfg or {}, total_frames)
 
+    luma_cache: dict[tuple[str, float], float | None] = {}
+    lighting_enabled = _lighting_config(cfg)["enabled"]
+
+    def _shot_exposure(asset_path: Path, sample_offset: float = 0.0) -> str:
+        if not lighting_enabled:
+            return ""
+        cache_key = (str(asset_path), round(sample_offset, 1))
+        if cache_key not in luma_cache:
+            luma_cache[cache_key] = _measure_asset_luma(asset_path, sample_offset)
+        return _adaptive_exposure_filter(luma_cache[cache_key], cfg)
+
     segment_files = []
     for number, shot in enumerate(shots):
         asset, frames = shot["asset"], shot["frames"]
@@ -4200,6 +4291,7 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
         if asset.suffix.lower() == ".mp4":
             source_duration = ffprobe_duration(asset)
             cmd = ["ffmpeg", "-y", "-v", "error"]
+            sample_offset = 0.0
             if _longform_motion_required():
                 source_offset = float(shot.get("source_offset", 0.0))
                 if source_duration <= 0 or source_offset + seconds > source_duration + 0.05:
@@ -4207,31 +4299,45 @@ def build_clip(scene_assets, windows, size, fps, out_path, cfg=None, total_durat
                         f"Real-footage gate: shot {number + 1} would exceed its source clip; "
                         "refusing to loop or replay footage."
                     )
+                sample_offset = source_offset
                 cmd += ["-ss", f"{source_offset:.3f}", "-i", str(asset)]
             elif shot.get("card"):
                 source_offset = float(shot.get("source_offset", 0.0))
                 available = max(source_duration - seconds - 0.05, 0.0)
                 if available > 0:
                     source_offset = source_offset % available
+                    sample_offset = source_offset
                     cmd += ["-ss", f"{source_offset:.3f}", "-i", str(asset)]
                 else:
                     cmd += ["-stream_loop", "-1", "-i", str(asset)]
             elif source_duration > seconds + 0.3:
                 available = max(source_duration - seconds - 0.1, 0.01)
                 offset = (shot["scene"] * 1.618 + shot["shot"] * 2.35) % available
+                sample_offset = offset
                 cmd += ["-ss", f"{offset:.3f}", "-i", str(asset)]
             else:
                 cmd += ["-stream_loop", "-1", "-i", str(asset)]
-            video_filter = (f"fps={fps},{_motion_filter(shot['motion'], width, height, seconds)},"
-                            f"setsar=1,format=yuv420p")
+            exposure = _shot_exposure(asset, sample_offset)
+            filter_parts = [f"fps={fps}", _motion_filter(shot["motion"], width, height, seconds)]
+            if exposure:
+                filter_parts.append(exposure)
+            filter_parts.extend(["setsar=1", "format=yuv420p"])
+            video_filter = ",".join(filter_parts)
             run(cmd + ["-vf", video_filter, "-frames:v", str(frames), *_encode_args(fps), str(segment)])
         else:
             zoom = ("z='min(1.04+0.0009*on,1.18)'" if shot["shot"] % 2 == 0
                     else "z='max(1.18-0.0009*on,1.04)'")
-            video_filter = (f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
-                            f"crop={width * 2}:{height * 2},setsar=1,zoompan={zoom}:"
-                            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:"
-                            f"s={width}x{height}:fps={fps},format=yuv420p")
+            exposure = _shot_exposure(asset, 0.0)
+            filter_parts = [
+                f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase",
+                f"crop={width * 2}:{height * 2}",
+                "setsar=1",
+                f"zoompan={zoom}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps}",
+            ]
+            if exposure:
+                filter_parts.append(exposure)
+            filter_parts.append("format=yuv420p")
+            video_filter = ",".join(filter_parts)
             run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(asset), "-vf", video_filter,
                  "-frames:v", str(frames), *_encode_args(fps), str(segment)])
         segment_files.append(segment)
@@ -4518,9 +4624,40 @@ def _with_attribution(platform, sources):
 
 
 FONT_DIR = ROOT / "assets" / "fonts"
-DEFAULT_GRADE = ("eq=contrast=1.08:saturation=1.06:gamma=0.98,"
-                 "colorbalance=rs=-0.03:bs=0.04:rh=0.04:bh=-0.03,"
-                 "vignette=PI/5")
+DEFAULT_GRADE = (
+    "eq=brightness=0.03:contrast=1.06:saturation=1.08:gamma=1.08,"
+    "unsharp=5:5:0.45:5:5:0.0"
+)
+
+_EMPHASIS_WORDS = {
+    "AI", "ALERT", "BANNED", "BILLION", "BILLIONS", "BREAKING", "BREAKTHROUGH",
+    "CRITICAL", "DANGER", "EXPOSED", "FAST", "FIRST", "FREE", "FUTURE",
+    "HIDDEN", "HUGE", "INSTANT", "KEY", "LAWSUIT", "MASSIVE", "MILLION",
+    "MILLIONS", "MISTAKE", "NEVER", "NOW", "PROOF", "REAL", "REVEALED",
+    "RISK", "SECRET", "SHOCKING", "STOP", "TRILLION", "TRUTH", "URGENT",
+    "WARNING", "WHY", "ZERO",
+}
+
+_CALLOUT_STOPWORDS = {
+    "cinematic", "documentary", "editorial", "footage", "high", "resolution",
+    "shot", "scene", "style", "ultra", "detailed", "dramatic", "lighting",
+    "volumetric", "photography", "camera", "angle", "close", "wide", "medium",
+    "aerial", "view", "with", "from", "into", "over", "that", "this", "their",
+    "there", "about", "after", "before", "under", "through", "using", "showing",
+    "person", "people", "modern", "realistic", "natural", "professional",
+}
+
+
+def _resolve_video_grade(grade, cfg=None) -> str:
+    """Resolve the global finishing grade with env/config override support."""
+    env_grade = os.environ.get("VIDEO_GRADE", "").strip()
+    if env_grade:
+        return env_grade
+    video_cfg = (cfg or {}).get("video", {}) if isinstance(cfg, dict) else {}
+    cfg_grade = str(video_cfg.get("grade") or "").strip()
+    if cfg_grade:
+        return cfg_grade
+    return str(grade or "").strip() or DEFAULT_GRADE
 
 
 def _ass_time(seconds: float) -> str:
@@ -4533,6 +4670,75 @@ def _ass_time(seconds: float) -> str:
 
 def _ass_clean(text: str) -> str:
     return re.sub(r"[{}\\]", "", text or "").strip()
+
+
+def _is_emphasis_word(text: str) -> bool:
+    token = re.sub(r"^[^A-Za-z0-9$%]+|[^A-Za-z0-9$%]+$", "", text or "")
+    if not token:
+        return False
+    if any(ch.isdigit() for ch in token) or "$" in token or "%" in token:
+        return True
+    return token.upper() in _EMPHASIS_WORDS
+
+
+def _format_hook_banner(hook_text: str, max_words: int = 9, max_chars: int = 54) -> str:
+    cleaned = _ass_clean(_strip_video_brand_names(hook_text or ""))
+    if not cleaned:
+        return ""
+    words = cleaned.split()
+    kept = []
+    for word in words:
+        candidate = " ".join(kept + [word])
+        if len(kept) >= max_words or (kept and len(candidate) > max_chars):
+            break
+        kept.append(word)
+    result = " ".join(kept).strip(" -—|,:;")
+    if len(result) > max_chars:
+        result = result[:max_chars].rsplit(" ", 1)[0].strip()
+    return result.upper()
+
+
+def _extract_section_callouts(scene_prompts, scene_windows, min_gap_seconds: float = 45.0,
+                              max_callouts: int = 6) -> list[tuple[float, float, str]]:
+    """Derive concise, spaced top-left section callouts from scene prompts and windows."""
+    if not scene_prompts or not scene_windows:
+        return []
+    callouts = []
+    last_start = -min_gap_seconds
+    seen_labels = set()
+    for prompt, window in zip(scene_prompts, scene_windows):
+        try:
+            start, end = float(window[0]), float(window[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if start < 15.0 or (end - start) < 3.5 or (start - last_start) < min_gap_seconds:
+            continue
+        raw = prompt.get("prompt", "") if isinstance(prompt, dict) else str(prompt or "")
+        # Strip structured prefixes like "[EXPLAIN] " or "SECTION: "
+        raw = re.sub(r"^\[[^\]]+\]\s*", "", raw)
+        raw = _strip_video_brand_names(raw)
+        clause = re.split(r"[,.;:|\n]", raw)[0]
+        tokens = []
+        for token in re.findall(r"[A-Za-z0-9$%'-]+", clause):
+            low = token.lower()
+            if len(low) <= 2 and not any(ch.isdigit() for ch in low) and low not in {"ai", "us", "uk"}:
+                continue
+            if low in _CALLOUT_STOPWORDS:
+                continue
+            tokens.append(token)
+            if len(tokens) >= 3:
+                break
+        if len(tokens) < 2:
+            continue
+        label = _ass_clean(" ".join(tokens)).upper()
+        if not label or label in seen_labels or len(label) > 28:
+            continue
+        seen_labels.add(label)
+        callouts.append((start, min(end, start + 3.2), label))
+        last_start = start
+        if len(callouts) >= max_callouts:
+            break
+    return callouts
 
 
 def _caption_chunks(words, max_words, max_chars):
@@ -4551,18 +4757,37 @@ def _caption_chunks(words, max_words, max_chars):
     return chunks
 
 
-def write_ass_captions(words, size, out_path, cfg=None):
-    """Animated karaoke captions: bold condensed type, the spoken word lights up."""
-    width, height = size["w"], size["h"]
+def write_ass_captions(words, size, out_path, cfg=None, hook_text=None,
+                       scene_prompts=None, scene_windows=None, style_profile=None):
+    """Animated retention captions: bold condensed type, backing pill, karaoke + keyword accents, hook & section callouts."""
+    width, height = int(size["w"]), int(size["h"])
     vertical = height > width
-    video_cfg = (cfg or {}).get("video", {})
+    video_cfg = (cfg or {}).get("video", {}) if isinstance(cfg, dict) else {}
     font = video_cfg.get("caption_font", "Anton")
-    font_size = int(video_cfg.get("caption_size_v" if vertical else "caption_size_h",
-                                  104 if vertical else 78))
+    raw_font_size = int(video_cfg.get("caption_size_v" if vertical else "caption_size_h",
+                                      114 if vertical else 92))
+    # Keep small smoke-test resolutions (e.g. 640x360) legible without clipping.
+    font_size = min(raw_font_size, max(28, int(height * 0.14)))
     margin_v = int(video_cfg.get("caption_margin_v" if vertical else "caption_margin_h",
-                                 560 if vertical else 110))
-    highlight = video_cfg.get("caption_highlight", "&H0035E1FF")  # ASS is BGR: #FFE135
-    outline = 6 if vertical else 4.5
+                                 540 if vertical else 108))
+    if height < 720 and margin_v > int(height * 0.3):
+        margin_v = max(18, int(height * 0.10))
+    highlight = video_cfg.get("caption_highlight", "&H0035E1FF")  # ASS BGR: #FFE135 (bright gold)
+    keyword_accent = video_cfg.get("caption_keyword_accent", "&H00FFF040")  # ASS BGR: #40F0FF (electric cyan)
+    use_box = _env_bool("VIDEO_CAPTION_BOX", bool(video_cfg.get("caption_box", True)))
+    outline = 7.0 if vertical else 5.5
+    if height < 720:
+        outline = max(2.0, round(outline * (height / 1080.0), 1))
+    shadow = 4.0 if vertical else 3.5
+    box_pad = 20 if vertical else 16
+    if height < 720:
+        box_pad = max(6, int(box_pad * (height / 1080.0)))
+    hook_size = max(22, int(round(font_size * 0.68)))
+    hook_margin_v = 170 if vertical else max(20, int(round(height * 0.062)))
+    callout_size = max(18, int(round(font_size * 0.46)))
+    callout_margin_v = 130 if vertical else max(18, int(round(height * 0.052)))
+    callout_margin_l = 54 if vertical else max(24, int(round(width * 0.034)))
+
     header = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
         f"PlayResX: {width}\nPlayResY: {height}\n\n"
@@ -4570,18 +4795,28 @@ def write_ass_captions(words, size, out_path, cfg=None):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Cap,{font},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,"
-        f"0,0,0,0,100,100,1,0,1,{outline},3,2,60,60,{margin_v},1\n\n"
+        f"Style: CapBox,{font},{font_size},&HFF000000,&HFF000000,&H88000000,&H88000000,"
+        f"-1,0,0,0,100,100,1,0,3,{box_pad},0,2,64,64,{margin_v},1\n"
+        f"Style: Cap,{font},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,"
+        f"-1,0,0,0,100,100,1,0,1,{outline},{shadow},2,64,64,{margin_v},1\n"
+        f"Style: Hook,{font},{hook_size},&H0035E1FF,&H0035E1FF,&H99000000,&H99000000,"
+        f"-1,0,0,0,100,100,1,0,3,{max(8, int(box_pad * 0.85))},0,8,72,72,{hook_margin_v},1\n"
+        f"Style: Callout,{font},{callout_size},&H00FFFFFF,&H00FFFFFF,&H99101418,&H99101418,"
+        f"-1,0,0,0,100,100,1,0,3,{max(6, int(box_pad * 0.65))},0,7,{callout_margin_l},64,{callout_margin_v},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     lines = []
     clean = [dict(w, text=_ass_clean(w["text"]).upper()) for w in words if _ass_clean(w["text"])]
-    chunks = _caption_chunks(clean, 3, 18 if vertical else 28)
+    max_words = int(video_cfg.get("caption_max_words", 3))
+    max_chars = int(video_cfg.get("caption_max_chars_v" if vertical else "caption_max_chars_h",
+                                  16 if vertical else 22))
+    chunks = _caption_chunks(clean, max_words, max_chars)
     for c_index, chunk in enumerate(chunks):
         next_start = chunks[c_index + 1][0]["start"] if c_index + 1 < len(chunks) else None
         chunk_end = chunk[-1]["end"] + 0.35
         if next_start is not None:
             chunk_end = min(chunk_end, next_start)
+        plain_chunk = " ".join(other["text"] for other in chunk)
         for w_index, word in enumerate(chunk):
             start = word["start"] if w_index else chunk[0]["start"]
             end = chunk[w_index + 1]["start"] if w_index + 1 < len(chunk) else chunk_end
@@ -4589,14 +4824,50 @@ def write_ass_captions(words, size, out_path, cfg=None):
                 continue
             parts = []
             for k, other in enumerate(chunk):
+                emph = _is_emphasis_word(other["text"])
                 if k == w_index:
-                    parts.append(f"{{\\c{highlight}&\\fscx108\\fscy108}}{other['text']}"
+                    scale = 118 if emph else 114
+                    parts.append(f"{{\\c{highlight}&\\fscx{scale}\\fscy{scale}}}{other['text']}"
                                  f"{{\\c&H00FFFFFF&\\fscx100\\fscy100}}")
+                elif emph:
+                    parts.append(f"{{\\c{keyword_accent}&}}{other['text']}{{\\c&H00FFFFFF&}}")
                 else:
                     parts.append(other["text"])
-            pop = "{\\fscx82\\fscy82\\t(0,90,\\fscx100\\fscy100)}" if w_index == 0 else ""
-            lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
+            pop = "{\\fad(55,35)\\fscx84\\fscy84\\t(0,85,\\fscx100\\fscy100)}" if w_index == 0 else ""
+            if use_box:
+                lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},CapBox,,0,0,0,,"
+                             f"{pop}{plain_chunk}")
+            lines.append(f"Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
                          f"{pop}{' '.join(parts)}")
+
+    hook_enabled = _env_bool(
+        "VIDEO_HOOK_OVERLAY",
+        bool(video_cfg.get("hook_overlay", True)) and video_cfg.get("hook_card") is not False,
+    )
+    if hook_enabled and hook_text:
+        banner = _format_hook_banner(hook_text)
+        if banner:
+            hook_end = 3.6
+            if clean:
+                hook_end = min(hook_end, max(1.8, clean[-1]["end"]))
+            lines.append(
+                f"Dialogue: 2,{_ass_time(0.15)},{_ass_time(hook_end)},Hook,,0,0,0,,"
+                f"{{\\fad(160,240)\\fscx92\\fscy92\\t(0,140,\\fscx100\\fscy100)}}{banner}"
+            )
+
+    callouts_enabled = _env_bool(
+        "VIDEO_SECTION_CALLOUTS",
+        bool(video_cfg.get("section_callouts", True)),
+    )
+    if (callouts_enabled
+            and style_profile != "dijitol_nomad_animated_tech_explainer"
+            and scene_prompts and scene_windows):
+        for c_start, c_end, label in _extract_section_callouts(scene_prompts, scene_windows):
+            lines.append(
+                f"Dialogue: 2,{_ass_time(c_start)},{_ass_time(c_end)},Callout,,0,0,0,,"
+                f"{{\\fad(180,220)}}{{\\c{highlight}&}}▸ {{\\c&H00FFFFFF&}}{label}"
+            )
+
     out_path = Path(out_path)
     out_path.write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
     return out_path
@@ -4628,9 +4899,18 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
     if music:
         inputs += ["-stream_loop", "-1", "-i", str(Path(music).resolve())]
 
-    video_chain = [grade or DEFAULT_GRADE]
+    video_chain = [_resolve_video_grade(grade, cfg)]
     if word_timings:
-        ass = write_ass_captions(word_timings, size, OUT / f"captions_{size['w']}x{size['h']}.ass", cfg)
+        ass = write_ass_captions(
+            word_timings,
+            size,
+            OUT / f"captions_{size['w']}x{size['h']}.ass",
+            cfg,
+            hook_text=hook_text,
+            scene_prompts=scene_prompts,
+            scene_windows=scene_windows,
+            style_profile=style_profile,
+        )
         fonts = Path(os.path.relpath(FONT_DIR, OUT)).as_posix()
         video_chain.append(f"subtitles={ass.name}:fontsdir={fonts}")
     if style_profile == "dijitol_nomad_animated_tech_explainer":

@@ -65,9 +65,9 @@ TOPIC_VISUAL_PROFILES = {
             "abstract data breach visualization, red particle streams on black",
             "encrypted data tunnel, glowing green matrix-style, documentary style",
         ],
-        "grade": "eq=contrast=1.10:saturation=1.04:brightness=-0.02:gamma=0.95,"
-                 "colorbalance=rs=0.06:bs=-0.04:rh=0.04:bh=-0.05,"
-                 "vignette=PI/4,unsharp=5:5:0.7:5:5:0.0",
+        "grade": "eq=contrast=1.07:saturation=1.06:brightness=0.03:gamma=1.08,"
+                 "colorbalance=rs=0.03:bs=-0.02:rh=0.03:bh=-0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "healthcare": {
         "signals": ["healthcare", "health", "medical", "hospital", "patient", "clinical",
@@ -79,9 +79,9 @@ TOPIC_VISUAL_PROFILES = {
             "human hands and technology interface, shallow depth of field, editorial",
             "research laboratory with scientists, cool desaturated documentary style",
         ],
-        "grade": "eq=contrast=1.10:saturation=0.95:brightness=0.03:gamma=1.02,"
-                 "colorbalance=rs=-0.05:bs=0.07:rh=-0.03:bh=0.04,"
-                 "vignette=PI/6,unsharp=5:5:0.5:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.04:brightness=0.04:gamma=1.08,"
+                 "colorbalance=rs=-0.02:bs=0.03:rh=-0.01:bh=0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "government": {
         "signals": [
@@ -99,9 +99,9 @@ TOPIC_VISUAL_PROFILES = {
             "federal courthouse columns and legal documents on a desk, natural editorial lighting",
             "landmarked civic building facade with preservation details, architectural documentary photography",
         ],
-        "grade": "eq=contrast=1.09:saturation=1.02:brightness=0.01:gamma=1.00,"
-                 "colorbalance=rs=0.02:bs=0.03:rh=0.03:bh=-0.02,"
-                 "vignette=PI/6,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.05:brightness=0.03:gamma=1.07,"
+                 "colorbalance=rs=0.01:bs=0.02:rh=0.02:bh=-0.01,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "finance": {
         "signals": ["finance", "payment", "fintech", "banking", "transaction", "revenue",
@@ -116,9 +116,9 @@ TOPIC_VISUAL_PROFILES = {
             "bank vault or secure server room, deep shadow, gold accent lighting",
             "global financial network visualization, aerial perspective, warm tones",
         ],
-        "grade": "eq=contrast=1.08:saturation=1.10:brightness=0.01:gamma=0.98,"
-                 "colorbalance=rs=0.05:bs=-0.06:rh=0.07:bh=-0.04,"
-                 "vignette=PI/5,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.10:brightness=0.03:gamma=1.07,"
+                 "colorbalance=rs=0.03:bs=-0.03:rh=0.04:bh=-0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "automation": {
         "signals": ["automation", "automate", "workflow", "no-code", "nocode",
@@ -131,9 +131,9 @@ TOPIC_VISUAL_PROFILES = {
             "futuristic engineer wearing AR glasses interacting with a complex 3D automation grid, volumetric lighting",
             "stunning bird's-eye view of a fully automated smart city at night, glowing light trails, cinematic drone shot",
         ],
-        "grade": "eq=contrast=1.12:saturation=1.08:brightness=0.02:gamma=0.97,"
-                 "colorbalance=rs=-0.03:bs=0.04:rh=0.04:bh=-0.05,"
-                 "vignette=PI/5,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.07:saturation=1.09:brightness=0.03:gamma=1.08,"
+                 "colorbalance=rs=-0.02:bs=0.02:rh=0.03:bh=-0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "llm_model": {
         "signals": ["llm", "gpt", "claude", "gemini", "model", "language model",
@@ -146,9 +146,9 @@ TOPIC_VISUAL_PROFILES = {
             "vibrant explosion of digital tokens forming a DNA helix, abstract data art, high energy",
             "visionary scientist witnessing the birth of an AGI inside a glowing glass chamber, dramatic lighting",
         ],
-        "grade": "eq=contrast=1.08:saturation=1.10:brightness=0.02:gamma=0.97,"
-                 "colorbalance=rs=-0.04:bs=0.05:rh=0.05:bh=-0.06,"
-                 "vignette=PI/5,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.10:brightness=0.03:gamma=1.08,"
+                 "colorbalance=rs=-0.02:bs=0.03:rh=0.03:bh=-0.03,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "entertainment": {
         "signals": [
@@ -166,9 +166,9 @@ TOPIC_VISUAL_PROFILES = {
             "film production camera on a professional set, behind-the-scenes editorial",
             "television studio with cameras, presenters and stage lighting",
         ],
-        "grade": "eq=contrast=1.09:saturation=1.08:brightness=0.01:gamma=0.99,"
-                 "colorbalance=rs=0.03:bs=-0.03:rh=0.04:bh=-0.04,"
-                 "vignette=PI/5,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.09:brightness=0.03:gamma=1.07,"
+                 "colorbalance=rs=0.02:bs=-0.02:rh=0.03:bh=-0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "infrastructure": {
         "signals": [
@@ -185,9 +185,9 @@ TOPIC_VISUAL_PROFILES = {
             "elevator doors opening inside a modern high-rise building",
             "apprentice lift engineers learning safe maintenance procedures",
         ],
-        "grade": "eq=contrast=1.08:saturation=0.98:brightness=0.01:gamma=1.00,"
-                 "colorbalance=rs=0.02:bs=-0.02:rh=0.03:bh=-0.03,"
-                 "vignette=PI/6,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.04:brightness=0.03:gamma=1.07,"
+                 "colorbalance=rs=0.01:bs=-0.01:rh=0.02:bh=-0.02,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
     "general_ai": {
         "signals": ["ai", "artificial intelligence", "machine learning", "agent",
@@ -199,9 +199,9 @@ TOPIC_VISUAL_PROFILES = {
             "city skyline with AI infrastructure overlay, aerial cinematic shot",
             "person interacting with AI interface, shallow depth of field, warm tones",
         ],
-        "grade": "eq=contrast=1.08:saturation=1.10:brightness=0.02:gamma=0.97,"
-                 "colorbalance=rs=-0.04:bs=0.05:rh=0.05:bh=-0.06,"
-                 "vignette=PI/5,unsharp=5:5:0.6:5:5:0.0",
+        "grade": "eq=contrast=1.06:saturation=1.10:brightness=0.03:gamma=1.08,"
+                 "colorbalance=rs=-0.02:bs=0.03:rh=0.03:bh=-0.03,"
+                 "unsharp=5:5:0.45:5:5:0.0",
     },
 }
 
