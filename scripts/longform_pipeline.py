@@ -2841,8 +2841,8 @@ ENGAGEMENT_MAX_TOPIC_ATTEMPTS = 5
 MIN_LONGFORM_WORDS = 1000
 TARGET_LONGFORM_WORDS = 1400
 MAX_LONGFORM_WORDS = 2200
-MIN_LONGFORM_DURATION_SECONDS = 600
-MAX_LONGFORM_DURATION_SECONDS = 900
+MIN_LONGFORM_DURATION_SECONDS = 300
+MAX_LONGFORM_DURATION_SECONDS = 600
 
 
 class NarrativeQualityGateError(RuntimeError):
@@ -4175,9 +4175,9 @@ def validate_longform_duration(duration):
     if seconds != seconds or seconds in (float("inf"), float("-inf")):
         raise RuntimeError("Final video duration is not finite")
     if seconds < MIN_LONGFORM_DURATION_SECONDS:
-        raise RuntimeError(f"Final video is only {seconds:.1f}s; {MIN_LONGFORM_DURATION_SECONDS}s (10 minutes) minimum required")
+        raise RuntimeError(f"Final video is only {seconds:.1f}s; {MIN_LONGFORM_DURATION_SECONDS}s (5 minutes) minimum required")
     if seconds > MAX_LONGFORM_DURATION_SECONDS:
-        raise RuntimeError(f"Final video is {seconds:.1f}s; {MAX_LONGFORM_DURATION_SECONDS}s (15 minutes) maximum allowed")
+        raise RuntimeError(f"Final video is {seconds:.1f}s; {MAX_LONGFORM_DURATION_SECONDS}s (10 minutes) maximum allowed")
     return seconds
 
 
