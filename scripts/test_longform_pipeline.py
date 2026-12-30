@@ -29,6 +29,211 @@ class LLMJsonParsingTests(unittest.TestCase):
         self.assertEqual(data["tags"], ["AI", "technology"])
 
 
+def _package_narration(word="verified", count=210):
+    return " ".join([word] * count) + "."
+
+
+def _valid_package_payload(**overrides):
+    payload = {
+        "title": "Verified technology story",
+        "description": "A sourced long-form report.",
+        "tags": ["technology", "news", "analysis"],
+        "narration": _package_narration(),
+    }
+    payload.update(overrides)
+    return payload
+
+
+class PackageContractDiagnosticsTests(unittest.TestCase):
+    def test_json_parse_error_reports_position_and_output_length(self):
+        raw = "{not valid json"
+        issues = pipeline.package_candidate_contract_issues(raw)
+        self.assertTrue(any("JSON parse error at line" in item and "column" in item for item in issues))
+        logs = []
+        with patch.object(pipeline, "log", side_effect=logs.append):
+            accepted = pipeline._accepted_provider_output(
+                raw,
+                pipeline.valid_package_candidate,
+                "xKiro",
+                pipeline.package_candidate_contract_issues,
+            )
+        self.assertEqual(accepted, "")
+        joined = "\n".join(logs)
+        self.assertIn("JSON parse error at line", joined)
+        self.assertIn(f"output length {len(raw)} chars", joined)
+        self.assertNotIn(raw, joined)
+
+    def test_missing_keys_are_named_in_the_contract_rejection(self):
+        raw = json.dumps({
+            "description": "A sourced long-form report.",
+            "narration": _package_narration(),
+        })
+        issues = pipeline.package_candidate_contract_issues(raw)
+        self.assertIn("missing title", issues)
+        self.assertIn("missing tags", issues)
+        self.assertFalse(pipeline.valid_package_candidate(raw))
+        logs = []
+        with patch.object(pipeline, "log", side_effect=logs.append):
+            accepted = pipeline._accepted_provider_output(
+                raw,
+                pipeline.valid_package_candidate,
+                "Gemini gemini-3.5-flash-lite",
+                pipeline.package_candidate_contract_issues,
+            )
+        self.assertEqual(accepted, "")
+        joined = "\n".join(logs)
+        self.assertIn("missing title", joined)
+        self.assertIn("missing tags", joined)
+        self.assertNotIn(_package_narration(), joined)
+
+    def test_short_narration_reports_word_count_against_required_minimum(self):
+        raw = json.dumps(_valid_package_payload(narration="Too short to pass."))
+        issues = pipeline.package_candidate_contract_issues(raw)
+        self.assertTrue(
+            any(
+                "narration word count" in item
+                and "below the required 200" in item
+                for item in issues
+            )
+        )
+        self.assertFalse(pipeline.valid_package_candidate(raw))
+
+    def test_integrity_issue_names_are_reported_without_narration_excerpts(self):
+        narration = _package_narration() + " The result depends on several factors because."
+        raw = json.dumps(_valid_package_payload(narration=narration))
+        issues = pipeline.package_candidate_contract_issues(raw)
+        self.assertTrue(
+            any("incomplete sentence ending in 'because'" in item for item in issues)
+        )
+        logs = []
+        with patch.object(pipeline, "log", side_effect=logs.append):
+            accepted = pipeline._accepted_provider_output(
+                raw,
+                pipeline.valid_package_candidate,
+                "xKiro",
+                pipeline.package_candidate_contract_issues,
+            )
+        self.assertEqual(accepted, "")
+        joined = "\n".join(logs)
+        self.assertIn("incomplete sentence ending in 'because'", joined)
+        self.assertNotIn("The result depends on several factors because.", joined)
+
+    def test_fenced_and_prose_wrapped_json_is_repaired_and_accepted(self):
+        payload = json.dumps(_valid_package_payload())
+        fenced = (
+            "Here is the package you asked for:\n```json\n"
+            + payload
+            + "\n```\nLet me know if you need edits."
+        )
+        repaired = pipeline.repair_provider_output_formatting(fenced)
+        self.assertTrue(repaired.startswith("{"))
+        self.assertNotIn("```", repaired)
+        self.assertTrue(pipeline.valid_package_candidate(repaired))
+        accepted = pipeline._accepted_provider_output(
+            fenced,
+            pipeline.valid_package_candidate,
+            "Gemini gemini-3.1-flash-lite",
+            pipeline.package_candidate_contract_issues,
+        )
+        self.assertTrue(pipeline.valid_package_candidate(accepted))
+        self.assertEqual(json.loads(accepted)["title"], "Verified technology story")
+        self.assertNotIn("Here is the package", accepted)
+
+        prose = "Sure, here you go:\n" + payload + "\nHope that helps."
+        accepted_prose = pipeline._accepted_provider_output(
+            prose,
+            pipeline.valid_package_candidate,
+            "xKiro",
+            pipeline.package_candidate_contract_issues,
+        )
+        self.assertTrue(pipeline.valid_package_candidate(accepted_prose))
+        self.assertEqual(json.loads(accepted_prose)["description"], "A sourced long-form report.")
+
+    def test_trailing_commas_are_repaired_without_changing_narration(self):
+        payload = _valid_package_payload()
+        raw = (
+            '{"title":"Verified technology story","description":"A sourced long-form report.",'
+            '"tags":["technology","news","analysis",],"narration":'
+            + json.dumps(payload["narration"])
+            + ",}"
+        )
+        repaired = pipeline.repair_provider_output_formatting(raw)
+        self.assertTrue(pipeline.valid_package_candidate(repaired))
+        self.assertEqual(json.loads(repaired)["narration"], payload["narration"])
+        accepted = pipeline._accepted_provider_output(
+            raw,
+            pipeline.valid_package_candidate,
+            "xKiro",
+            pipeline.package_candidate_contract_issues,
+        )
+        self.assertEqual(json.loads(accepted)["narration"], payload["narration"])
+
+    def test_invalid_content_is_still_rejected_after_formatting_repair(self):
+        short = json.dumps(_valid_package_payload(narration="Too short to keep."))
+        missing = json.dumps({
+            "description": "A sourced long-form report.",
+            "tags": ["technology"],
+            "narration": _package_narration(),
+        })
+        broken = json.dumps(_valid_package_payload(
+            narration=_package_narration() + " The result depends on several factors because."
+        ))
+        for raw in (short, missing, broken):
+            wrapped = "```json\n" + raw + "\n```"
+            repaired = pipeline.repair_provider_output_formatting(wrapped)
+            self.assertFalse(pipeline.valid_package_candidate(wrapped))
+            self.assertFalse(pipeline.valid_package_candidate(repaired))
+            accepted = pipeline._accepted_provider_output(
+                wrapped,
+                pipeline.valid_package_candidate,
+                "Gemini gemini-3.5-flash-lite",
+                pipeline.package_candidate_contract_issues,
+            )
+            self.assertEqual(accepted, "")
+
+    def test_exhausted_chain_error_includes_each_provider_contract_reason(self):
+        short = json.dumps(_valid_package_payload(narration="Too short to keep."))
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": short}]}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response) as gemini_post:
+                with patch.object(pipeline, "_generate_with_manus_fallback", return_value=short) as manus:
+                    with patch.object(pipeline, "_generate_with_experiential_labs", return_value=""):
+                        with patch.object(pipeline, "_generate_with_xkiro", return_value=short) as xkiro:
+                            with patch.object(pipeline, "_generate_with_openrouter", return_value=""):
+                                with patch.object(pipeline, "_generate_with_free_opencode", return_value=""):
+                                    with patch.object(pipeline, "_generate_with_freellmapi", return_value=""):
+                                        with patch.object(pipeline, "_generate_with_claude_code_subscription", return_value=""):
+                                            with patch.object(pipeline, "_generate_with_anthropic_api", return_value=""):
+                                                with self.assertRaises(RuntimeError) as raised:
+                                                    pipeline._generate_text(
+                                                        "prompt",
+                                                        "system",
+                                                        "unused",
+                                                        validator=pipeline.valid_package_candidate,
+                                                        diagnoser=pipeline.package_candidate_contract_issues,
+                                                    )
+        message = str(raised.exception)
+        self.assertIn("zero-cost policy", message)
+        self.assertIn("narration word count", message)
+        self.assertIn("below the required 200", message)
+        self.assertIn("gemini-3.5-flash-lite:contract", message)
+        self.assertIn("xKiro:invalid", message)
+        self.assertIn("Manus:invalid", message)
+        self.assertGreaterEqual(gemini_post.call_count, 1)
+        manus.assert_called()
+        xkiro.assert_called()
+
+
 class LLMAuthenticationTests(unittest.TestCase):
     def test_invalid_gemini_output_falls_through_to_another_script_provider(self):
         values = {

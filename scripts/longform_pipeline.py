@@ -2388,20 +2388,301 @@ def _generate_with_anthropic_api(prompt, system, model):
                 )
 
 
-def _provider_output_usable(output, validator=None, provider="provider"):
-    """Reject empty or structurally invalid completions before a provider wins the stage."""
-    if not str(output or "").strip():
-        return False
-    if validator is None:
-        return True
+MIN_PACKAGE_CANDIDATE_NARRATION_WORDS = 200
+_PROVIDER_OUTPUT_REPAIR_MAX_CHARS = 250_000
+_LAST_STAGE_CONTRACT_REJECTION = ""
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+
+def _redact_contract_detail(text):
+    """Keep contract diagnostics free of credential-shaped tokens."""
+    return re.sub(
+        r"(?i)(?:Bearer\s+|sk-[A-Za-z0-9._-]{8,}|AIza[A-Za-z0-9._-]{8,}|xai-[A-Za-z0-9._-]{8,})",
+        "[REDACTED]",
+        str(text or ""),
+    )[:240]
+
+
+def _json_parse_error_detail(raw):
+    """Return a JSONDecodeError location without echoing the model payload."""
     try:
-        accepted = bool(validator(str(output)))
+        json.loads(str(raw or "").strip())
+    except json.JSONDecodeError as exc:
+        return f"JSON parse error at line {exc.lineno} column {exc.colno}: {exc.msg}"
+    except Exception as exc:
+        return f"JSON parse error: {type(exc).__name__}"
+    return ""
+
+
+def _narration_integrity_issue_names(text):
+    """Name integrity failures without logging narration excerpts."""
+    names = []
+    for issue in narration_integrity_issues(text):
+        if issue == "Narration is empty.":
+            names.append("empty narration")
+        elif issue.startswith("Possible missing sentence boundary"):
+            names.append("continuation splice")
+        elif issue.startswith("Incomplete sentence ending in "):
+            match = re.search(r"Incomplete sentence ending in ('[^']+'|\"[^\"]+\")", issue)
+            ending = match.group(1) if match else "a dangling word"
+            names.append(f"incomplete sentence ending in {ending}")
+        else:
+            names.append("narration integrity issue")
+    return names
+
+
+def package_candidate_contract_issues(candidate):
+    """List why a package completion fails the unchanged stage contract."""
+    raw = str(candidate or "")
+    try:
+        value = parse_model_json(raw)
+    except Exception as exc:
+        parse_detail = _json_parse_error_detail(raw)
+        if parse_detail:
+            return [parse_detail]
+        return [_redact_contract_detail(f"JSON parse failed: {type(exc).__name__}: {exc}")]
+    if not isinstance(value, dict):
+        return ["JSON root is not an object"]
+
+    issues = []
+    title = str(value.get("title") or "").strip()
+    description = str(value.get("description") or "").strip()
+    tags = value.get("tags") or []
+    narration = strip_video_brand_names(value.get("narration") or "")
+    if not title:
+        issues.append("missing title")
+    if not description:
+        issues.append("missing description")
+    if isinstance(tags, str):
+        tags = [part.strip() for part in tags.split(",") if part.strip()]
+    if not isinstance(tags, list) or not tags:
+        issues.append("missing tags")
+    words = narration_word_count(narration)
+    if words < MIN_PACKAGE_CANDIDATE_NARRATION_WORDS:
+        issues.append(
+            f"narration word count {words} is below the required "
+            f"{MIN_PACKAGE_CANDIDATE_NARRATION_WORDS}"
+        )
+    integrity_names = _narration_integrity_issue_names(narration)
+    if integrity_names:
+        issues.append("narration integrity issues: " + ", ".join(integrity_names))
+    return issues
+
+
+def valid_package_candidate(candidate):
+    """Accept parseable package JSON with title, description, tags and >=200 spoken words."""
+    try:
+        value = parse_model_json(candidate)
+        title = str(value.get("title") or "").strip()
+        description = str(value.get("description") or "").strip()
+        tags = value.get("tags") or []
+        narration = strip_video_brand_names(value.get("narration") or "")
+        if narration_integrity_issues(narration):
+            return False
+        if isinstance(tags, str):
+            tags = [part.strip() for part in tags.split(",") if part.strip()]
+        return bool(
+            title
+            and description
+            and isinstance(tags, list)
+            and tags
+            and narration_word_count(narration) >= MIN_PACKAGE_CANDIDATE_NARRATION_WORDS
+        )
+    except Exception:
+        return False
+
+
+def _strip_json_trailing_commas(text):
+    """Drop trailing commas that sit outside JSON strings."""
+    chars = []
+    in_string = False
+    escaped = False
+    value = str(text or "")
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if in_string:
+            chars.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            chars.append(char)
+            index += 1
+            continue
+        if char == ",":
+            look = index + 1
+            while look < len(value) and value[look] in " \t\r\n":
+                look += 1
+            if look < len(value) and value[look] in "}]":
+                index += 1
+                continue
+        chars.append(char)
+        index += 1
+    return "".join(chars)
+
+
+def _extract_first_json_object(text):
+    """Return the first brace-balanced JSON object, ignoring braces inside strings."""
+    value = str(text or "")
+    start = value.find("{")
+    if start < 0:
+        return ""
+    in_string = False
+    escaped = False
+    depth = 0
+    for index in range(start, len(value)):
+        char = value[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return value[start:index + 1]
+    return ""
+
+
+def repair_provider_output_formatting(raw):
+    """Apply one deterministic formatting repair without changing JSON field values."""
+    original = str(raw or "")
+    text = original[:_PROVIDER_OUTPUT_REPAIR_MAX_CHARS]
+    fence = _JSON_FENCE_RE.search(text)
+    if fence:
+        extracted = fence.group(1).strip()
+        extracted = _extract_first_json_object(extracted) or extracted
+    else:
+        stripped = text.strip()
+        extracted = stripped if stripped.startswith("{") else _extract_first_json_object(stripped)
+    if not extracted:
+        return original
+    repaired = _strip_json_trailing_commas(extracted).strip()
+    return repaired or original
+
+
+def _output_looks_format_wrapped(raw):
+    text = str(raw or "")
+    stripped = text.strip()
+    if "```" in text:
+        return True
+    if stripped and not stripped.startswith("{") and "{" in stripped:
+        return True
+    return bool(re.search(r",\s*[}\]]", stripped))
+
+
+def _diagnose_stage_contract(candidate, validator=None, diagnoser=None):
+    if diagnoser is not None:
+        try:
+            found = diagnoser(candidate)
+        except Exception as exc:
+            return [f"diagnoser raised {type(exc).__name__}"]
+        if isinstance(found, (list, tuple)):
+            return [str(item) for item in found if str(item).strip()]
+        if found:
+            return [str(found)]
+        return []
+    if validator is valid_package_candidate:
+        return package_candidate_contract_issues(candidate)
+    issues = []
+    try:
+        parse_model_json(candidate)
+    except Exception:
+        issues.append(_json_parse_error_detail(candidate) or "JSON parse failed")
+    if not issues:
+        issues.append("stage validator rejected the completion")
+    return issues
+
+
+def _accepted_provider_output(output, validator=None, provider="provider", diagnoser=None):
+    """Return usable provider text, optionally after one formatting-only repair."""
+    global _LAST_STAGE_CONTRACT_REJECTION
+    text = str(output or "")
+    if not text.strip():
+        _LAST_STAGE_CONTRACT_REJECTION = f"{provider}: empty completion"
+        return ""
+    if validator is None:
+        _LAST_STAGE_CONTRACT_REJECTION = ""
+        return text.strip()
+
+    original_error = ""
+    try:
+        original_ok = bool(validator(text))
     except Exception as exc:
         log(f"{provider} output validation raised {type(exc).__name__}; trying another provider.")
-        return False
-    if not accepted:
-        log(f"{provider} returned text, but it failed this stage's output contract; trying another provider.")
-    return accepted
+        original_ok = False
+        original_error = f"validator raised {type(exc).__name__}"
+
+    wrapped = _output_looks_format_wrapped(text)
+    if original_ok and not wrapped:
+        _LAST_STAGE_CONTRACT_REJECTION = ""
+        return text.strip()
+
+    repaired = ""
+    repair_attempted = False
+    repair_issues = None
+    if (not original_ok) or wrapped:
+        repaired = repair_provider_output_formatting(text)
+        if repaired and repaired.strip() != text.strip():
+            repair_attempted = True
+            try:
+                repair_ok = bool(validator(repaired))
+            except Exception as exc:
+                log(
+                    f"{provider} repaired output validation raised {type(exc).__name__}; "
+                    "trying another provider."
+                )
+                repair_ok = False
+                repair_issues = [f"validator raised {type(exc).__name__}"]
+            if repair_ok:
+                log(
+                    f"{provider} output used one deterministic formatting repair "
+                    f"(original length {len(text)} chars, repaired length {len(repaired)} chars)."
+                )
+                _LAST_STAGE_CONTRACT_REJECTION = ""
+                return repaired.strip()
+            if repair_issues is None:
+                repair_issues = _diagnose_stage_contract(repaired, validator, diagnoser)
+
+    if original_ok:
+        _LAST_STAGE_CONTRACT_REJECTION = ""
+        return text.strip()
+
+    issues = _diagnose_stage_contract(text, validator, diagnoser)
+    if original_error and original_error not in issues:
+        issues = [original_error] + issues
+    detail = "; ".join(issues) if issues else "stage validator rejected the completion"
+    reason = (
+        f"{provider} returned text, but it failed this stage's output contract "
+        f"({detail}; output length {len(text)} chars)"
+    )
+    if repair_attempted:
+        repair_detail = (
+            "; ".join(repair_issues) if repair_issues else "repaired candidate still failed"
+        )
+        reason += f"; formatting repair also failed ({repair_detail})"
+    log(reason + "; trying another provider.")
+    _LAST_STAGE_CONTRACT_REJECTION = reason
+    return ""
+
+
+def _provider_output_usable(output, validator=None, provider="provider", diagnoser=None):
+    """Reject empty or structurally invalid completions before a provider wins the stage."""
+    return bool(_accepted_provider_output(output, validator, provider, diagnoser))
 
 
 def _generate_with_configured_fallbacks(
@@ -2411,7 +2692,9 @@ def _generate_with_configured_fallbacks(
     *,
     reason="primary unavailable",
     validator=None,
+    diagnoser=None,
     provider_order=None,
+    attempt_log=None,
 ):
     """Try every configured script provider; only a stage-valid answer ends the chain.
 
@@ -2454,7 +2737,9 @@ def _generate_with_configured_fallbacks(
         ordered.extend((label, generate) for label, generate in providers if label in by_label)
         providers = ordered
 
-    attempted = []
+    attempted = attempt_log if attempt_log is not None else []
+    if attempt_log is not None:
+        attempted.clear()
     for label, generate in providers:
         try:
             output = str(generate() or "").strip()
@@ -2465,11 +2750,15 @@ def _generate_with_configured_fallbacks(
         if not output:
             attempted.append(label + ":unavailable")
             continue
-        if not _provider_output_usable(output, validator, label):
-            attempted.append(label + ":invalid")
+        accepted = _accepted_provider_output(output, validator, label, diagnoser)
+        if not accepted:
+            rejection = _LAST_STAGE_CONTRACT_REJECTION or (
+                f"{label} failed this stage's output contract"
+            )
+            attempted.append(label + ":invalid (" + rejection + ")")
             continue
         log(f"Script generation succeeded through {label} after {reason}.")
-        return output
+        return accepted
     log("Script generation provider chain exhausted: " + ", ".join(attempted))
     return ""
 
@@ -2480,6 +2769,7 @@ def _generate_text(
     model,
     *,
     validator=None,
+    diagnoser=None,
     prefer_fallback=False,
     provider_order=None,
 ):
@@ -2540,10 +2830,19 @@ def _generate_text(
                                 output_parts.append(str(part["text"]))
                     output = "\n".join(part for part in output_parts if part).strip()
                     if output:
-                        if not _provider_output_usable(output, validator, f"Gemini {model_id}"):
-                            raise RuntimeError(f"Gemini {model_id} output failed the requested stage contract")
+                        accepted = _accepted_provider_output(
+                            output, validator, f"Gemini {model_id}", diagnoser
+                        )
+                        if not accepted:
+                            rejection = _LAST_STAGE_CONTRACT_REJECTION or (
+                                f"Gemini {model_id} output failed the requested stage contract"
+                            )
+                            raise RuntimeError(
+                                f"Gemini {model_id} output failed the requested stage contract: "
+                                f"{rejection}"
+                            )
                         log(f"Gemini completed generation via {model_id}.")
-                        return output
+                        return accepted
                     prompt_feedback = payload.get("promptFeedback") or {}
                     block_reason = prompt_feedback.get("blockReason")
                     detail = f" (prompt blocked: {block_reason})" if block_reason else ""
@@ -2577,8 +2876,17 @@ def _generate_text(
             gemini_errors.append(f"{primary}:invalid-output")
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
-            log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
+            if status is None and "failed the requested stage contract" in str(exc):
+                gemini_errors.append(
+                    f"{primary}:contract ({_redact_contract_detail(str(exc))})"
+                )
+                log(
+                    f"Gemini primary {primary} failed the stage contract; "
+                    "checking remaining models/providers."
+                )
+            else:
+                gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
+                log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
             if status not in (401, 403):
                 for fallback_model in fallback_models:
                     try:
@@ -2590,14 +2898,24 @@ def _generate_text(
                         fallback_status = getattr(
                             getattr(fallback_error, "response", None), "status_code", None
                         )
-                        gemini_errors.append(
-                            f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
-                        )
-                        log(
-                            f"Gemini fallback {fallback_model} failed "
-                            f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
-                        )
+                        if fallback_status is None and "failed the requested stage contract" in str(fallback_error):
+                            gemini_errors.append(
+                                f"{fallback_model}:contract ({_redact_contract_detail(str(fallback_error))})"
+                            )
+                            log(
+                                f"Gemini fallback {fallback_model} failed the stage contract; continuing."
+                            )
+                        else:
+                            gemini_errors.append(
+                                f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
+                            )
+                            log(
+                                f"Gemini fallback {fallback_model} failed "
+                                f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
+                            )
         return ""
+
+    fallback_attempts = []
 
     def generate_from_fallbacks():
         reason = "independent-editorial-stage" if prefer_fallback else (
@@ -2609,7 +2927,9 @@ def _generate_text(
             model,
             reason=reason,
             validator=validator,
+            diagnoser=diagnoser,
             provider_order=provider_order,
+            attempt_log=fallback_attempts,
         )
 
     if prefer_fallback:
@@ -2628,10 +2948,16 @@ def _generate_text(
             return output
 
     detail = "; ".join(gemini_errors) if gemini_errors else "no Gemini route was live"
+    fallback_detail = (
+        ", ".join(fallback_attempts)
+        if fallback_attempts
+        else "no fallback provider returned a usable completion"
+    )
     raise RuntimeError(
         "All configured long-form script-generation providers were exhausted under the zero-cost policy; "
         "every candidate either failed or violated the current stage's output contract. "
-        f"Gemini status: {detail}. Check provider credentials, live quotas, opt-in flags, "
+        f"Gemini status: {detail}. Provider chain: {fallback_detail}. "
+        "Check provider credentials, live quotas, opt-in flags, "
         "credit budgets and the latest provider availability. The source package was not "
         "weakened and no unsupported script was fabricated."
     )
@@ -3770,27 +4096,6 @@ Use multiple sources. Clearly distinguish facts from analysis. Do not invent inf
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
 {style_directive}
 """
-    def valid_package_candidate(candidate):
-        try:
-            value = parse_model_json(candidate)
-            title = str(value.get("title") or "").strip()
-            description = str(value.get("description") or "").strip()
-            tags = value.get("tags") or []
-            narration = strip_video_brand_names(value.get("narration") or "")
-            if narration_integrity_issues(narration):
-                return False
-            if isinstance(tags, str):
-                tags = [part.strip() for part in tags.split(",") if part.strip()]
-            return bool(
-                title
-                and description
-                and isinstance(tags, list)
-                and tags
-                and narration_word_count(narration) >= 200
-            )
-        except Exception:
-            return False
-
     manus_result = None
     manus_client = None
     if manus_pool.ManusPool.is_configured():
@@ -3834,9 +4139,21 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             )
             if not _has_text_provider_configured():
                 raise
-            raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
+            raw = _generate_text(
+                prompt,
+                system,
+                model,
+                validator=valid_package_candidate,
+                diagnoser=package_candidate_contract_issues,
+            )
     else:
-        raw = _generate_text(prompt, system, model, validator=valid_package_candidate)
+        raw = _generate_text(
+            prompt,
+            system,
+            model,
+            validator=valid_package_candidate,
+            diagnoser=package_candidate_contract_issues,
+        )
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))
     words=narration_word_count(narration)
