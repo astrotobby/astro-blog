@@ -5670,8 +5670,15 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["video"]["max_duration_seconds"]=MAX_LONGFORM_DURATION_SECONDS
-    fitted = fit_narration_to_duration_cap(package.get("narration") or "")
-    if fitted != (package.get("narration") or "").strip():
+    narration = package.get("narration") or ""
+    # Duration fitting only shortens scripts that already cleared the word gate.
+    # Empty or short fixture packages must still reach the later visual gates.
+    fitted = (
+        fit_narration_to_duration_cap(narration)
+        if narration_word_count(narration) >= MIN_LONGFORM_WORDS
+        else narration
+    )
+    if fitted != narration.strip():
         log(
             "Trimmed narration at sentence boundaries to keep the estimated runtime "
             f"under {MAX_LONGFORM_DURATION_SECONDS}s "
