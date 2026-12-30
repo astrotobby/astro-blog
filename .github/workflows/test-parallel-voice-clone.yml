@@ -6,6 +6,8 @@ on:
       - scripts/chatterbox_cli.py
       - scripts/voice_clone.py
       - scripts/voice_parallel.py
+      - scripts/voice_resume.py
+      - scripts/test_voice_resume.py
       - scripts/test_voice_parallel.py
       - scripts/longform_pipeline.py
       - .github/workflows/test-parallel-voice-clone.yml
@@ -15,6 +17,8 @@ on:
       - scripts/chatterbox_cli.py
       - scripts/voice_clone.py
       - scripts/voice_parallel.py
+      - scripts/voice_resume.py
+      - scripts/test_voice_resume.py
       - scripts/test_voice_parallel.py
       - .github/workflows/test-parallel-voice-clone.yml
 
@@ -34,8 +38,10 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -r requirements-longform.txt numpy
           python -m pip install --disable-pip-version-check torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check soundfile
       - name: Test resumable and parallel cloned narration
         run: |
-          python -m py_compile scripts/chatterbox_cli.py scripts/voice_clone.py scripts/voice_parallel.py scripts/longform_pipeline.py
+          python -m py_compile scripts/chatterbox_cli.py scripts/voice_clone.py scripts/voice_parallel.py scripts/voice_resume.py scripts/longform_pipeline.py
           python scripts/test_voice_parallel.py -v
+          python scripts/test_voice_resume.py -v
           python scripts/test_voice_clone.py -v
