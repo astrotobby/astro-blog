@@ -1853,7 +1853,7 @@ class OpenverseFallbackTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_five_publication_times_are_converted_from_kenya_to_utc(self)
+    def test_five_publication_times_are_converted_from_kenya_to_utc(self):
         fixed_now = datetime(2026, 11, 18, 8, 0, tzinfo=pipeline.EAT)
         expected = {
             ("astrotobby", "10:00"): "2026-11-19T07:00:00+00:00",
