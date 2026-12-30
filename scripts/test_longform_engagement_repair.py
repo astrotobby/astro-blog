@@ -19,8 +19,8 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         }]
 
     def test_second_source_grounded_repair_can_recover_a_near_minimum_candidate(self):
-        first_edit = narration_with_words(1400)
-        first_repair = narration_with_words(1468)
+        first_edit = narration_with_words(900)
+        first_repair = narration_with_words(968)
         accepted_repair = narration_with_words(1600)
         with (
             patch.object(
@@ -42,7 +42,7 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         self.assertEqual(longform_pipeline.narration_word_count(narration), 1600)
         self.assertEqual(generate.call_count, 3)
         self.assertIn("SECOND ATTEMPT", generate.call_args_list[2].args[0])
-        self.assertIn("CURRENT CANDIDATE (1468 words)", generate.call_args_list[2].args[0])
+        self.assertIn("CURRENT CANDIDATE (968 words)", generate.call_args_list[2].args[0])
 
     def test_near_minimum_repair_gets_a_source_grounded_continuation(self):
         with (
