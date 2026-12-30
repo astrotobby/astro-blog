@@ -3652,6 +3652,56 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
         if accepted:
             return accepted
         used_clips.add(clip_id)
+    # Initial searches often repeat office and laptop subjects. Broaden the
+    # search to other real-world subjects while retaining motion and duplicate checks.
+    diverse = [
+        "city street pedestrians walking",
+        "university library people reading",
+        "public library hallway",
+        "conference audience listening",
+        "press conference microphones",
+        "train passengers traveling",
+        "hands writing notebook",
+        "people walking modern building",
+        "smartphone notification hands",
+        "library books shelves",
+        "newspaper printing press",
+        "city traffic aerial",
+        "factory machinery working",
+        "robotic arm laboratory",
+        "cafe people talking",
+        "family walking park",
+    ]
+    rotation = int(index) % len(diverse)
+    diverse = diverse[rotation:] + diverse[:rotation]
+    for query in diverse[:8]:
+        if query.casefold() in seen:
+            continue
+        try:
+            asset, provenance = _fetch_video_asset(
+                index,
+                {**base_meta, "broll": query, "fallback": "", "alt": None, "alt_source": None},
+                target_w, target_h, used_clips, used_creators,
+                recent_ids, variant, context_title="",
+            )
+        except Exception as exc:
+            log(f"scene {index + 1}: additional real-footage search {query!r} failed ({type(exc).__name__})")
+            continue
+        if not asset:
+            continue
+        recovered_path = destination.with_name(
+            f"scene_{index:02d}_{variant}_motion_recovery_{len(used_clips)}_extra.mp4"
+        )
+        Path(asset).replace(recovered_path)
+        accepted = _accept(recovered_path, provenance or {}, f"additional query {query!r}")
+        if accepted:
+            return accepted
+        clip_id = str((provenance or {}).get("id") or "")
+        if clip_id:
+            used_clips.add(clip_id)
+            recent_ids.add(clip_id)
+        recovered_path.unlink(missing_ok=True)
+
     destination.unlink(missing_ok=True)
     return None
 
