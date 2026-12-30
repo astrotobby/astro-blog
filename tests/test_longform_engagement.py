@@ -98,7 +98,7 @@ class LongformEngagementTests(unittest.TestCase):
     def test_under_length_manus_revision_gets_one_evidence_grounded_repair(self):
         import types
 
-        initial_short = " ".join(["fact"] * 1387)
+        initial_short = " ".join(["fact"] * 987)
         repaired = " ".join(["fact"] * 1650)
         class FakePool:
             def __init__(self):
@@ -151,7 +151,7 @@ class LongformEngagementTests(unittest.TestCase):
             def _run_task(self, account_number, task_key, title, prompt, schema):
                 self.calls.append(task_key)
                 if len(self.calls) == 1:
-                    return {"narration": " ".join(["draft"] * 1387)}
+                    return {"narration": " ".join(["draft"] * 987)}
                 return {
                     "narration": "",
                     "evidence_sufficient": False,
