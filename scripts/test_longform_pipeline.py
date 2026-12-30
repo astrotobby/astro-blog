@@ -2538,19 +2538,19 @@ class MediaGateTests(unittest.TestCase):
             self.assertEqual(result["width"], 1920)
             self.assertEqual(result["height"], 1080)
 
-    def test_rejects_a_video_shorter_than_ten_minutes(self):
+    def test_rejects_a_video_shorter_than_five_minutes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "short.mp4"
             path.write_bytes(b"x" * 150_000)
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=599.9):
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=299.9):
                 with self.assertRaisesRegex(RuntimeError, "minimum required"):
                     pipeline.check_media(path)
 
-    def test_rejects_a_video_longer_than_fifteen_minutes(self):
+    def test_rejects_a_video_longer_than_ten_minutes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "long.mp4"
             path.write_bytes(b"x" * 150_000)
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=900.1):
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=600.1):
                 with self.assertRaisesRegex(RuntimeError, "maximum allowed"):
                     pipeline.check_media(path)
 
