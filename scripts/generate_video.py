@@ -3522,6 +3522,124 @@ def _fetch_scene(index, prompt, target_w, target_h, slug, image_url, used_clips,
     )
 
 
+def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, variant,
+                                used_clips, used_creators, recent_ids, context_title,
+                                applicable_history, max_queries=6):
+    """Find a unique, moving MP4 for a strict long-form scene after duplicate retries.
+
+    The original editorial layout is a still JPG. FOOTAGE-PRODUCTION-STANDARD.md
+    forbids stills, Ken Burns motion and graphics as substitutes for footage, and
+    the real-footage gate rejects any non-MP4 scene. So in strict motion mode the
+    recovery broadens the real-footage search instead: story-level contextual
+    queries, then unused cached Coverr clips, each checked for visible motion and
+    against the global no-reuse registry.
+    """
+    base_meta = _parse_scene_meta(prompt)
+    if context_title:
+        base_meta["topic_context"] = context_title
+    queries = []
+    seen = set()
+    for query in list(_contextual_fallback_queries(base_meta, context_title)) + [
+        "technology office people working computers",
+        "person working on laptop close up",
+        "computer screen code scrolling",
+    ]:
+        cleaned = str(query or "").strip()
+        if cleaned and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold())
+            queries.append(cleaned)
+    destination = OUT / f"scene_{index:02d}_{variant}_motion_recovery.mp4"
+
+    def _accept(candidate_path, source, label):
+        candidate_path = Path(candidate_path)
+        if candidate_path.suffix.lower() != ".mp4" or not candidate_path.exists():
+            return None
+        try:
+            motion_score = _video_motion_score(candidate_path)
+        except Exception as exc:
+            log(f"scene {index + 1}: motion recovery candidate failed motion analysis ({type(exc).__name__})")
+            return None
+        if motion_score < MIN_VISIBLE_MOTION_SCORE:
+            log(
+                f"scene {index + 1}: motion recovery candidate {source.get('id')} motion score "
+                f"{motion_score:.2f} is below {MIN_VISIBLE_MOTION_SCORE:.2f}; trying another"
+            )
+            return None
+        hashes = _visual_hashes(candidate_path)
+        duplicate = _find_visual_duplicate(hashes, applicable_history)
+        if duplicate:
+            log(
+                f"scene {index + 1}: motion recovery candidate {source.get('id')} is a near-duplicate "
+                f"of {duplicate.get('id', 'unknown')}; trying another"
+            )
+            if source.get("id"):
+                used_clips.add(source["id"])
+                recent_ids.add(source["id"])
+            return None
+        source = dict(source)
+        source["motion_score"] = motion_score
+        log(
+            f"scene {index + 1}: recovered unique moving footage {source.get('id')} "
+            f"({source.get('provider')}) via {label}; still-image fallback not used"
+        )
+        meta = dict(base_meta)
+        meta["alt"] = None
+        meta["alt_source"] = None
+        return str(candidate_path), meta, source, hashes
+
+    for query in queries[:max_queries]:
+        destination.unlink(missing_ok=True)
+        query_meta = dict(base_meta)
+        query_meta["broll"] = query
+        query_meta["fallback"] = ""
+        query_meta["alt"] = None
+        query_meta["alt_source"] = None
+        try:
+            asset, provenance = _fetch_video_asset(
+                index, query_meta, target_w, target_h, used_clips, used_creators,
+                recent_ids, variant, context_title="",
+            )
+        except Exception as exc:
+            log(f"scene {index + 1}: motion recovery search {query!r} failed ({type(exc).__name__}: {str(exc)[:140]})")
+            continue
+        if not asset:
+            continue
+        # Keep the recovered clip away from the scene's normal filename so a
+        # later scene cannot overwrite it.
+        recovered_path = destination.with_name(
+            f"scene_{index:02d}_{variant}_motion_recovery_{len(used_clips)}.mp4"
+        )
+        Path(asset).replace(recovered_path)
+        accepted = _accept(recovered_path, provenance or {}, f"broadened query {query!r}")
+        if accepted:
+            return accepted
+        recovered_path.unlink(missing_ok=True)
+
+    for candidate in _coverr_unused_cached_candidates(
+        used_clips | recent_ids, base_meta.get("broll") or context_title, target_w, target_h
+    )[:12]:
+        clip_id = str(candidate.get("id") or "").strip()
+        if not clip_id:
+            continue
+        destination.unlink(missing_ok=True)
+        if not _download_candidate(candidate, destination, 30):
+            continue
+        source = {
+            key: candidate.get(key)
+            for key in ("id", "provider", "creator", "source_url", "query", "title", "license")
+            if candidate.get(key) is not None
+        }
+        source["scene"] = index
+        source["variant"] = variant
+        source["media_type"] = "video"
+        accepted = _accept(destination, source, "unused cached Coverr pool")
+        if accepted:
+            return accepted
+        used_clips.add(clip_id)
+    destination.unlink(missing_ok=True)
+    return None
+
+
 def fetch_scene_assets(script, cfg, variant):
     """Fetch unique assets; reject repeats within a video and across both channels."""
     target_size = cfg["video"][variant]
@@ -3594,6 +3712,25 @@ def fetch_scene_assets(script, cfg, variant):
 
                 # Keep the strict global duplicate guard; try more distinct local
                 # editorial layouts rather than weakening the no-reuse threshold.
+                if attempt == VISUAL_SELECTION_ATTEMPTS - 1 and _longform_motion_required():
+                    # Strict long-form: a still editorial JPG can never pass the
+                    # real-footage gate, so recover real moving footage instead.
+                    recovered = _recover_unique_real_footage(
+                        index, prompt, target_w, target_h,
+                        f"{post_slug}-scene-{index}-motion-recovery",
+                        variant, used_clips, used_creators, recent_ids,
+                        context_title, applicable_history,
+                    )
+                    if recovered:
+                        recovery_asset, recovery_meta, recovery_source, recovery_hashes = recovered
+                        meta = recovery_meta
+                        selected = (str(recovery_asset), meta, recovery_source, recovery_hashes, None, [])
+                        break
+                    log(
+                        f"scene {index + 1}: no unique moving footage found after broadened "
+                        "real-footage recovery; refusing a still-image substitute"
+                    )
+                    continue
                 if attempt == VISUAL_SELECTION_ATTEMPTS - 1:
                     try:
                         recovery_path = OUT / f"scene_{index:02d}_{variant}_unique_editorial_recovery.jpg"

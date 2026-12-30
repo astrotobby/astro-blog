@@ -3038,6 +3038,146 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertIn("original-editorial:recovery", {item.get("id") for item in sources})
             self.assertNotIn("generated-image:0f0f0f0f0f0f0f0f", {item.get("id") for item in sources})
 
+    def _strict_duplicate_fixture(self, root):
+        repeated = root / "repeated.png"
+        from PIL import Image, ImageDraw
+        stripes = Image.new("RGB", (192, 128), (250, 250, 250))
+        draw = ImageDraw.Draw(stripes)
+        for y in range(0, 128, 16):
+            draw.rectangle((0, y, 191, y + 5), fill=(10, 10, 10))
+        stripes.save(repeated, format="PNG")
+        history = [{
+            "id": "coverr:already-used",
+            "provider": "Coverr",
+            "visual_hashes": generate_video._visual_hashes(repeated),
+            "used_at": 1,
+            "slug": "earlier-story",
+            "variant": "horizontal",
+        }]
+
+        def fake_fetch(*args, **kwargs):
+            stripes.save(repeated, format="PNG")
+            return str(repeated), {"alt_source": None}, {"id": "coverr:already-used", "provider": "Coverr"}
+
+        return repeated, history, fake_fetch
+
+    def test_strict_motion_duplicate_exhaustion_recovers_real_mp4_not_editorial_still(self):
+        """Regression for AI-GEMS run 52703217524 (DIJITOL NOMAD, scene 73/84).
+
+        Every stock candidate was a near-duplicate, then the original editorial
+        layout (a still JPG) was accepted and the real-footage gate failed with
+        "scene 73 is not an MP4 video source". In strict motion mode the
+        recovery must return real moving footage and never the editorial still.
+        """
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            repeated, history, fake_fetch = self._strict_duplicate_fixture(root)
+            recovered = root / "scene_00_horizontal_motion_recovery_1.mp4"
+            recovered.write_bytes(b"clip" * 512)
+            script = {
+                "post": {"slug": "strict-recovery", "title": "Keyboard development", "image_url": ""},
+                "scene_prompts": ["EXPLAIN|broll:software developer laptop|fallback:laptop"],
+            }
+            cfg = {"video": {"horizontal": {"w": 1920, "h": 1080}}}
+            with (
+                patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}),
+                patch.object(generate_video, "_load_footage_history", return_value=history),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch),
+                patch.object(generate_video, "_render_unique_original_editorial_visual") as editorial,
+                patch.object(
+                    generate_video, "_recover_unique_real_footage",
+                    return_value=(str(recovered), {"alt": None}, {"id": "pexels:fresh", "provider": "Pexels"}, ["123456789abcdef0"]),
+                ) as motion_recovery,
+            ):
+                assets, sources = generate_video.fetch_scene_assets(script, cfg, "horizontal")
+            self.assertEqual(motion_recovery.call_count, 1)
+            editorial.assert_not_called()
+            self.assertEqual(assets[0][0], str(recovered))
+            self.assertTrue(str(assets[0][0]).endswith(".mp4"))
+            self.assertEqual(sources[0]["id"], "pexels:fresh")
+
+    def test_strict_motion_duplicate_exhaustion_fails_closed_without_still(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            repeated, history, fake_fetch = self._strict_duplicate_fixture(root)
+            script = {
+                "post": {"slug": "strict-recovery", "title": "Keyboard development", "image_url": ""},
+                "scene_prompts": ["EXPLAIN|broll:software developer laptop|fallback:laptop"],
+            }
+            cfg = {"video": {"horizontal": {"w": 1920, "h": 1080}}}
+            with (
+                patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}),
+                patch.object(generate_video, "_load_footage_history", return_value=history),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch),
+                patch.object(generate_video, "_render_unique_original_editorial_visual") as editorial,
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=None),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    generate_video.fetch_scene_assets(script, cfg, "horizontal")
+            editorial.assert_not_called()
+            self.assertIn("no unique visual", str(ctx.exception))
+
+    def test_motion_recovery_rejects_still_and_duplicate_candidates(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            still = root / "downloaded.mp4"
+            history = [{"id": "coverr:old", "provider": "Coverr", "visual_hashes": ["aaaaaaaaaaaaaaaa"], "used_at": 1}]
+
+            def fake_video_asset(index, meta, *args, **kwargs):
+                still.write_bytes(b"clip" * 512)
+                return str(still), {"id": "pexels:cand", "provider": "Pexels"}
+
+            common = dict(
+                index=72, prompt="EXPLAIN|broll:software developer laptop|fallback:laptop",
+                target_w=1920, target_h=1080, slug="s", variant="horizontal",
+                context_title="Keyboard", applicable_history=history,
+            )
+            # A candidate whose perceptual hash matches history is rejected.
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=["office team meeting"]),
+                patch.object(generate_video, "_fetch_video_asset", side_effect=fake_video_asset),
+                patch.object(generate_video, "_video_motion_score", return_value=9.0),
+                patch.object(generate_video, "_visual_hashes", return_value=["aaaaaaaaaaaaaaaa"]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+            ):
+                result = generate_video._recover_unique_real_footage(
+                    used_clips=set(), used_creators=set(), recent_ids=set(), **common
+                )
+            self.assertIsNone(result)
+
+            # A unique candidate with visible motion is accepted as MP4.
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=["office team meeting"]),
+                patch.object(generate_video, "_fetch_video_asset", side_effect=fake_video_asset),
+                patch.object(generate_video, "_video_motion_score", return_value=9.0),
+                patch.object(generate_video, "_visual_hashes", return_value=["123456789abcdef0"]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+            ):
+                result = generate_video._recover_unique_real_footage(
+                    used_clips=set(), used_creators=set(), recent_ids=set(), **common
+                )
+            self.assertIsNotNone(result)
+            self.assertTrue(result[0].endswith(".mp4"))
+            self.assertEqual(result[2]["id"], "pexels:cand")
+
+            # A static candidate (low motion score) is rejected.
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=["office team meeting"]),
+                patch.object(generate_video, "_fetch_video_asset", side_effect=fake_video_asset),
+                patch.object(generate_video, "_video_motion_score", return_value=0.1),
+                patch.object(generate_video, "_visual_hashes", return_value=["123456789abcdef0"]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+            ):
+                result = generate_video._recover_unique_real_footage(
+                    used_clips=set(), used_creators=set(), recent_ids=set(), **common
+                )
+            self.assertIsNone(result)
+
     def test_scene_fetch_retries_duplicate_asset_before_accepting_new_one(self):
         with TemporaryDirectory() as temporary_dir:
             repeated = Path(temporary_dir) / "repeated.png"
