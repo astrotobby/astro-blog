@@ -687,14 +687,15 @@ def _voicestudio_voice(narration, voice_cfg, tag=""):
 
 
 def make_voice(narration, cfg, tag=""):
-    """Return (audio_path, duration, native_word_timings_or_None, provider).
-
-    Keep ElevenLabs first because its timestamped synthesis response aligns the
-    generated audio directly. NVIDIA Magpie is the next cloud option and returns
-    word offsets from the same synthesis call. Local VoiceStudio/Kokoro and the
-    edge/gTTS fallbacks remain available when those providers are not configured.
-    """
+    """Return narration audio and timings, enforcing the owner clone when required."""
     voice_cfg = cfg["voice"]
+    from voice_clone import clone_only_required
+
+    clone_required = clone_only_required(cfg) or bool(voice_cfg.get("clone_required"))
+    if clone_required:
+        voice_cfg["provider"] = "chatterbox"
+        voice_cfg["clone"] = True
+        voice_cfg["clone_required"] = True
     male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
     clone_enabled = bool(voice_cfg.get("clone"))
     if male_voice_required:
