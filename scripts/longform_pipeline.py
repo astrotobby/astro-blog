@@ -77,7 +77,7 @@ def freellmapi_request_timeout():
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
- "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00"),"fresh":72,
+ "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00","20:00"),"fresh":72,
    "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d',
     'site:variety.com when:2d (film OR television OR music OR celebrity)',
     'site:deadline.com when:2d (film OR television OR streaming OR music)',
