@@ -56,6 +56,18 @@ class NarratorModeResolutionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "non-cloned provider"):
                 voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
 
+    def test_voice_reference_fingerprint_is_short_and_non_secret(self):
+        import hashlib
+
+        payload = b"private cloned voice reference audio" * 80
+        env_map = self._clean_env()
+        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(payload).decode("ascii")
+        with patch.dict(os.environ, env_map, clear=False):
+            fingerprint = voice_clone.voice_reference_fingerprint({}, "digital_nomad")
+        self.assertEqual(fingerprint, hashlib.sha256(payload).hexdigest()[:20])
+        self.assertEqual(len(fingerprint), 20)
+        self.assertNotIn(base64.b64encode(payload).decode("ascii"), fingerprint)
+
     def test_auto_activates_voice_clone_when_b64_secret_present(self):
         env_map = self._clean_env()
         env_map["VOICE_CLONE_REF_B64"] = base64.b64encode(b"x" * 2048).decode("ascii")
