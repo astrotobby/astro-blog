@@ -1853,11 +1853,12 @@ class OpenverseFallbackTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_four_publication_times_are_converted_from_kenya_to_utc(self):
+    def test_five_publication_times_are_converted_from_kenya_to_utc(self)
         fixed_now = datetime(2026, 11, 18, 8, 0, tzinfo=pipeline.EAT)
         expected = {
             ("astrotobby", "10:00"): "2026-11-19T07:00:00+00:00",
             ("astrotobby", "15:00"): "2026-11-19T12:00:00+00:00",
+            ("astrotobby", "20:00"): "2026-11-19T17:00:00+00:00",
             ("digital_nomad", "12:00"): "2026-11-19T09:00:00+00:00",
             ("digital_nomad", "18:00"): "2026-11-19T15:00:00+00:00",
         }
@@ -1869,6 +1870,8 @@ class ScheduleTests(unittest.TestCase):
     def test_wrong_channel_slot_is_rejected(self):
         with self.assertRaises(ValueError):
             pipeline.publish_time("astrotobby", "18:00", "2026-11-19")
+        with self.assertRaises(ValueError):
+            pipeline.publish_time("digital_nomad", "20:00", "2026-11-19")
         with self.assertRaises(ValueError):
             pipeline.publish_time("digital_nomad", "10:00", "2026-11-19")
 
