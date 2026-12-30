@@ -2970,6 +2970,11 @@ class VisualDuplicateGuardTests(unittest.TestCase):
         candidate as a duplicate and falls back to the original editorial
         recovery layout, which breaks out before alt_path is assigned. The
         stale alt_path from scene 1 must not leak into scene 2.
+
+        The editorial still layout is only reachable when strict motion is
+        off; production sets AI_GEMS_LONGFORM_REQUIRE_MOTION=true, where
+        PR #175 recovers real moving footage instead. That strict path is
+        covered by test_strict_motion_recovery_does_not_reuse_previous_scene_alternate_angle.
         """
         with TemporaryDirectory() as temporary_dir:
             root = Path(temporary_dir)
@@ -3025,6 +3030,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                             {"id": "pexels:primary", "provider": "Pexels"})
                 return repeated_candidate()
             with (
+                patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": ""}),
                 patch.object(generate_video, "_load_footage_history", return_value=history),
                 patch.object(generate_video, "_save_footage_history"),
                 patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch),
@@ -3037,6 +3043,84 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertTrue(str(assets[1][0]).endswith("scene_01_horizontal_unique_editorial_recovery.jpg"), assets[1][0])
             self.assertIn("original-editorial:recovery", {item.get("id") for item in sources})
             self.assertNotIn("generated-image:0f0f0f0f0f0f0f0f", {item.get("id") for item in sources})
+
+    def test_strict_motion_recovery_does_not_reuse_previous_scene_alternate_angle(self):
+        """Strict-motion counterpart of the scene 35/84 stale-alternate regression.
+
+        Production runs with AI_GEMS_LONGFORM_REQUIRE_MOTION=true. Scene 1 keeps
+        a unique alternate angle. Scene 2 rejects every stock candidate as a
+        duplicate, so strict recovery must supply unique moving MP4 footage.
+        Scene 2 must not inherit scene 1's alternate angle, must not use the
+        still editorial layout, and must not record scene 1's alternate again.
+        """
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene1_primary.png"
+            alternate = root / "scene1_alternate.png"
+            repeated = root / "scene2_repeated.png"
+            self._pattern_image(primary)
+            self._pattern_image(alternate, checker=True)
+            from PIL import Image, ImageDraw
+            stripes = Image.new("RGB", (192, 128), (250, 250, 250))
+            draw = ImageDraw.Draw(stripes)
+            for y in range(0, 128, 16):
+                draw.rectangle((0, y, 191, y + 5), fill=(10, 10, 10))
+            stripes.save(repeated, format="PNG")
+            history = [{
+                "id": "coverr:already-used",
+                "provider": "Coverr",
+                "visual_hashes": generate_video._visual_hashes(repeated),
+                "used_at": 1,
+                "slug": "earlier-story",
+                "variant": "horizontal",
+            }]
+            script = {
+                "post": {"slug": "alt-leak-strict", "title": "Keyboard development", "image_url": ""},
+                "scene_prompts": [
+                    "HOOK|broll:software developer laptop|fallback:laptop",
+                    "EXPLAIN|broll:software developer laptop|fallback:laptop",
+                ],
+            }
+            cfg = {"video": {"horizontal": {"w": 1920, "h": 1080}}}
+            recovered = root / "scene_01_horizontal_motion_recovery_3.mp4"
+            recovered.write_bytes(b"clip" * 512)
+
+            calls = {"n": 0}
+
+            def fake_fetch(*args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return (str(primary), {"alt": str(alternate), "alt_source": {"id": "pexels:alt", "provider": "Pexels"}},
+                            {"id": "pexels:primary", "provider": "Pexels"})
+                stripes.save(repeated, format="PNG")
+                return str(repeated), {"alt_source": None}, {"id": "coverr:already-used", "provider": "Coverr"}
+
+            with (
+                patch.dict(os.environ, {"AI_GEMS_LONGFORM_REQUIRE_MOTION": "true"}),
+                patch.object(generate_video, "_load_footage_history", return_value=history),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch),
+                patch.object(generate_video, "_render_unique_original_editorial_visual") as editorial,
+                patch.object(
+                    generate_video, "_recover_unique_real_footage",
+                    return_value=(str(recovered), {"alt": None, "alt_source": None},
+                                  {"id": "pexels:fresh-motion", "provider": "Pexels"}, ["123456789abcdef0"]),
+                ) as motion_recovery,
+            ):
+                assets, sources = generate_video.fetch_scene_assets(script, cfg, "horizontal")
+
+            self.assertEqual(motion_recovery.call_count, 1)
+            self.assertEqual(motion_recovery.call_args.args[0], 1)
+            editorial.assert_not_called()
+            self.assertEqual(len(assets), 2)
+            self.assertEqual(assets[1][0], str(recovered))
+            self.assertTrue(str(assets[1][0]).endswith(".mp4"), assets[1][0])
+            self.assertNotEqual(Path(assets[1][0]).resolve(), alternate.resolve())
+            self.assertIsNone((assets[1][1] or {}).get("alt"))
+            source_ids = [item.get("id") for item in sources]
+            self.assertIn("pexels:fresh-motion", source_ids)
+            self.assertEqual(source_ids.count("pexels:alt"), 1, source_ids)
+            self.assertFalse(any(str(i).startswith("generated-image:") for i in source_ids), source_ids)
 
     def _strict_duplicate_fixture(self, root):
         repeated = root / "repeated.png"
