@@ -1,4 +1,7 @@
-"""Free in-runner voice cloning with Chatterbox-Turbo (Resemble AI, MIT).
+"""Free in-runner voice cloning with Chatterbox (Resemble AI, MIT).
+
+Default model: full-size Chatterbox 0.5B (HF ResembleAI/chatterbox). Set
+CHATTERBOX_MODEL=turbo to use Chatterbox-Turbo instead.
 
 synthesize(text, out_path, cfg, channel=None) -> out_path on success, else None
 (caller falls back to Edge TTS en-US-AndrewNeural so publishing NEVER breaks).
@@ -6,7 +9,7 @@ synthesize(text, out_path, cfg, channel=None) -> out_path on success, else None
 Privacy: both astro-blog and AI-GEMS are public repositories, so the owner's
 voice recording is NEVER committed in plaintext. At runtime the reference clip
 is provided via an encrypted GitHub Actions repository secret
-(VOICE_CLONE_REF_B64, or split VOICE_CLONE_REF_B64_1 + VOICE_CLONE_REF_B64_2,
+(VOICE_CLONE_REF_B64, or split VOICE_CLONE_REF_B64_1 + _2 [+ _3 ...],
 or per-channel VOICE_CLONE_REF_B64_<CHANNEL>) or a private local path
 (VOICE_CLONE_REFERENCE_PATH), decoded into a temporary private directory, and
 deleted immediately after synthesis.
@@ -25,14 +28,49 @@ from pathlib import Path
 
 from common import OUT, ROOT, env, log as _common_log
 
+# Approved narrator: full-size Chatterbox 0.5B (HF ResembleAI/chatterbox, MIT).
 CHATTERBOX_DEFAULTS = {
-    "model": "turbo",
-    "max_chars": 240,
-    "temperature": 0.8,
-    "top_p": 0.95,
+    "model": "standard",
+    "max_chars": 0,  # 0 = variant default in chatterbox_cli (200 standard, 240 turbo)
+    "temperature": 0.6,
+    "cfg_weight": 0.7,
+    "exaggeration": 0.4,
+    "top_p": None,  # None = library default for the variant (1.0 standard, 0.95 turbo)
     "repetition_penalty": 1.2,
     "timeout": 2400,
 }
+
+# Environment overrides (take precedence over config.yaml so the workflow can
+# select the model without editing the checked-out config).
+CHATTERBOX_ENV_OVERRIDES = {
+    "CHATTERBOX_MODEL": ("model", str),
+    "CHATTERBOX_CFG_WEIGHT": ("cfg_weight", float),
+    "CHATTERBOX_EXAGGERATION": ("exaggeration", float),
+    "CHATTERBOX_TEMPERATURE": ("temperature", float),
+    "CHATTERBOX_MAX_CHARS": ("max_chars", int),
+    "CHATTERBOX_TIMEOUT": ("timeout", int),
+}
+
+
+def resolve_chatterbox_settings(cfg: dict | None = None) -> dict:
+    """Merge defaults, config.yaml voice.chatterbox, then CHATTERBOX_* env vars."""
+    settings = dict(CHATTERBOX_DEFAULTS)
+    file_cfg = dict(_voice_cfg(cfg).get("chatterbox") or {})
+    settings.update(file_cfg)
+    for env_name, (key, caster) in CHATTERBOX_ENV_OVERRIDES.items():
+        raw = (env(env_name) or "").strip()
+        if not raw:
+            continue
+        try:
+            settings[key] = caster(raw.lower() if key == "model" else raw)
+        except ValueError:
+            _log(f"ignoring invalid {env_name}={raw!r}")
+    model = str(settings.get("model") or "standard").strip().lower()
+    if model not in {"standard", "turbo"}:
+        _log(f"unknown Chatterbox model {model!r}; using standard")
+        model = "standard"
+    settings["model"] = model
+    return settings
 
 
 def _log(msg: str) -> None:
@@ -64,6 +102,22 @@ def _reference_key(cfg: dict | None) -> str:
     return hashlib.sha256(str(ref or "legacy").encode("utf-8")).hexdigest()[:16]
 
 
+# A 20s Opus reference at 40-48 kbps is ~135-160 KB of base64, so it needs more
+# than two <48 KB GitHub secrets. Parts are read in order until one is missing.
+MAX_REF_B64_PARTS = 8
+
+
+def _join_b64_parts(prefix: str) -> str:
+    """Concatenate prefix_1, prefix_2, ... in order (stops at the first missing part)."""
+    parts: list[str] = []
+    for idx in range(1, MAX_REF_B64_PARTS + 1):
+        value = "".join((env(f"{prefix}_{idx}") or "").split())
+        if not value:
+            break
+        parts.append(value)
+    return "".join(parts)
+
+
 def _get_b64_secret(channel: str | None = None) -> str:
     """Return raw base64 reference audio from env secrets without logging it."""
     channel = channel or (env("LONGFORM_CHANNEL") or "").strip() or None
@@ -72,18 +126,13 @@ def _get_b64_secret(channel: str | None = None) -> str:
         per_ch = (env(f"VOICE_CLONE_REF_B64_{suffix}") or "").strip()
         if per_ch:
             return per_ch
-        p1 = (env(f"VOICE_CLONE_REF_B64_{suffix}_1") or "").strip()
-        p2 = (env(f"VOICE_CLONE_REF_B64_{suffix}_2") or "").strip()
-        if p1 or p2:
-            return p1 + p2
+        per_ch_parts = _join_b64_parts(f"VOICE_CLONE_REF_B64_{suffix}")
+        if per_ch_parts:
+            return per_ch_parts
     global_b64 = (env("VOICE_CLONE_REF_B64") or "").strip()
     if global_b64:
         return global_b64
-    part1 = (env("VOICE_CLONE_REF_B64_1") or "").strip()
-    part2 = (env("VOICE_CLONE_REF_B64_2") or "").strip()
-    if part1 or part2:
-        return part1 + part2
-    return ""
+    return _join_b64_parts("VOICE_CLONE_REF_B64")
 
 
 def _get_reference_path(cfg: dict | None = None, channel: str | None = None) -> Path | None:
@@ -232,7 +281,7 @@ def synthesize(
     cfg: dict | None = None,
     channel: str | None = None,
 ) -> Path | None:
-    """Synthesize narration in the owner's cloned voice using Chatterbox-Turbo.
+    """Synthesize narration in the owner's cloned voice using Chatterbox.
 
     Returns Path to the generated WAV on success, or None on any failure so the
     caller can fall back cleanly to Edge TTS (en-US-AndrewNeural).
@@ -247,8 +296,7 @@ def synthesize(
         return None
 
     voice_cfg = _voice_cfg(cfg)
-    cb_cfg = dict(CHATTERBOX_DEFAULTS)
-    cb_cfg.update(voice_cfg.get("chatterbox") or {})
+    cb_cfg = resolve_chatterbox_settings(cfg)
 
     channel = channel or voice_cfg.get("channel") or env("LONGFORM_CHANNEL") or None
     out_wav = Path(out_path).with_suffix(".wav")
@@ -281,8 +329,14 @@ def synthesize(
             str(int(cb_cfg["max_chars"])),
             "--temperature",
             str(float(cb_cfg["temperature"])),
-            "--top-p",
-            str(float(cb_cfg["top_p"])),
+            "--cfg-weight",
+            str(float(cb_cfg["cfg_weight"])),
+            "--exaggeration",
+            str(float(cb_cfg["exaggeration"])),
+        ]
+        if cb_cfg.get("top_p") is not None:
+            cmd += ["--top-p", str(float(cb_cfg["top_p"]))]
+        cmd += [
             "--repetition-penalty",
             str(float(cb_cfg["repetition_penalty"])),
             "--threads",

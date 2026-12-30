@@ -1,4 +1,7 @@
-"""Isolated CLI for Chatterbox-Turbo (Resemble AI, MIT) CPU voice cloning.
+"""Isolated CLI for Chatterbox (Resemble AI, MIT) CPU voice cloning.
+
+Supports the full-size Chatterbox 0.5B model (``--model standard``, HF
+``ResembleAI/chatterbox``, default) and Chatterbox-Turbo (``--model turbo``).
 
 Invoked by scripts/voice_clone.py inside .venv-chatterbox (or the active Python
 when chatterbox-tts is installed directly). Splits long narration into natural
@@ -93,6 +96,11 @@ def split_narration_chunks(text: str, max_chars: int = 240) -> list[tuple[str, f
     return chunks
 
 
+# Standard Chatterbox caps generation at 1000 speech tokens per call (~40s).
+# ~200 characters is roughly 30-35 words (~12-15s), leaving a wide safety margin.
+STANDARD_MAX_CHARS = 200
+
+
 def _configure_cpu_threads(requested: int | None) -> int:
     import torch
 
@@ -107,13 +115,28 @@ def synthesize_file(
     ref_wav: Path,
     out_wav: Path,
     *,
-    model_variant: str = "turbo",
-    max_chars: int = 240,
-    temperature: float = 0.8,
-    top_p: float = 0.95,
+    model_variant: str = "standard",
+    max_chars: int | None = None,
+    temperature: float | None = None,
+    cfg_weight: float = 0.7,
+    exaggeration: float = 0.4,
+    top_p: float | None = None,
     repetition_penalty: float = 1.2,
     threads: int | None = None,
 ) -> float:
+    model_variant = (model_variant or "standard").strip().lower()
+    if model_variant not in {"turbo", "standard"}:
+        raise ValueError(f"Unknown Chatterbox model variant: {model_variant!r} (expected turbo or standard)")
+    # The standard 0.5B model stops at max_new_tokens=1000 speech tokens (~40s of
+    # audio), so keep chunks short enough that a chunk can never be truncated.
+    if max_chars is None or max_chars <= 0:
+        max_chars = STANDARD_MAX_CHARS if model_variant == "standard" else 240
+    if temperature is None:
+        temperature = 0.6 if model_variant == "standard" else 0.8
+    if top_p is None:
+        # Match the approved benchmark settings (library defaults per variant).
+        top_p = 1.0 if model_variant == "standard" else 0.95
+
     text = text_path.read_text(encoding="utf-8").strip()
     chunks = split_narration_chunks(text, max_chars=max_chars)
     if not chunks:
@@ -136,7 +159,11 @@ def synthesize_file(
 
     t_cond = time.monotonic()
     if hasattr(model, "prepare_conditionals"):
-        model.prepare_conditionals(str(ref_wav), norm_loudness=True)
+        if model_variant == "standard":
+            # ChatterboxTTS.prepare_conditionals has no norm_loudness argument.
+            model.prepare_conditionals(str(ref_wav), exaggeration=exaggeration)
+        else:
+            model.prepare_conditionals(str(ref_wav), norm_loudness=True)
         _log(f"Speaker conditionals prepared in {time.monotonic() - t_cond:.1f}s")
         use_precomputed = True
     else:
@@ -155,6 +182,9 @@ def synthesize_file(
         }
         if model_variant == "turbo":
             kwargs["norm_loudness"] = True
+        else:
+            kwargs["cfg_weight"] = cfg_weight
+            kwargs["exaggeration"] = exaggeration
         if not use_precomputed:
             kwargs["audio_prompt_path"] = str(ref_wav)
         wav = model.generate(chunk_text, **kwargs)
@@ -199,10 +229,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("text_file", type=Path)
     parser.add_argument("reference_wav", type=Path)
     parser.add_argument("output_wav", type=Path)
-    parser.add_argument("--model", choices=("turbo", "standard"), default="turbo")
-    parser.add_argument("--max-chars", type=int, default=240)
-    parser.add_argument("--temperature", type=float, default=0.8)
-    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--model", choices=("turbo", "standard"), default="standard")
+    parser.add_argument(
+        "--max-chars",
+        type=int,
+        default=0,
+        help="chunk size in characters; 0 = variant default (200 standard, 240 turbo)",
+    )
+    parser.add_argument(
+        "--temperature", type=float, default=None, help="default 0.6 standard, 0.8 turbo"
+    )
+    parser.add_argument("--top-p", type=float, default=None, help="default 1.0 standard, 0.95 turbo")
+    parser.add_argument("--cfg-weight", type=float, default=0.7, help="standard model only")
+    parser.add_argument("--exaggeration", type=float, default=0.4, help="standard model only")
     parser.add_argument("--repetition-penalty", type=float, default=1.2)
     parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args(argv)
@@ -213,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
         model_variant=args.model,
         max_chars=args.max_chars,
         temperature=args.temperature,
+        cfg_weight=args.cfg_weight,
+        exaggeration=args.exaggeration,
         top_p=args.top_p,
         repetition_penalty=args.repetition_penalty,
         threads=args.threads or None,
