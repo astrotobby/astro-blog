@@ -247,15 +247,8 @@ def make_job_id(channel,slot,target,quality_check_only=False,run_id=""):
     return f"qa_{token}_{base}"
 
 def configure_reliable_longform_render(cfg, channel=None):
-    """Select the deterministic zero-GPU long-form renderer.
-
-    Long-form production is voiceover-led: licensed/editorial scene montage,
-    owner voice-clone narration (Chatterbox-Turbo, MIT) when configured with
-    automatic Edge TTS (en-US-AndrewNeural) fallback, and word-level captions.
-    It must not require Kaggle, MuseTalk, Agnes, Sync Labs, or an external
-    avatar/lip-sync service.
-    """
-    from voice_clone import resolve_narrator_mode
+    """Select the deterministic long-form renderer and enforce the owner's clone."""
+    from voice_clone import clone_only_required, resolve_narrator_mode
 
     cfg.setdefault("avatar", {})["enabled"] = False
     influencer = cfg.setdefault("influencer", {})
@@ -264,19 +257,29 @@ def configure_reliable_longform_render(cfg, channel=None):
     influencer["lipsync_backend"] = "disabled"
     influencer["ltx"] = False
     voice = cfg.setdefault("voice", {})
+    required = clone_only_required(cfg)
     mode, reason = resolve_narrator_mode(channel=channel, cfg=cfg)
+    if required and mode != "voice_clone":
+        raise RuntimeError("Owner cloned voice is mandatory; refusing a non-cloned narrator.")
     if mode == "voice_clone":
         voice["provider"] = "chatterbox"
         voice["clone"] = True
-        voice["clone_required"] = False
+        voice["clone_required"] = required
         if channel:
             voice["channel"] = channel
-        log(f"Narrator mode: voice_clone ({reason}); Edge TTS en-US-AndrewNeural armed as fallback")
+        if required:
+            log(f"Narrator mode: required owner Chatterbox clone ({reason}); stock TTS fallbacks disabled")
+        else:
+            log(f"Narrator mode: owner voice_clone ({reason}); optional fallback policy retained")
     else:
         voice["provider"] = "edge"
         voice["clone"] = False
-    # Keep en-US-AndrewNeural as the locked Edge TTS narrator/fallback.
-    voice["name"] = "en-US-AndrewNeural"
+        voice["clone_required"] = False
+    if required:
+        voice["clone_required"] = True
+        voice["provider"] = "chatterbox"
+        voice["clone"] = True
+    voice["name"] = "owner-cloned-voice"
     voice.setdefault("kokoro", {})["enabled"] = False
     voice.setdefault("voicestudio", {})["enabled"] = False
     cfg.setdefault("video", {})["require_male_voice"] = True
