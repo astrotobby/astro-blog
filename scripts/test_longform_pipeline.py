@@ -2530,7 +2530,7 @@ class MediaGateTests(unittest.TestCase):
                     ]
                 })
             )
-            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=600.5), patch.object(
+            with patch.object(pipeline.renderer, "ffprobe_duration", return_value=599.5), patch.object(
                 pipeline.subprocess, "run", return_value=probe
             ):
                 result = pipeline.check_media(path)
