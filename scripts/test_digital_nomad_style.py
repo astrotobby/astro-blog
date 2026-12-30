@@ -31,7 +31,7 @@ class DigitalNomadStyleTests(unittest.TestCase):
         self.assertIn("AI", directive)
         self.assertIn("never invent", directive.lower())
         self.assertIn("mini-payoff", directive)
-        self.assertIn("10–15", directive)
+        self.assertIn("5–10", directive)
 
     def test_overlays_are_sparse_and_created_only_for_usable_scenes(self):
         prompts = [
