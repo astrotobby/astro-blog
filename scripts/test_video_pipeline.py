@@ -4216,6 +4216,193 @@ class NoLoopRealFootageTests(unittest.TestCase):
             self.assertAlmostEqual(offsets[1], frames[0] / 25, places=3)
             self.assertLessEqual(offsets[1] + frames[1] / 25, 5.56 + 0.05)
 
+    def test_motion_recovery_does_not_unlink_existing_scene_primary_or_alternate(self):
+        """Run 52833825370: coverage recovery for scene 6 reused index 5 and
+        `_fetch_video_asset` deleted scene_05_horizontal.mp4 before searching."""
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene_05_horizontal.mp4"
+            alternate = root / "scene_05_horizontal_b.mp4"
+            primary.write_bytes(b"primary-scene-clip")
+            alternate.write_bytes(b"alternate-scene-clip")
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=["office team meeting"]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["office team meeting"]),
+                patch.object(generate_video, "_coverr_video_search", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_nasa_video_search", return_value=[]),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+                patch.object(generate_video, "_unused_footage_segment_candidates", return_value=[]),
+                patch.object(generate_video, "_commons_video_search_queries", return_value=[]),
+                patch.object(generate_video, "FOOTAGE_SCENE_BUDGET_SECONDS", 3),
+            ):
+                result = generate_video._recover_unique_real_footage(
+                    5, "EXPLAIN|broll:train passengers traveling|fallback:train",
+                    1920, 1080, "scene-6-coverage", "horizontal",
+                    set(), set(), set(), "digital nomad", [],
+                )
+            self.assertIsNone(result)
+            self.assertTrue(primary.is_file())
+            self.assertEqual(primary.read_bytes(), b"primary-scene-clip")
+            self.assertTrue(alternate.is_file())
+            self.assertEqual(alternate.read_bytes(), b"alternate-scene-clip")
+
+    def test_missing_primary_clip_is_replaced_with_unique_moving_footage_before_gate(self):
+        """Invalid/missing primary duration must be replaced before the strict gate."""
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            missing_primary = root / "scene_05_horizontal.mp4"
+            replacement = root / "scene-06-replacement.mp4"
+            replacement.touch()
+            durations = {replacement: 16.0}
+            recovered = (
+                str(replacement),
+                {"alt": None},
+                {
+                    "id": "pexels:replacement-6",
+                    "provider": "Pexels",
+                    "media_type": "video",
+                    "motion_score": 4.2,
+                },
+                ["ffff0000ffff0000"],
+            )
+            scene_assets = [(missing_primary, {"scene_type": "EXPLAIN", "alt": None})]
+            windows = [(0.0, 14.96)]
+            script = {
+                "post": {"slug": "scene-6-invalid-duration", "title": "Replacement"},
+                "scene_prompts": ["train passengers traveling"],
+            }
+            cfg = {"video": {"shot_seconds": 2.8, "fps": 25, "horizontal": {"w": 1920, "h": 1080}}}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history") as save_history,
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=recovered) as recover,
+            ):
+                repaired = generate_video._replace_unusable_strict_scene_clips(
+                    scene_assets, script, cfg, "horizontal"
+                )
+                shots = generate_video._plan_shots(
+                    repaired, windows, fps=25, cfg=cfg, total_frames=374,
+                )
+
+        recover.assert_called()
+        save_history.assert_called_once()
+        self.assertEqual(Path(repaired[0][0]), replacement)
+        self.assertEqual(repaired[0][1]["coverage_sources"][0]["id"], "pexels:replacement-6")
+        self.assertTrue(shots)
+        self.assertEqual({Path(shot["asset"]) for shot in shots}, {replacement})
+        for shot in shots:
+            self.assertEqual(Path(shot["asset"]).suffix, ".mp4")
+            self.assertLessEqual(shot["source_offset"] + shot["frames"] / 25, 16.0 + 0.05)
+
+    def test_unusable_primary_duration_still_fails_gate_without_replacement_footage(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene_05_horizontal.mp4"
+            primary.touch()
+            scene_assets = [(primary, {"scene_type": "EXPLAIN"})]
+            windows = [(0.0, 6.0)]
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "ffprobe_duration", return_value=0.0),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=None),
+            ):
+                repaired = generate_video._replace_unusable_strict_scene_clips(
+                    scene_assets, {"post": {"slug": "x"}, "scene_prompts": []},
+                    {"video": {"horizontal": {"w": 1920, "h": 1080}}}, "horizontal",
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "invalid primary clip duration"
+                ):
+                    generate_video._plan_shots(
+                        repaired, windows, fps=25, cfg={"video": {"shot_seconds": 2.8}},
+                        total_frames=150,
+                    )
+
+    def test_valid_alternate_replaces_unusable_primary_without_new_search(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "broken-primary.mp4"
+            alternate = root / "valid-alternate.mp4"
+            primary.touch()
+            alternate.touch()
+            durations = {primary: 0.0, alternate: 8.0}
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_recover_unique_real_footage") as recover,
+            ):
+                repaired = generate_video._replace_unusable_strict_scene_clips(
+                    [(primary, {"alt": alternate, "alt_source": {"id": "coverr:alt"}})],
+                    {"post": {"slug": "x"}, "scene_prompts": []},
+                    {"video": {}}, "horizontal",
+                )
+                shots = generate_video._plan_shots(
+                    repaired, [(0.0, 6.0)], fps=25,
+                    cfg={"video": {"shot_seconds": 2.8}}, total_frames=150,
+                )
+        recover.assert_not_called()
+        self.assertEqual(Path(repaired[0][0]), alternate)
+        self.assertIsNone(repaired[0][1].get("alt"))
+        self.assertEqual({Path(shot["asset"]) for shot in shots}, {alternate})
+
+    def test_short_scene_coverage_keeps_primary_when_recovery_downloads_separately(self):
+        """Coverage may add another unique clip, but it must keep a usable primary."""
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene_05_horizontal.mp4"
+            coverage = root / "scene_05_horizontal_motion_recovery_1_extra.mp4"
+            primary.touch()
+            coverage.touch()
+            durations = {primary: 9.80, coverage: 8.0}
+            recovered = (
+                str(coverage), {"alt": None},
+                {"id": "pexels:35333121", "provider": "Pexels", "media_type": "video", "motion_score": 4.0},
+                ["ffff0000ffff0000"],
+            )
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=recovered),
+            ):
+                covered = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    [(primary, {"scene_type": "EXPLAIN", "alt": None})],
+                    [(0.0, 14.96)],
+                    {"post": {"slug": "scene-6", "title": "Coverage"}, "scene_prompts": ["train"]},
+                    {"video": {"shot_seconds": 2.8, "fps": 25, "horizontal": {"w": 1920, "h": 1080}}},
+                    "horizontal",
+                )
+                shots = generate_video._plan_shots(
+                    covered, [(0.0, 14.96)], fps=25,
+                    cfg={"video": {"shot_seconds": 2.8, "fps": 25}},
+                    total_frames=374,
+                )
+                self.assertTrue(primary.is_file())
+                self.assertEqual(Path(covered[0][0]), primary)
+                self.assertEqual({Path(shot["asset"]) for shot in shots}, {primary, coverage})
+
 class CoverageSourceManifestTests(unittest.TestCase):
     """Late coverage clips must be credited and included in the final visual gate."""
 

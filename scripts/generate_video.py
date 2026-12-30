@@ -1355,11 +1355,12 @@ def _interleave_video_candidates(candidates):
 
 
 def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creators,
-                       recent_ids, variant, context_title=""):
+                       recent_ids, variant, context_title="", destination=None,
+                       alt_destination=None):
     """Download a relevant clip while avoiding exact, contributor, and recent repeats."""
     global _coverr_scene_live_searches
     _coverr_scene_live_searches = 0
-    destination = OUT / f"scene_{index:02d}_{variant}.mp4"
+    destination = Path(destination) if destination is not None else OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
     # Reserve time for five distinct keyless Commons rescue searches. The
@@ -1541,7 +1542,10 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 # A second angle on the same idea lets long scenes cut between shots
                 # instead of sitting on one clip for 6+ seconds.
                 meta["alt"], meta["alt_source"] = None, None
-                alt_destination = OUT / f"scene_{index:02d}_{variant}_b.mp4"
+                alt_destination = (
+                    Path(alt_destination) if alt_destination is not None
+                    else OUT / f"scene_{index:02d}_{variant}_b.mp4"
+                )
                 alt_destination.unlink(missing_ok=True)
                 for alt in ordered[position + 1:position + 1 + FOOTAGE_MAX_ALTERNATE_ATTEMPTS]:
                     if alt["id"] in used_clips:
@@ -3565,6 +3569,7 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
             seen.add(cleaned.casefold())
             queries.append(cleaned)
     destination = OUT / f"scene_{index:02d}_{variant}_motion_recovery.mp4"
+    recovery_alt_destination = OUT / f"scene_{index:02d}_{variant}_motion_recovery_b.mp4"
 
     def _accept(candidate_path, source, label):
         candidate_path = Path(candidate_path)
@@ -3614,6 +3619,7 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
             asset, provenance = _fetch_video_asset(
                 index, query_meta, target_w, target_h, used_clips, used_creators,
                 recent_ids, variant, context_title="",
+                destination=destination, alt_destination=recovery_alt_destination,
             )
         except Exception as exc:
             log(f"scene {index + 1}: motion recovery search {query!r} failed ({type(exc).__name__}: {str(exc)[:140]})")
@@ -3683,6 +3689,7 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
                 {**base_meta, "broll": query, "fallback": "", "alt": None, "alt_source": None},
                 target_w, target_h, used_clips, used_creators,
                 recent_ids, variant, context_title="",
+                destination=destination, alt_destination=recovery_alt_destination,
             )
         except Exception as exc:
             log(f"scene {index + 1}: additional real-footage search {query!r} failed ({type(exc).__name__})")
@@ -3703,6 +3710,7 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
         recovered_path.unlink(missing_ok=True)
 
     destination.unlink(missing_ok=True)
+    recovery_alt_destination.unlink(missing_ok=True)
     return None
 
 
@@ -4095,6 +4103,45 @@ def _align_strict_shot_source_offsets(shots, fps, duration_cache=None):
     return shots
 
 
+def _strict_clip_duration_seconds(path, duration_cache=None):
+    """Return a probed clip duration, or 0 when the file is missing or unreadable."""
+    path = Path(path)
+    duration_cache = duration_cache if duration_cache is not None else {}
+    key = _clip_duration_cache_key(path)
+    if key in duration_cache:
+        try:
+            return float(duration_cache[key] or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    if path.suffix.lower() != ".mp4" or not path.is_file():
+        duration_cache[key] = 0.0
+        return 0.0
+    duration = ffprobe_duration(path)
+    duration_cache[key] = duration
+    return duration
+
+
+def _strict_clip_is_usable(path, duration_cache=None):
+    """True when a real MP4 exists and has a usable probed duration."""
+    return _strict_clip_duration_seconds(path, duration_cache) > 0.25
+
+
+def _drop_unusable_secondary_strict_clips(meta, duration_cache=None):
+    """Remove alternate/coverage clips whose files or durations cannot be used."""
+    meta = dict(meta or {})
+    alt = meta.get("alt")
+    if alt and not _strict_clip_is_usable(alt, duration_cache):
+        meta["alt"] = None
+        meta["alt_source"] = None
+    extras = [
+        extra for extra in (meta.get("extra_moving_clips") or [])
+        if extra and _strict_clip_is_usable(extra, duration_cache)
+    ]
+    if extras or "extra_moving_clips" in meta:
+        meta["extra_moving_clips"] = extras
+    return meta
+
+
 def _strict_scene_unique_seconds(asset, meta, duration_cache=None):
     """Total distinct real-footage seconds available to one strict scene."""
     duration_cache = duration_cache if duration_cache is not None else {}
@@ -4120,6 +4167,193 @@ def _strict_scene_unique_seconds(asset, meta, duration_cache=None):
     return total
 
 
+def _strict_recovery_search_context(scene_assets, script, cfg, variant):
+    """Shared uniqueness context for late strict-footage recovery searches."""
+    size = ((cfg or {}).get("video") or {}).get(variant) or {}
+    target_w, target_h = int(size.get("w", 1920)), int(size.get("h", 1080))
+    post = (script or {}).get("post") or {}
+    post_slug = str(post.get("slug") or "longform")
+    prompts = list((script or {}).get("scene_prompts") or [])
+    context_title = " ".join(
+        str(value or "").strip()
+        for value in (post.get("title"), post.get("source_title"), post.get("description"))
+        if str(value or "").strip()
+    ) or post_slug
+    history = list(_load_footage_history())
+    known_ids = {str(item.get("id")) for item in history if item.get("id")}
+    for index, (asset, meta) in enumerate(scene_assets):
+        for label, candidate in _strict_scene_clip_candidates(asset, meta):
+            candidate = Path(candidate)
+            if candidate.suffix.lower() != ".mp4" or not candidate.is_file():
+                continue
+            try:
+                hashes = _visual_hashes(candidate)
+            except Exception:
+                hashes = []
+            if hashes:
+                history.append(_history_record(
+                    f"render-scene:{index + 1}:{label}:{candidate.name}", "scene", hashes,
+                    slug=post_slug, variant=variant,
+                ))
+    used_clips = set(known_ids)
+    recent_ids = set(known_ids)
+    return {
+        "target_w": target_w,
+        "target_h": target_h,
+        "post_slug": post_slug,
+        "prompts": prompts,
+        "context_title": context_title,
+        "history": history,
+        "used_clips": used_clips,
+        "recent_ids": recent_ids,
+        "used_creators": set(),
+        "added_records": [],
+    }
+
+
+def _recover_strict_replacement_clip(index, prompt, context, variant):
+    """Find one unique moving replacement clip, skipping uncredited CC BY sources."""
+    recovered = None
+    for attempt in range(3):
+        try:
+            recovered = _recover_unique_real_footage(
+                index, prompt, context["target_w"], context["target_h"],
+                f"{context['post_slug']}-scene-{index}-replace-{attempt}",
+                variant, context["used_clips"], context["used_creators"],
+                context["recent_ids"], context["context_title"], context["history"],
+            )
+        except Exception as exc:
+            log(
+                f"scene {index + 1}: replacement footage search failed "
+                f"({type(exc).__name__}: {str(exc)[:140]})"
+            )
+            recovered = None
+        if not recovered:
+            break
+        _path, _meta, source, _hashes = recovered
+        provider = str((source or {}).get("provider") or "").strip().casefold()
+        license_id = str((source or {}).get("license") or "").strip().casefold()
+        if provider == "wikimedia commons video" and license_id == "by":
+            clip_id = str((source or {}).get("id") or "")
+            if clip_id:
+                context["used_clips"].add(clip_id)
+                context["recent_ids"].add(clip_id)
+            recovered = None
+            continue
+        break
+    return recovered
+
+
+def _record_strict_replacement_source(context, source, hashes, recovered_path, variant):
+    source = dict(source or {})
+    clip_id = str(source.get("id") or "")
+    source["visual_hashes"] = list(hashes or [])
+    source["variant"] = source.get("variant") or variant
+    source["media_type"] = source.get("media_type") or "video"
+    if clip_id:
+        context["used_clips"].add(clip_id)
+        context["recent_ids"].add(clip_id)
+    record = _history_record(
+        clip_id or f"replacement:{hashes[0] if hashes else Path(recovered_path).name}",
+        source.get("provider") or "stock-footage",
+        list(hashes or []), slug=context["post_slug"], variant=variant,
+    )
+    context["history"].append(record)
+    context["added_records"].append(record)
+    return source
+
+
+def _replace_unusable_strict_scene_clips(scene_assets, script, cfg, variant):
+    """Replace missing or unusable strict clips with other unique moving footage.
+
+    Run 52833825370 deleted scene 6's primary file during late coverage recovery,
+    then the real-footage gate failed because ffprobe could not read a duration.
+    Before rendering, every primary/alternate/coverage clip is probed. Unusable
+    secondaries are dropped. An unusable primary is replaced by a remaining valid
+    alternate from the same scene, or by newly recovered unique real moving
+    footage. The final real-footage gate still fails closed if no usable unique
+    clip can be installed. Stills, loops, and repeated footage are never used.
+    """
+    if not _longform_motion_required() or not scene_assets:
+        return scene_assets
+
+    scene_assets = [
+        (asset, dict(meta) if isinstance(meta, dict) else {})
+        for asset, meta in scene_assets
+    ]
+    duration_cache = {}
+    context = None
+    prompts = list((script or {}).get("scene_prompts") or [])
+
+    for index, (asset, meta) in enumerate(scene_assets):
+        meta = _drop_unusable_secondary_strict_clips(meta, duration_cache)
+        if _strict_clip_is_usable(asset, duration_cache):
+            scene_assets[index] = (asset, meta)
+            continue
+
+        replacement_path = None
+        replacement_source = None
+        alt = meta.get("alt")
+        if alt and _strict_clip_is_usable(alt, duration_cache):
+            replacement_path = Path(alt)
+            replacement_source = dict(meta.get("alt_source") or {})
+            meta["alt"] = None
+            meta["alt_source"] = None
+            log(
+                f"scene {index + 1}: primary clip duration was invalid; "
+                f"promoted remaining unique alternate {replacement_path.name}"
+            )
+        else:
+            extras = list(meta.get("extra_moving_clips") or [])
+            if extras:
+                replacement_path = Path(extras.pop(0))
+                meta["extra_moving_clips"] = extras
+                log(
+                    f"scene {index + 1}: primary clip duration was invalid; "
+                    f"promoted remaining unique coverage clip {replacement_path.name}"
+                )
+            else:
+                if context is None:
+                    context = _strict_recovery_search_context(
+                        scene_assets, script, cfg, variant
+                    )
+                prompt = prompts[index] if index < len(prompts) else ""
+                recovered = _recover_strict_replacement_clip(
+                    index, prompt, context, variant
+                )
+                if recovered:
+                    recovered_path, _meta, source, hashes = recovered
+                    recovered_path = Path(recovered_path)
+                    if _strict_clip_is_usable(recovered_path, duration_cache):
+                        replacement_path = recovered_path
+                        replacement_source = _record_strict_replacement_source(
+                            context, source, hashes, recovered_path, variant
+                        )
+                        log(
+                            f"scene {index + 1}: replaced unusable primary clip with "
+                            f"unique moving footage {replacement_source.get('id') or recovered_path.name} "
+                            f"({replacement_source.get('provider')}); stills and loops were not used"
+                        )
+
+        if replacement_path is None:
+            log(
+                f"scene {index + 1}: primary clip duration is invalid or unusable "
+                "and no unique replacement footage was found; strict gate remains in force"
+            )
+            scene_assets[index] = (asset, meta)
+            continue
+
+        if replacement_source:
+            coverage = list(meta.get("coverage_sources") or [])
+            coverage.append(replacement_source)
+            meta["coverage_sources"] = coverage
+        scene_assets[index] = (replacement_path, meta)
+
+    if context and context["added_records"]:
+        _save_footage_history(list(_load_footage_history()) + context["added_records"])
+    return scene_assets
+
+
 def _cover_short_strict_scenes_with_distinct_footage(
     scene_assets, windows, script, cfg, variant, max_extra_clips=3
 ):
@@ -4137,6 +4371,9 @@ def _cover_short_strict_scenes_with_distinct_footage(
     if not _longform_motion_required() or len(scene_assets) != len(windows) or not windows:
         return scene_assets
 
+    scene_assets = _replace_unusable_strict_scene_clips(
+        scene_assets, script, cfg, variant
+    )
     scene_assets = [(asset, meta if isinstance(meta, dict) else {}) for asset, meta in scene_assets]
     max_shift = float((cfg or {}).get("video", {}).get("max_narration_cut_shift", 0.5))
     fps = float(((cfg or {}).get("video") or {}).get("fps") or 25)
@@ -5559,6 +5796,9 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     windows = scene_windows(word_timings, narration, len(scene_assets), total)
     if _longform_motion_required():
         caller_scene_assets = scene_assets
+        scene_assets = _replace_unusable_strict_scene_clips(
+            scene_assets, script, cfg, name
+        )
         scene_assets = _cover_short_strict_scenes_with_distinct_footage(
             scene_assets, windows, script, cfg, name
         )
@@ -5567,12 +5807,17 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
         for index, ((asset, meta), caller_scene) in enumerate(
             zip(scene_assets, caller_scene_assets)
         ):
-            if not isinstance(meta, dict) or not meta.get("coverage_sources"):
+            if not isinstance(meta, dict):
                 continue
-            caller_meta = caller_scene[1]
+            caller_asset, caller_meta = caller_scene
+            replaced_primary = Path(caller_asset) != Path(asset)
+            if not meta.get("coverage_sources") and not replaced_primary:
+                continue
             if isinstance(caller_meta, dict):
                 if caller_meta is not meta:
                     caller_meta.update(meta)
+                if isinstance(caller_scene_assets, list) and replaced_primary:
+                    caller_scene_assets[index] = (asset, caller_meta)
             elif isinstance(caller_scene_assets, list):
                 caller_scene_assets[index] = (asset, meta)
     montage_started = time.monotonic()
