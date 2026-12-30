@@ -3853,6 +3853,9 @@ def fetch_scene_assets(script, cfg, variant):
 
 # ---------- 3. Scene assembly ----------
 
+MIN_SCENE_WINDOW_SECONDS = 0.1
+
+
 def scene_windows(words, narration, count, total_duration):
     """Map sentence-aware narration segments onto the aligned word timestamps.
 
@@ -3880,12 +3883,49 @@ def scene_windows(words, narration, count, total_duration):
         times.append(max(times[-1] + 0.8, words[mapped]["start"] - 0.08))
     times.append(total_duration)
 
+    # The 0.8s minimum spacing above can push late cut points past the end of
+    # the narration when several short scenes (for example one-word sentences)
+    # land near the end. Clipping each window to total_duration then produced
+    # zero or negative scene durations ("Scene N has an invalid duration",
+    # AI-GEMS run 52723677500, scene 82/84). Pull such cut points back so every
+    # scene keeps a positive share of the unchanged total timeline.
+    times = _fit_scene_boundaries_within_timeline(times, total_duration, actual_count)
+
     windows = []
     for index in range(actual_count):
         start = times[index]
         end = max(times[index + 1], start + 0.5)
+        # Never let the 0.5s floor run past the next cut point: that made a
+        # short scene overlap the following one. The floor still applies when
+        # the next cut point is not earlier than it.
+        if times[index + 1] > start:
+            end = min(end, times[index + 1])
         windows.append((start, min(end, total_duration)))
     return windows
+
+
+def _fit_scene_boundaries_within_timeline(times, total_duration, count):
+    """Keep scene cut points increasing and leave every scene a positive duration.
+
+    Boundaries that already fit are returned unchanged, so normal timing is not
+    altered. Only cut points that would leave a later scene with less than the
+    minimum duration are moved earlier, never past the preceding cut point.
+    """
+    total = float(total_duration)
+    if count <= 0 or not math.isfinite(total) or total <= 0:
+        return times
+    min_scene = min(MIN_SCENE_WINDOW_SECONDS, total / count)
+    fitted = [float(t) if math.isfinite(float(t)) else 0.0 for t in times]
+    fitted[0] = 0.0
+    fitted[-1] = total
+    for index in range(count - 1, 0, -1):
+        latest = fitted[index + 1] - min_scene
+        if fitted[index] > latest:
+            fitted[index] = max(latest, 0.0)
+    for index in range(1, count):
+        if fitted[index] < fitted[index - 1]:
+            fitted[index] = fitted[index - 1]
+    return fitted
 
 
 MOTIONS = ("push_in", "pan_right", "pull_out", "pan_left", "rise", "push_in_slow")
