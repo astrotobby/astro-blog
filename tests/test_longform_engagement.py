@@ -137,7 +137,7 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(len(pool.calls), 2)
         self.assertIn(":length-repair:v1", pool.calls[1][1])
         self.assertIn("evidence_sufficient", pool.calls[1][4]["required"])
-        self.assertGreaterEqual(longform_pipeline.narration_word_count(result), 1500)
+        self.assertGreaterEqual(longform_pipeline.narration_word_count(result), longform_pipeline.MIN_LONGFORM_WORDS)
         self.assertLessEqual(longform_pipeline.narration_word_count(result), 2200)
 
     def test_under_length_manus_revision_rejects_topic_when_evidence_is_insufficient(self):
