@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the isolated Chatterbox-Turbo (Resemble AI, MIT) CPU voice-cloning
+# Builds the isolated Chatterbox (Resemble AI, MIT) CPU voice-cloning
 # virtualenv (.venv-chatterbox). Kept separate from the main Python environment
 # so torch/transformers/diffusers pins never conflict with faster-whisper or
 # other long-form dependencies.
@@ -15,7 +15,7 @@ if [ ! -x "${VENV_DIR}/bin/python" ]; then
   "${PYTHON_BIN}" -m venv "${VENV_DIR}"
 fi
 
-if ! "${VENV_DIR}/bin/python" -c "import chatterbox.tts_turbo" >/dev/null 2>&1; then
+if ! "${VENV_DIR}/bin/python" -c "import chatterbox.tts, chatterbox.tts_turbo" >/dev/null 2>&1; then
   echo "[chatterbox-setup] installing CPU-only PyTorch 2.6.0..."
   "${VENV_DIR}/bin/pip" install --quiet --disable-pip-version-check \
     torch==2.6.0 torchaudio==2.6.0 \
@@ -24,6 +24,11 @@ if ! "${VENV_DIR}/bin/python" -c "import chatterbox.tts_turbo" >/dev/null 2>&1; 
   "${VENV_DIR}/bin/pip" install --quiet --disable-pip-version-check chatterbox-tts
 fi
 
-echo "[chatterbox-setup] verifying/caching ResembleAI/chatterbox-turbo weights..."
-"${VENV_DIR}/bin/python" -c "from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained(device='cpu'); print('[chatterbox-setup] model ready')"
+# Always pre-cache the default full-size Chatterbox 0.5B (ResembleAI/chatterbox).
+echo "[chatterbox-setup] verifying/caching ResembleAI/chatterbox (full-size 0.5B) weights..."
+"${VENV_DIR}/bin/python" -c "from chatterbox.tts import ChatterboxTTS; ChatterboxTTS.from_pretrained(device='cpu'); print('[chatterbox-setup] standard model ready')"
+if [ "${CHATTERBOX_MODEL:-standard}" = "turbo" ]; then
+  echo "[chatterbox-setup] verifying/caching ResembleAI/chatterbox-turbo weights..."
+  "${VENV_DIR}/bin/python" -c "from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained(device='cpu'); print('[chatterbox-setup] turbo model ready')"
+fi
 echo "[chatterbox-setup] complete"
