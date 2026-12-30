@@ -1858,6 +1858,7 @@ class ScheduleTests(unittest.TestCase):
         expected = {
             ("astrotobby", "10:00"): "2026-11-19T07:00:00+00:00",
             ("astrotobby", "15:00"): "2026-11-19T12:00:00+00:00",
+            ("astrotobby", "20:00"): "2026-11-19T17:00:00+00:00",
             ("digital_nomad", "12:00"): "2026-11-19T09:00:00+00:00",
             ("digital_nomad", "18:00"): "2026-11-19T15:00:00+00:00",
         }

@@ -174,6 +174,32 @@ class LongformDurationGateTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"600s \(10 minutes\) maximum allowed"):
             longform_pipeline.validate_longform_duration(600.1)
 
+    def test_sentence_trim_brings_an_overlong_script_under_the_ten_minute_cap(self):
+        sentences = [
+            f"Documented development number {index} changed the production timeline for the hardware team."
+            for index in range(1, 220)
+        ]
+        narration = " ".join(sentences)
+        self.assertGreater(longform_pipeline.estimate_narration_seconds(narration), 600)
+        fitted = longform_pipeline.fit_narration_to_duration_cap(narration)
+        self.assertLessEqual(
+            longform_pipeline.estimate_narration_seconds(fitted),
+            longform_pipeline.MAX_LONGFORM_DURATION_SECONDS - longform_pipeline.DURATION_CAP_SAFETY_SECONDS,
+        )
+        self.assertGreaterEqual(longform_pipeline.narration_word_count(fitted), longform_pipeline.MIN_LONGFORM_WORDS)
+        self.assertTrue(fitted.endswith("."))
+        self.assertNotEqual(fitted, narration)
+        self.assertFalse(fitted.endswith("hardware team"))
+
+    def test_duration_fit_fails_closed_when_trimming_would_break_the_five_minute_floor(self):
+        narration = " ".join(
+            f"Documented fact {index} stays inside a complete sentence."
+            for index in range(1, 160)
+        )
+        self.assertGreaterEqual(longform_pipeline.narration_word_count(narration), 1000)
+        with self.assertRaisesRegex(RuntimeError, "5-minute|1,000-word|minimum|cannot be shortened"):
+            longform_pipeline.fit_narration_to_duration_cap(narration, max_seconds=120)
+
 
 class PrivateQualityCheckPackageTests(unittest.TestCase):
     def _payload(self, word_count=1000):

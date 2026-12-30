@@ -77,7 +77,7 @@ def freellmapi_request_timeout():
 STOP = set("what when where which who why how the a an and or of to in on for with at by from is are was were be new latest this that their its 2025 2026 2027 explained guide update".split())
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
- "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00"),"fresh":72,
+ "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00","20:00"),"fresh":72,
    "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d',
     'site:variety.com when:2d (film OR television OR music OR celebrity)',
     'site:deadline.com when:2d (film OR television OR streaming OR music)',
@@ -3007,6 +3007,59 @@ def trim_narration_to_word_limit(text, max_words):
     return bounded.rstrip(" ,;:-") + "."
 
 
+def estimate_narration_seconds(narration):
+    """Estimate spoken duration from word count using a conservative slow rate."""
+    words = narration_word_count(narration)
+    if words <= 0:
+        return 0.0
+    return words / CONSERVATIVE_NARRATION_WORDS_PER_SECOND
+
+
+def fit_narration_to_duration_cap(narration, max_seconds=None):
+    """Trim whole sentences until the estimated runtime fits under the 10:00 cap.
+
+    This never speeds audio up and never cuts mid-sentence. If sentence-boundary
+    trimming cannot stay inside the 5–10 minute window, the job fails closed.
+    """
+    ceiling = float(
+        MAX_LONGFORM_DURATION_SECONDS - DURATION_CAP_SAFETY_SECONDS
+        if max_seconds is None
+        else max_seconds
+    )
+    text = str(narration or "").strip()
+    for _ in range(MAX_DURATION_TRIM_PASSES):
+        estimated = estimate_narration_seconds(text)
+        words = narration_word_count(text)
+        if estimated <= ceiling:
+            if words < MIN_LONGFORM_WORDS:
+                raise RuntimeError(
+                    f"Duration-cap trim left {words} words; "
+                    f"{MIN_LONGFORM_WORDS:,}-word minimum required for a 5-minute video"
+                )
+            if estimated + 0.8 < MIN_LONGFORM_DURATION_SECONDS:
+                raise RuntimeError(
+                    f"Duration-cap trim left an estimated {estimated:.1f}s narration; "
+                    f"{MIN_LONGFORM_DURATION_SECONDS}s minimum required"
+                )
+            return text
+        if words <= MIN_LONGFORM_WORDS:
+            raise RuntimeError(
+                f"Narration is estimated at {estimated:.1f}s and cannot be shortened "
+                "without dropping below the 5-minute / 1,000-word floor"
+            )
+        target_words = max(
+            MIN_LONGFORM_WORDS,
+            int(words * ceiling / estimated) - 8,
+        )
+        trimmed = trim_narration_to_word_limit(text, target_words)
+        if not trimmed or trimmed == text:
+            raise RuntimeError(
+                "Narration exceeds the 10-minute cap and has no earlier sentence boundary to trim"
+            )
+        text = trimmed
+    raise RuntimeError("Narration could not be fitted under the 10-minute cap")
+
+
 _NARRATION_STITCH_WORDS = (
     "financial", "economic", "business", "company", "companies", "industry",
     "market", "debt", "spending", "investment", "race", "answer", "question",
@@ -3183,6 +3236,11 @@ TARGET_LONGFORM_WORDS = 1400
 MAX_LONGFORM_WORDS = 2200
 MIN_LONGFORM_DURATION_SECONDS = 300
 MAX_LONGFORM_DURATION_SECONDS = 600
+# Conservative speaking rate used only to trim the script before TTS.
+# Measured audio still has to pass the hard 10:00 cap; we never speed speech up.
+CONSERVATIVE_NARRATION_WORDS_PER_SECOND = 2.05
+DURATION_CAP_SAFETY_SECONDS = 8.0
+MAX_DURATION_TRIM_PASSES = 8
 
 
 class NarrativeQualityGateError(RuntimeError):
@@ -5418,7 +5476,8 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         raise ValueError("--publish-now cannot be combined with --dry-run")
     if quality_check_only and (dry_run or publish_now):
         raise ValueError("--quality-check-only requires upload mode and cannot be combined with --publish-now")
-    target=publish_time(channel,slot,target_date,allow_past=quality_check_only)
+    allow_past = quality_check_only or os.environ.get("LONGFORM_ALLOW_PAST_SLOT", "").strip().lower() == "true"
+    target=publish_time(channel,slot,target_date,allow_past=allow_past)
     current_run_id=os.environ.get("GITHUB_RUN_ID","")
     key=make_job_id(
         channel,slot,target,
@@ -5610,6 +5669,18 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     # generated clips within one scene without looping, freezing, or replaying frames.
     cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
+    cfg["video"]["max_duration_seconds"]=MAX_LONGFORM_DURATION_SECONDS
+    fitted = fit_narration_to_duration_cap(package.get("narration") or "")
+    if fitted != (package.get("narration") or "").strip():
+        log(
+            "Trimmed narration at sentence boundaries to keep the estimated runtime "
+            f"under {MAX_LONGFORM_DURATION_SECONDS}s "
+            f"({narration_word_count(package.get('narration') or '')} -> {narration_word_count(fitted)} words)"
+        )
+        package["narration"] = fitted
+        package["word_count"] = narration_word_count(fitted)
+        job["package"] = package
+        save_ledger(ledger, dry_run)
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
     # Voice selection (Chatterbox voice clone when configured, else Edge
     # en-US-AndrewNeural fallback) is managed by configure_reliable_longform_render().
@@ -5644,7 +5715,44 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         log("Coverr footage used; required source credit added to the YouTube description")
         save_ledger(ledger, dry_run)
     pre_render_sources=list(stock_sources) if isinstance(stock_sources,list) else stock_sources
-    video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,None)
+    video = None
+    voice = None
+    last_duration_error = None
+    for duration_attempt in range(1, 4):
+        try:
+            video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,None)
+            last_duration_error = None
+            break
+        except renderer.NarrationDurationCapError as exc:
+            last_duration_error = exc
+            measured = float(exc.duration) + float(exc.tail_seconds)
+            words = narration_word_count(script["narration"])
+            target_words = max(
+                MIN_LONGFORM_WORDS,
+                int(words * (MAX_LONGFORM_DURATION_SECONDS - DURATION_CAP_SAFETY_SECONDS) / measured) - 8,
+            )
+            trimmed = trim_narration_to_word_limit(script["narration"], target_words)
+            if not trimmed or trimmed == script["narration"] or narration_word_count(trimmed) < MIN_LONGFORM_WORDS:
+                raise RuntimeError(
+                    f"Measured narration is {measured:.1f}s and cannot be trimmed at sentence "
+                    "boundaries without breaking the 5-minute floor or cutting mid-sentence"
+                ) from exc
+            log(
+                f"Measured narration exceeded the 10-minute cap on attempt {duration_attempt}; "
+                "trimming whole sentences and re-synthesizing without speeding speech up"
+            )
+            package["narration"] = trimmed
+            package["word_count"] = narration_word_count(trimmed)
+            job["package"] = package
+            script=build_render_script(key,lead,sources,package,cfg,channel=channel)
+            write_json(f"out/longform_{key}.json", script)
+            save_ledger(ledger, dry_run)
+            assets,stock_sources=renderer.fetch_scene_assets(script,cfg,"horizontal")
+            assets,stock_sources=apply_longform_motion_graphics(
+                script,cfg,assets,stock_sources,channel,key
+            )
+    if last_duration_error is not None or not video:
+        raise last_duration_error or RuntimeError("Long-form render did not produce a video")
     if renderer._coverage_source_records(assets):
         stock_sources=renderer._merge_coverage_sources(stock_sources,assets)
         package=add_coverr_attribution(package,stock_sources)
