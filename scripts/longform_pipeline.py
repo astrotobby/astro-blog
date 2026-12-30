@@ -4729,6 +4729,26 @@ def mark_job_failed(channel, slot, target_date, dry_run, error):
 
         failed_at_dt = datetime.now(timezone.utc)
         failed_at = failed_at_dt.isoformat()
+        error_text = str(error).casefold()
+        if "quotaexceeded" in error_text or "quota exceeded" in error_text or "dailylimitexceeded" in error_text:
+            # A real YouTube quota error must defer the slot, not consume a retry.
+            previous_attempts = max(0, int(job.get("attempt_count") or 1) - 1)
+            job["attempt_count"] = previous_attempts
+            job["status"] = "quota_deferred"
+            job["quota_deferred"] = True
+            job["quota_reason"] = str(error)[:500]
+            pacific = failed_at_dt.astimezone(ZoneInfo("America/Los_Angeles"))
+            reset = datetime.combine(
+                pacific.date() + timedelta(days=1),
+                clock_time(0, 0),
+                tzinfo=ZoneInfo("America/Los_Angeles"),
+            )
+            job["quota_defer_until"] = reset.astimezone(timezone.utc).isoformat()
+            job["updated_at"] = failed_at
+            ledger["_active_job_id"] = key
+            save_ledger(ledger, dry_run)
+            log(f"Deferred long-form job {key} after YouTube quotaExceeded; retry attempts were not consumed")
+            return True
         attempt_count = max(1, int(job.get("attempt_count") or 1))
         retry_after = (
             (failed_at_dt + LONGFORM_AUTO_RETRY_DELAY).isoformat()
