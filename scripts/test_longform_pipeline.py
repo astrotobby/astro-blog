@@ -1205,7 +1205,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertNotIn("\n", revised)
 
     def test_short_free_provider_revision_gets_source_grounded_length_repair(self):
-        short_edit = "concise " * 1083
+        short_edit = "concise " * 983
         repaired_edit = "supported " * 1650
         original = "prior " * 1700
         sources = [{
@@ -1232,11 +1232,11 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
 
         self.assertEqual(generate.call_count, 2)
         repair_prompt = generate.call_args_list[1].args[0]
-        self.assertIn("1,600-1,750 spoken words", repair_prompt)
+        self.assertIn("1,300-1,500 spoken words", repair_prompt)
         self.assertIn("VERIFIED SOURCE BUNDLE:", repair_prompt)
         self.assertIn("Verified timeline, named participants", repair_prompt)
         self.assertIn("prior prior prior", repair_prompt)
-        self.assertIn("CURRENT EDITED CANDIDATE TO REPAIR (1083 words)", repair_prompt)
+        self.assertIn("CURRENT EDITED CANDIDATE TO REPAIR (983 words)", repair_prompt)
         self.assertIn("Do not repeat the thesis", repair_prompt)
         self.assertEqual(words, 1650)
         self.assertLessEqual(words, pipeline.MAX_LONGFORM_WORDS)
@@ -1284,9 +1284,9 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertNotIn("\n", revised)
 
     def test_free_provider_length_repair_still_rejects_under_minimum(self):
-        short_edit = "concise " * 1083
-        still_short = "incomplete " * 1000
-        still_short_again = "incomplete " * 1499
+        short_edit = "concise " * 983
+        still_short = "incomplete " * 998
+        still_short_again = "incomplete " * 999
         with (
             patch.object(pipeline, "_generate_with_freellmapi", return_value=""),
             patch.object(
@@ -1296,7 +1296,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 RuntimeError,
-                "Engagement revision produced 1083 words; curated source-grounded repair chain produced 1499 words",
+                "Engagement revision produced 983 words; curated source-grounded repair chain produced 999 words",
             ):
                 pipeline.improve_narrative_engagement(
                     "prior " * 1700,
