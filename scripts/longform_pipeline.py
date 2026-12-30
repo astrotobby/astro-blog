@@ -5783,6 +5783,37 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
             )
     if last_duration_error is not None or not video:
         raise last_duration_error or RuntimeError("Long-form render did not produce a video")
+
+    from voice_clone import clone_only_required, resolve_chatterbox_settings, voice_reference_fingerprint
+    require_owner_clone = clone_only_required(cfg)
+    job["voice_provider"] = str(voice or "").strip().lower()
+    if require_owner_clone:
+        if job["voice_provider"] != "chatterbox":
+            raise RuntimeError(
+                f"Clone-only production expected Chatterbox but renderer reported {job['voice_provider']!r}; "
+                "refusing to validate, upload, schedule, or publish this video."
+            )
+        fingerprint = voice_reference_fingerprint(cfg, channel)
+        if not fingerprint:
+            raise RuntimeError(
+                "Chatterbox rendered audio but the owner reference fingerprint is unavailable; "
+                "refusing to publish without auditable voice provenance."
+            )
+        chatterbox_settings = resolve_chatterbox_settings(cfg)
+        job["voice_clone"] = {
+            "provider": "chatterbox",
+            "channel": channel,
+            "model": str(chatterbox_settings.get("model") or "standard"),
+            "reference_fingerprint": f"sha256:{fingerprint}",
+            "verified_at": datetime.now(timezone.utc).isoformat(),
+        }
+        log(
+            f"VOICE_PROVENANCE verified provider=chatterbox channel={channel} "
+            f"model={chatterbox_settings.get('model')} fingerprint=sha256:{fingerprint}"
+        )
+    else:
+        job.pop("voice_clone", None)
+
     if renderer._coverage_source_records(assets):
         stock_sources=renderer._merge_coverage_sources(stock_sources,assets)
         package=add_coverr_attribution(package,stock_sources)
