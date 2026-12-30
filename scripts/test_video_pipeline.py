@@ -2963,6 +2963,81 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             self.assertIsNone(source)
             download.assert_not_called()
 
+    def test_editorial_recovery_does_not_reuse_previous_scene_alternate_angle(self):
+        """Regression for AI-GEMS run 52691697655 (DIJITOL NOMAD, scene 35/84).
+
+        Scene 1 keeps a unique alternate angle. Scene 2 rejects every stock
+        candidate as a duplicate and falls back to the original editorial
+        recovery layout, which breaks out before alt_path is assigned. The
+        stale alt_path from scene 1 must not leak into scene 2.
+        """
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene1_primary.png"
+            alternate = root / "scene1_alternate.png"
+            repeated = root / "scene2_repeated.png"
+            recovery = root / "scene2_recovery.jpg"
+            self._pattern_image(primary)
+            self._pattern_image(alternate, checker=True)
+            from PIL import Image, ImageDraw
+            stripes = Image.new("RGB", (192, 128), (250, 250, 250))
+            draw = ImageDraw.Draw(stripes)
+            for y in range(0, 128, 16):
+                draw.rectangle((0, y, 191, y + 5), fill=(10, 10, 10))
+            stripes.save(repeated, format="PNG")
+            repeated_hashes = generate_video._visual_hashes(repeated)
+            history = [{
+                "id": "coverr:already-used",
+                "provider": "Coverr",
+                "visual_hashes": repeated_hashes,
+                "used_at": 1,
+                "slug": "earlier-story",
+                "variant": "horizontal",
+            }]
+            script = {
+                "post": {"slug": "alt-leak", "title": "Keyboard development", "image_url": ""},
+                "scene_prompts": [
+                    "HOOK|broll:software developer laptop|fallback:laptop",
+                    "EXPLAIN|broll:software developer laptop|fallback:laptop",
+                ],
+            }
+            cfg = {"video": {"horizontal": {"w": 1920, "h": 1080}}}
+
+            def fake_recovery(destination, *args, **kwargs):
+                self._pattern_image(destination, checker=True)
+                # Make the recovery layout distinct from the checker alternate.
+                from PIL import Image, ImageOps
+                with Image.open(destination) as image:
+                    ImageOps.invert(image.convert("RGB")).save(destination)
+                return destination, {"id": "original-editorial:recovery", "provider": "Original editorial artwork"}, ["0f0f0f0f0f0f0f0f"]
+
+            def repeated_candidate(*args, **kwargs):
+                # A rejected duplicate is deleted, so hand back a fresh copy each attempt.
+                stripes.save(repeated, format="PNG")
+                return str(repeated), {"alt_source": None}, {"id": "coverr:already-used", "provider": "Coverr"}
+
+            calls = {"n": 0}
+
+            def fake_fetch(*args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return (str(primary), {"alt": str(alternate), "alt_source": {"id": "pexels:alt", "provider": "Pexels"}},
+                            {"id": "pexels:primary", "provider": "Pexels"})
+                return repeated_candidate()
+            with (
+                patch.object(generate_video, "_load_footage_history", return_value=history),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_fetch_scene", side_effect=fake_fetch),
+                patch.object(generate_video, "_render_unique_original_editorial_visual", side_effect=fake_recovery) as recover,
+            ):
+                assets, sources = generate_video.fetch_scene_assets(script, cfg, "horizontal")
+
+            self.assertEqual(recover.call_count, 1)
+            self.assertEqual(len(assets), 2)
+            self.assertTrue(str(assets[1][0]).endswith("scene_01_horizontal_unique_editorial_recovery.jpg"), assets[1][0])
+            self.assertIn("original-editorial:recovery", {item.get("id") for item in sources})
+            self.assertNotIn("generated-image:0f0f0f0f0f0f0f0f", {item.get("id") for item in sources})
+
     def test_scene_fetch_retries_duplicate_asset_before_accepting_new_one(self):
         with TemporaryDirectory() as temporary_dir:
             repeated = Path(temporary_dir) / "repeated.png"

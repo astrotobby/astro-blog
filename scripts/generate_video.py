@@ -3543,6 +3543,13 @@ def fetch_scene_assets(script, cfg, variant):
         log(f"Fetching unique visual assets for scene {index + 1}/{scene_count}")
         selected = None
         last_duplicate = None
+        # Reset per scene. The editorial-recovery path breaks out of the attempt
+        # loop before alt_path is assigned, so a previous scene's alternate angle
+        # would otherwise leak into this scene and index an empty alt_hashes list
+        # (IndexError: list index out of range).
+        alt_path = None
+        alt_source = None
+        alt_hashes = []
 
         for attempt in range(VISUAL_SELECTION_ATTEMPTS):
             # Salt the fallback filename for each retry; do not reuse the same hero image.
