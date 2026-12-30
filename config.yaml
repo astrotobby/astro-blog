@@ -111,13 +111,21 @@ voice:
   name: "en-US-AndrewNeural"
   rate: "+0%"
   pitch: "+0Hz"
-  # ---- Authorized cloned voice (OpenVoice v2) — retired in favour of ElevenLabs ----
+  # ---- Authorized cloned voice (Chatterbox-Turbo, Resemble AI, MIT) ----
+  # Auto-enabled when VOICE_CLONE_REF_B64 or VOICE_CLONE_REFERENCE_PATH is set
+  # (or NARRATOR=voice_clone). Falls back to Edge TTS en-US-AndrewNeural if
+  # missing or synthesis fails. Never commit raw voice samples to public repos.
   clone: false
   clone_required: false
-  clone_base_speaker: "EN-Default"
   reference_url: ""
-  reference_path: ".pipeline/private_voice/authorized_reference.mp3"
-  clone_speed: 1.08
+  reference_path: ""
+  chatterbox:
+    model: "turbo"
+    max_chars: 240
+    temperature: 0.8
+    top_p: 0.95
+    repetition_penalty: 1.2
+    timeout: 2400
 
 # ---- Visuals (free AI image sources: HF FLUX/SDXL -> Picsum -> gradient) ----
 visuals:
@@ -298,29 +306,3 @@ platforms:
     # "make": post through the Make.com webhook in the MAKE_PINTEREST_WEBHOOK secret
     # (our app is on Trial access, which cannot create public pins). Switch back to
     # "api" once developers.pinterest.com grants Standard access.
-    via: "make"
-
-  # TikTok: "review" queues each video on Tobbygbot (astrotobby.site/tiktok/review) and
-  # sends the review link; you pick the settings and press Post (TikTok's Direct Post
-  # rules require this). "direct" posts from the pipeline (private-only until the Direct
-  # Post audit passes); "inbox" sends drafts to post in the TikTok app.
-  # "inbox" until the Direct Post audit passes (review posts are Only-me until then);
-  # switch to "review" once TikTok approves the audit.
-  tiktok:
-    mode: "inbox"
-    privacy: "PUBLIC_TO_EVERYONE"   # until the Direct Post audit passes, TikTok only allows
-    allow_other_privacy: false      # SELF_ONLY; false = send drafts instead of private posts
-    ai_generated: true              # TikTok "AI-generated content" label (AI presenter)
-    cover_ms: 1500                  # cover frame, ms into the video
-
-tumblr:
-  blog: ""                 # your blog host, e.g. "astrotobby.tumblr.com" (TUMBLR_BLOG also works)
-limits:
-  x_per_day: 3
-  reddit_per_day: 1
-  reddit_enabled: false        # OFF by default — see HONEST-LIMITS.md
-  reddit_subreddits: []        # e.g. ["CryptoCurrency"] — only subs that allow self-promo
-
-hashtags:
-  base: ["#AI", "#AItools", "#AInews", "#tech"]
-  max: 8

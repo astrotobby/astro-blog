@@ -266,7 +266,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     lead = dict(job["lead"])
     sources = list(job.get("sources") or [])
     repair_slug = f"repair-{job_id}"
-    cfg = lp.configure_reliable_longform_render(lp.load_config())
+    cfg = lp.configure_reliable_longform_render(lp.load_config(), channel=job.get("channel"))
     # Keep 12-second generated-video clips long enough for one spoken scene window.
     cfg["visuals"]["scenes"] = 84
     cfg["video"]["fps"] = 25
@@ -275,9 +275,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     cfg["video"]["music"] = False
     cfg["video"]["captions"] = True
     cfg["video"]["require_male_voice"] = True
-    cfg["voice"]["provider"] = "edge"
     cfg["voice"]["name"] = "en-US-AndrewNeural"
-    cfg["voice"]["clone"] = False
     cfg.setdefault("motion_cards", {})["enabled"] = False
     cfg["motion_cards"]["brand"] = ""
     cfg["motion_cards"]["max_stat_cards"] = 0
@@ -294,8 +292,8 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
-    if voice != "edge-tts":
-        raise RuntimeError(f"Expected the male Edge narrator, received {voice!r}.")
+    if voice not in {"edge-tts", "chatterbox", "clone"}:
+        raise RuntimeError(f"Expected the configured narrator (chatterbox or edge-tts), received {voice!r}.")
     video_path = Path(video)
     media = lp.check_media(video_path)
     visual_audit = lp.validate_visual_manifest(

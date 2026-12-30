@@ -1,0 +1,224 @@
+"""Isolated CLI for Chatterbox-Turbo (Resemble AI, MIT) CPU voice cloning.
+
+Invoked by scripts/voice_clone.py inside .venv-chatterbox (or the active Python
+when chatterbox-tts is installed directly). Splits long narration into natural
+sentence-boundary chunks, computes speaker conditionals once from the reference
+clip, synthesizes each chunk on CPU, and writes a 24 kHz mono PCM16 WAV.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+
+def _log(msg: str) -> None:
+    print(f"[chatterbox] {msg}", file=sys.stderr, flush=True)
+
+
+def split_narration_chunks(text: str, max_chars: int = 240) -> list[tuple[str, float]]:
+    """Split narration into sentence-aligned chunks with trailing pause seconds.
+
+    Returns a list of (chunk_text, pause_after_seconds) tuples. Paragraph breaks
+    get a slightly longer pause (0.30s) than within-paragraph sentence breaks
+    (0.16s). Never drops words.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", raw) if p.strip()]
+    chunks: list[tuple[str, float]] = []
+    for p_idx, para in enumerate(paragraphs):
+        para_clean = " ".join(para.split())
+        sentences = [
+            s.strip()
+            for s in re.split(r'(?<=[.!?])(?:["\')\]]+)?\s+', para_clean)
+            if s.strip()
+        ]
+        if not sentences:
+            continue
+        buf = ""
+        para_chunks: list[str] = []
+        for sent in sentences:
+            if len(sent) > max_chars:
+                if buf:
+                    para_chunks.append(buf)
+                    buf = ""
+                # Split very long sentence on clauses, then words if needed.
+                parts = [c.strip() for c in re.split(r"(?<=[,;:\u2014\-])\s+", sent) if c.strip()]
+                sub = ""
+                for part in parts:
+                    if len(part) > max_chars:
+                        if sub:
+                            para_chunks.append(sub)
+                            sub = ""
+                        words = part.split()
+                        wbuf = ""
+                        for w in words:
+                            cand = f"{wbuf} {w}".strip()
+                            if wbuf and len(cand) > max_chars:
+                                para_chunks.append(wbuf)
+                                wbuf = w
+                            else:
+                                wbuf = cand
+                        if wbuf:
+                            para_chunks.append(wbuf)
+                    elif sub and len(sub) + 1 + len(part) > max_chars:
+                        para_chunks.append(sub)
+                        sub = part
+                    else:
+                        sub = f"{sub} {part}".strip()
+                if sub:
+                    para_chunks.append(sub)
+            elif buf and len(buf) + 1 + len(sent) > max_chars:
+                para_chunks.append(buf)
+                buf = sent
+            else:
+                buf = f"{buf} {sent}".strip()
+        if buf:
+            para_chunks.append(buf)
+        is_last_para = p_idx == len(paragraphs) - 1
+        for c_idx, chunk_text in enumerate(para_chunks):
+            is_last_in_para = c_idx == len(para_chunks) - 1
+            if is_last_para and is_last_in_para:
+                pause = 0.0
+            elif is_last_in_para:
+                pause = 0.30
+            else:
+                pause = 0.16
+            chunks.append((chunk_text, pause))
+    return chunks
+
+
+def _configure_cpu_threads(requested: int | None) -> int:
+    import torch
+
+    cpu_count = os.cpu_count() or 4
+    threads = requested if requested and requested > 0 else min(cpu_count, 8)
+    torch.set_num_threads(threads)
+    return threads
+
+
+def synthesize_file(
+    text_path: Path,
+    ref_wav: Path,
+    out_wav: Path,
+    *,
+    model_variant: str = "turbo",
+    max_chars: int = 240,
+    temperature: float = 0.8,
+    top_p: float = 0.95,
+    repetition_penalty: float = 1.2,
+    threads: int | None = None,
+) -> float:
+    text = text_path.read_text(encoding="utf-8").strip()
+    chunks = split_narration_chunks(text, max_chars=max_chars)
+    if not chunks:
+        raise ValueError("Input narration text is empty")
+    if not ref_wav.is_file() or ref_wav.stat().st_size < 1024:
+        raise FileNotFoundError(f"Reference audio missing or too small: {ref_wav}")
+
+    import torch
+    import torchaudio
+
+    used_threads = _configure_cpu_threads(threads)
+    t_load = time.monotonic()
+    if model_variant == "standard":
+        from chatterbox.tts import ChatterboxTTS
+        model = ChatterboxTTS.from_pretrained(device="cpu")
+    else:
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
+        model = ChatterboxTurboTTS.from_pretrained(device="cpu")
+    _log(f"Loaded Chatterbox ({model_variant}) on CPU ({used_threads} threads) in {time.monotonic() - t_load:.1f}s")
+
+    t_cond = time.monotonic()
+    if hasattr(model, "prepare_conditionals"):
+        model.prepare_conditionals(str(ref_wav), norm_loudness=True)
+        _log(f"Speaker conditionals prepared in {time.monotonic() - t_cond:.1f}s")
+        use_precomputed = True
+    else:
+        use_precomputed = False
+
+    wav_parts: list[torch.Tensor] = []
+    total_audio_s = 0.0
+    total_gen_s = 0.0
+    sr = int(model.sr)
+    for idx, (chunk_text, pause_s) in enumerate(chunks, 1):
+        t0 = time.monotonic()
+        kwargs = {
+            "temperature": temperature,
+            "top_p": top_p,
+            "repetition_penalty": repetition_penalty,
+        }
+        if model_variant == "turbo":
+            kwargs["norm_loudness"] = True
+        if not use_precomputed:
+            kwargs["audio_prompt_path"] = str(ref_wav)
+        wav = model.generate(chunk_text, **kwargs)
+        dt = time.monotonic() - t0
+        if wav.dim() == 1:
+            wav = wav.unsqueeze(0)
+        wav = wav.detach().cpu().to(torch.float32)
+        # Convert to mono if needed
+        if wav.shape[0] > 1:
+            wav = wav.mean(dim=0, keepdim=True)
+        dur = wav.shape[-1] / sr
+        total_audio_s += dur
+        total_gen_s += dt
+        if idx == 1 or idx == len(chunks) or idx % 5 == 0:
+            _log(
+                f"chunk {idx}/{len(chunks)}: {len(chunk_text.split())} words -> "
+                f"{dur:.2f}s audio in {dt:.2f}s (RTF={dt / max(dur, 0.01):.2f}x)"
+            )
+        wav_parts.append(wav)
+        if pause_s > 0:
+            wav_parts.append(torch.zeros((1, int(sr * pause_s)), dtype=torch.float32))
+
+    full_wav = torch.cat(wav_parts, dim=-1)
+    # Soft peak guard at -1 dBFS so downstream loudnorm receives clean PCM16.
+    peak = float(full_wav.abs().max().item()) if full_wav.numel() else 0.0
+    if peak > 0.89:
+        full_wav = full_wav * (0.89 / peak)
+
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    torchaudio.save(str(out_wav), full_wav, sr, encoding="PCM_S", bits_per_sample=16)
+    final_dur = full_wav.shape[-1] / sr
+    avg_rtf = total_gen_s / max(total_audio_s, 0.01)
+    _log(
+        f"Synthesized {final_dur:.1f}s ({len(chunks)} chunks) in {total_gen_s:.1f}s "
+        f"(avg RTF={avg_rtf:.2f}x) -> {out_wav.name}"
+    )
+    return final_dur
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Chatterbox-Turbo CPU voice-cloning CLI")
+    parser.add_argument("text_file", type=Path)
+    parser.add_argument("reference_wav", type=Path)
+    parser.add_argument("output_wav", type=Path)
+    parser.add_argument("--model", choices=("turbo", "standard"), default="turbo")
+    parser.add_argument("--max-chars", type=int, default=240)
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--repetition-penalty", type=float, default=1.2)
+    parser.add_argument("--threads", type=int, default=0)
+    args = parser.parse_args(argv)
+    synthesize_file(
+        args.text_file,
+        args.reference_wav,
+        args.output_wav,
+        model_variant=args.model,
+        max_chars=args.max_chars,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        repetition_penalty=args.repetition_penalty,
+        threads=args.threads or None,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

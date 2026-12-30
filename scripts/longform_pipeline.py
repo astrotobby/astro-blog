@@ -246,25 +246,39 @@ def make_job_id(channel,slot,target,quality_check_only=False,run_id=""):
         token="local-"+datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     return f"qa_{token}_{base}"
 
-def configure_reliable_longform_render(cfg):
+def configure_reliable_longform_render(cfg, channel=None):
     """Select the deterministic zero-GPU long-form renderer.
 
     Long-form production is voiceover-led: licensed/editorial scene montage,
-    Edge TTS narration, and word-level captions. It must not require Kaggle,
-    MuseTalk, Agnes, Sync Labs, or an external avatar/lip-sync service.
+    owner voice-clone narration (Chatterbox-Turbo, MIT) when configured with
+    automatic Edge TTS (en-US-AndrewNeural) fallback, and word-level captions.
+    It must not require Kaggle, MuseTalk, Agnes, Sync Labs, or an external
+    avatar/lip-sync service.
     """
+    from voice_clone import resolve_narrator_mode
+
     cfg.setdefault("avatar", {})["enabled"] = False
     influencer = cfg.setdefault("influencer", {})
     influencer["enabled"] = False
     influencer["require_lipsync"] = False
     influencer["lipsync_backend"] = "disabled"
     influencer["ltx"] = False
-    # A fixed, recognizably male narration voice; no silent provider substitution.
-    cfg.setdefault("voice", {})["provider"] = "edge"
-    cfg["voice"]["name"] = "en-US-AndrewNeural"
-    cfg["voice"]["clone"] = False
-    cfg["voice"].setdefault("kokoro", {})["enabled"] = False
-    cfg["voice"].setdefault("voicestudio", {})["enabled"] = False
+    voice = cfg.setdefault("voice", {})
+    mode, reason = resolve_narrator_mode(channel=channel, cfg=cfg)
+    if mode == "voice_clone":
+        voice["provider"] = "chatterbox"
+        voice["clone"] = True
+        voice["clone_required"] = False
+        if channel:
+            voice["channel"] = channel
+        log(f"Narrator mode: voice_clone ({reason}); Edge TTS en-US-AndrewNeural armed as fallback")
+    else:
+        voice["provider"] = "edge"
+        voice["clone"] = False
+    # Keep en-US-AndrewNeural as the locked Edge TTS narrator/fallback.
+    voice["name"] = "en-US-AndrewNeural"
+    voice.setdefault("kokoro", {})["enabled"] = False
+    voice.setdefault("voicestudio", {})["enabled"] = False
     cfg.setdefault("video", {})["require_male_voice"] = True
     return cfg
 
@@ -5579,18 +5593,16 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         save_ledger(ledger, dry_run)
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
-    cfg=configure_reliable_longform_render(load_config())
+    cfg=configure_reliable_longform_render(load_config(), channel=channel)
     # Agnes Flash outputs max 12 seconds. More narration-matched scene windows keep
     # generated clips within one scene without looping, freezing, or replaying frames.
     cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
     cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
-    # A fixed, recognizably male narration voice. Do not silently switch to a
-    # different provider/voice if the selected narrator is unavailable.
+    # Voice selection (Chatterbox voice clone when configured, else Edge
+    # en-US-AndrewNeural fallback) is managed by configure_reliable_longform_render().
     cfg["video"]["require_male_voice"]=True
-    cfg["voice"]["provider"]="edge"
     cfg["voice"]["name"]="en-US-AndrewNeural"
-    cfg["voice"]["clone"]=False
     cfg["voice"].setdefault("kokoro", {})["enabled"]=False
     cfg["voice"].setdefault("voicestudio", {})["enabled"]=False
     # Only real, actively moving footage is acceptable. Never substitute stills,
