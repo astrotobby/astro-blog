@@ -40,6 +40,20 @@ from common import OUT, ROOT, STATE, env, load_config, log, read_json, write_jso
 from editorial_pacing import sentence_aware_word_slices
 
 
+class NarrationDurationCapError(RuntimeError):
+    """Raised when synthesized speech would push the master past the hard duration cap."""
+
+    def __init__(self, duration, tail_seconds, max_duration):
+        self.duration = float(duration)
+        self.tail_seconds = float(tail_seconds)
+        self.max_duration = float(max_duration)
+        super().__init__(
+            f"Narration audio is {self.duration:.1f}s plus {self.tail_seconds:.1f}s tail; "
+            f"{self.max_duration:.0f}s (10 minutes) maximum allowed. "
+            "Refusing to speed up or cut mid-sentence after synthesis."
+        )
+
+
 MUSIC_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".flac"}
 FOOTAGE_CACHE_FILE = STATE / "footage_search_cache.json"
 FOOTAGE_CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -5468,6 +5482,10 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     except Exception as exc:
         log(f"VEED audio cleanup skipped ({type(exc).__name__}); preserving original Edge TTS narration.")
     log(f"Narration synthesis completed in {time.monotonic() - render_started:.1f}s ({provider}, {duration:.1f}s speech)")
+    tail_seconds = float(cfg["video"].get("tail_seconds", 0.6))
+    max_duration = float(cfg["video"].get("max_duration_seconds") or 0)
+    if max_duration and duration + tail_seconds > max_duration:
+        raise NarrationDurationCapError(duration, tail_seconds, max_duration)
     if cfg["video"].get("captions"):
         if not word_timings_valid(word_timings, narration):
             if word_timings:
