@@ -2021,6 +2021,36 @@ class FailedJobStateTests(unittest.TestCase):
         self.assertIsNotNone(job["failure"]["retry_after"])
         self.assertEqual(job["failure"]["attempt_count"], 1)
 
+    def test_youtube_quota_exceeded_defers_without_burning_retry_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger.json"
+            key = "20991129_digital_nomad_1800"
+            path.write_text(json.dumps({
+                "schema": 1,
+                "jobs": {key: {
+                    "job_id": key,
+                    "status": "validated",
+                    "attempt_count": 2,
+                    "workflow_run_id": "quota-run",
+                }},
+                "recent_topics": [],
+            }), encoding="utf-8")
+            with (
+                patch.object(pipeline, "ledger_path", return_value=path),
+                patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+            ):
+                updated = pipeline.mark_job_failed(
+                    "digital_nomad", "18:00", "2099-11-29", False,
+                    RuntimeError("HttpError 403 quotaExceeded"),
+                )
+            data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(updated)
+        job = data["jobs"][key]
+        self.assertEqual(job["status"], "quota_deferred")
+        self.assertEqual(job["attempt_count"], 1)
+        self.assertTrue(job["quota_deferred"])
+        self.assertIn("quota_defer_until", job)
+
     def test_pre_generation_failure_is_persisted_for_scheduler_recovery(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(
