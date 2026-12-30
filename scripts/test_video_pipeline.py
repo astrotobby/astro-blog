@@ -3337,6 +3337,46 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 )
             self.assertIsNone(result)
 
+    def test_additional_motion_recovery_keeps_duplicate_checks(self):
+        for accept_additional in (True, False):
+            with self.subTest(accept_additional=accept_additional), TemporaryDirectory() as temporary_dir:
+                root = Path(temporary_dir)
+                calls = []
+
+                def fetch(index, meta, *args, **kwargs):
+                    calls.append(meta["broll"])
+                    path = root / f"download-{len(calls)}.mp4"
+                    path.write_bytes(b"video" * 100)
+                    return str(path), {"id": f"pexels:{len(calls)}", "provider": "Pexels"}
+
+                def duplicate(hashes, history):
+                    if accept_additional and len(calls) > 6:
+                        return None
+                    return {"id": "old"}
+
+                with (
+                    patch.object(generate_video, "OUT", root),
+                    patch.object(generate_video, "_contextual_fallback_queries",
+                                 return_value=[f"office query {i}" for i in range(6)]),
+                    patch.object(generate_video, "_fetch_video_asset", side_effect=fetch),
+                    patch.object(generate_video, "_video_motion_score", return_value=9.0),
+                    patch.object(generate_video, "_visual_hashes", return_value=["123456789abcdef0"]),
+                    patch.object(generate_video, "_find_visual_duplicate", side_effect=duplicate),
+                    patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+                ):
+                    result = generate_video._recover_unique_real_footage(
+                        2, "EXPLAIN|broll:software developer laptop|fallback:laptop",
+                        1920, 1080, "s", "horizontal", set(), set(), set(), "AI news", []
+                    )
+                if accept_additional:
+                    self.assertIsNotNone(result)
+                    self.assertTrue(Path(result[0]).suffix == ".mp4")
+                    self.assertEqual(len(calls), 7)
+                else:
+                    self.assertIsNone(result)
+                    self.assertEqual(len(calls), 14)
+                self.assertEqual(len(set(calls)), len(calls))
+
     def test_scene_fetch_retries_duplicate_asset_before_accepting_new_one(self):
         with TemporaryDirectory() as temporary_dir:
             repeated = Path(temporary_dir) / "repeated.png"
