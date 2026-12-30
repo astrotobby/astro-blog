@@ -3842,6 +3842,118 @@ class NoLoopRealFootageTests(unittest.TestCase):
                         total_frames=163,
                     )
 
+    def test_short_scene_without_alternate_gets_distinct_coverage_clip_before_gate(self):
+        """Run 52733320018: scene 21 lost its alternate angle as a duplicate and had
+        8.72s of footage for a 9.84s window; rebalancing left 0.10s unavailable."""
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            left = root / "left-donor.mp4"
+            primary = root / "scene-21-primary.mp4"
+            right = root / "right-donor.mp4"
+            coverage = root / "scene-21-coverage.mp4"
+            for path in (left, primary, right, coverage):
+                path.touch()
+            durations = {left: 12.0, primary: 8.72, right: 12.0, coverage: 6.0}
+            scene_assets = [(left, {}), (primary, {"scene_type": "EXPLAIN", "alt": None}), (right, {})]
+            windows = [(0.0, 6.0), (6.0, 15.84), (15.84, 21.84)]
+            script = {"post": {"slug": "scene-21-regression", "title": "Coverage"}, "scene_prompts": ["a", "b", "c"]}
+            cfg = {"video": {"shot_seconds": 2.8, "horizontal": {"w": 1920, "h": 1080}}}
+            recovered = (str(coverage), {"alt": None}, {"id": "pexels:coverage-21", "provider": "Pexels", "media_type": "video", "motion_score": 4.0}, ["ffff0000ffff0000"])
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history") as save_history,
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=recovered) as recover,
+            ):
+                covered = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    scene_assets, windows, script, cfg, "horizontal"
+                )
+                shots = generate_video._plan_shots(
+                    covered, windows, fps=25, cfg=cfg, total_frames=546,
+                )
+
+        recover.assert_called_once()
+        self.assertEqual(recover.call_args.args[0], 1)
+        save_history.assert_called_once()
+        self.assertEqual(Path(covered[1][1]["alt"]), coverage)
+        scene_two = [shot for shot in shots if shot["scene"] == 1]
+        self.assertEqual({Path(shot["asset"]) for shot in scene_two}, {primary, coverage})
+        self.assertAlmostEqual(
+            sum(shot["end"] - shot["start"] for shot in scene_two), 9.84, delta=0.05
+        )
+        for source in (left, primary, right, coverage):
+            intervals = sorted(
+                (shot["source_offset"], shot["source_offset"] + shot["frames"] / 25)
+                for shot in shots if Path(shot["asset"]) == source
+            )
+            for previous, current in zip(intervals, intervals[1:]):
+                self.assertLessEqual(previous[1], current[0] + 0.05)
+            if intervals:
+                self.assertLessEqual(intervals[-1][1], durations[source] + 0.05)
+        for shot in shots:
+            self.assertEqual(Path(shot["asset"]).suffix, ".mp4")
+
+    def test_short_scene_still_fails_gate_when_no_distinct_coverage_clip_exists(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            left = root / "left-donor.mp4"
+            primary = root / "scene-21-primary.mp4"
+            right = root / "right-donor.mp4"
+            for path in (left, primary, right):
+                path.touch()
+            durations = {left: 12.0, primary: 8.72, right: 12.0}
+            scene_assets = [(left, {}), (primary, {"scene_type": "EXPLAIN", "alt": None}), (right, {})]
+            windows = [(0.0, 6.0), (6.0, 15.84), (15.84, 21.84)]
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=None),
+            ):
+                covered = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    scene_assets, windows, {"post": {"slug": "x"}, "scene_prompts": []},
+                    {"video": {"horizontal": {"w": 1920, "h": 1080}}}, "horizontal",
+                )
+                with self.assertRaisesRegex(RuntimeError, "refusing to loop, freeze, or repeat footage"):
+                    generate_video._plan_shots(
+                        covered, windows, fps=25, cfg={"video": {"shot_seconds": 2.8}}, total_frames=546,
+                    )
+
+    def test_scenes_with_enough_unique_footage_do_not_fetch_coverage_clips(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            first = root / "first.mp4"
+            second = root / "second.mp4"
+            first.touch()
+            second.touch()
+            durations = {first: 8.0, second: 8.0}
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_recover_unique_real_footage") as recover,
+            ):
+                scene_assets = [(first, {}), (second, {})]
+                result = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    scene_assets, [(0.0, 6.0), (6.0, 12.0)], {"post": {}}, {"video": {}}, "horizontal",
+                )
+        recover.assert_not_called()
+        self.assertEqual([Path(asset) for asset, _meta in result], [first, second])
+
     def test_strict_clip_encoder_never_uses_stream_loop(self):
         with TemporaryDirectory() as temporary_dir:
             root = Path(temporary_dir)

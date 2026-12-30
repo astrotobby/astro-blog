@@ -3959,6 +3959,199 @@ def _motion_filter(kind, width, height, duration):
             f"crop={width}:{height}:x='{x}':y='{y}'")
 
 
+def _strict_scene_clip_candidates(asset, meta):
+    """Primary clip, validated alternate angle, and any distinct coverage clips."""
+    meta = meta or {}
+    candidates = [("primary", Path(asset))]
+    alternate = meta.get("alt")
+    if alternate:
+        candidates.append(("alternate", Path(alternate)))
+    for extra in meta.get("extra_moving_clips") or []:
+        if extra:
+            candidates.append(("coverage", Path(extra)))
+    return candidates
+
+
+def _strict_scene_unique_seconds(asset, meta, duration_cache=None):
+    """Total distinct real-footage seconds available to one strict scene."""
+    duration_cache = duration_cache if duration_cache is not None else {}
+    total = 0.0
+    seen = set()
+    for label, candidate in _strict_scene_clip_candidates(asset, meta):
+        candidate = Path(candidate)
+        key = str(candidate.resolve())
+        if key in seen or candidate.suffix.lower() != ".mp4":
+            continue
+        if label != "primary" and not candidate.is_file():
+            continue
+        seen.add(key)
+        duration = duration_cache.get(key)
+        if duration is None:
+            duration = ffprobe_duration(candidate)
+            duration_cache[key] = duration
+        if duration <= 0.25:
+            if label == "primary":
+                return 0.0
+            continue
+        total += duration
+    return total
+
+
+def _cover_short_strict_scenes_with_distinct_footage(
+    scene_assets, windows, script, cfg, variant, max_extra_clips=3
+):
+    """Give strict scenes that are still short after cut rebalancing another real shot.
+
+    Scene selection happens before narration timing is known, and a scene whose
+    alternate angle was rejected as a duplicate can be left with one clip that is
+    shorter than its final narration window. Boundary rebalancing can only move a
+    cut by a small tolerance, so such a scene used to reach the real-footage gate
+    and fail the render. Here, once the windows are known, each scene that is still
+    short after rebalancing receives additional distinct, motion-checked, globally
+    unique moving footage (the same recovery search used for duplicate scenes).
+    Nothing is looped, frozen, stretched, repeated, or replaced by a still.
+    """
+    if not _longform_motion_required() or len(scene_assets) != len(windows) or not windows:
+        return scene_assets
+
+    scene_assets = [(asset, meta if isinstance(meta, dict) else {}) for asset, meta in scene_assets]
+    max_shift = float((cfg or {}).get("video", {}).get("max_narration_cut_shift", 0.5))
+
+    def _short_scenes():
+        adjusted, cache = _rebalance_scene_windows_to_unique_footage(
+            scene_assets, windows, max_boundary_shift=max_shift
+        )
+        short = []
+        for index, ((asset, meta), (start, end)) in enumerate(zip(scene_assets, adjusted)):
+            needed = max(0.0, float(end) - float(start))
+            available = _strict_scene_unique_seconds(asset, meta, cache)
+            # Same 50ms tolerance as the strict real-footage gate.
+            if available + 0.05 < needed:
+                short.append((index, needed, available))
+        return short
+
+    short = _short_scenes()
+    if not short:
+        return scene_assets
+
+    size = ((cfg or {}).get("video") or {}).get(variant) or {}
+    target_w, target_h = int(size.get("w", 1920)), int(size.get("h", 1080))
+    post = (script or {}).get("post") or {}
+    post_slug = str(post.get("slug") or "longform")
+    prompts = list((script or {}).get("scene_prompts") or [])
+    context_title = " ".join(
+        str(value or "").strip()
+        for value in (post.get("title"), post.get("source_title"), post.get("description"))
+        if str(value or "").strip()
+    ) or post_slug
+
+    history = list(_load_footage_history())
+    known_ids = {str(item.get("id")) for item in history if item.get("id")}
+    # Include every clip already placed in this render, so a coverage clip can
+    # never repeat another scene's shot even if history was not yet persisted.
+    for index, (asset, meta) in enumerate(scene_assets):
+        for label, candidate in _strict_scene_clip_candidates(asset, meta):
+            candidate = Path(candidate)
+            if candidate.suffix.lower() != ".mp4" or not candidate.is_file():
+                continue
+            try:
+                hashes = _visual_hashes(candidate)
+            except Exception:
+                hashes = []
+            if hashes:
+                history.append(_history_record(
+                    f"render-scene:{index + 1}:{label}:{candidate.name}", "scene", hashes,
+                    slug=post_slug, variant=variant,
+                ))
+    used_clips = set(known_ids)
+    recent_ids = set(known_ids)
+    used_creators = set()
+    added_records = []
+
+    for _round in range(max_extra_clips):
+        if not short:
+            break
+        progressed = False
+        for index, needed, available in short:
+            asset, meta = scene_assets[index]
+            prompt = prompts[index] if index < len(prompts) else ""
+            recovered = None
+            for attempt in range(3):
+                try:
+                    recovered = _recover_unique_real_footage(
+                        index, prompt, target_w, target_h,
+                        f"{post_slug}-scene-{index}-coverage-{_round}-{attempt}",
+                        variant, used_clips, used_creators, recent_ids,
+                        context_title, history,
+                    )
+                except Exception as exc:
+                    log(
+                        f"scene {index + 1}: distinct coverage search failed "
+                        f"({type(exc).__name__}: {str(exc)[:140]})"
+                    )
+                    recovered = None
+                if not recovered:
+                    break
+                _path, _meta, source, _hashes = recovered
+                provider = str((source or {}).get("provider") or "").strip().casefold()
+                license_id = str((source or {}).get("license") or "").strip().casefold()
+                if provider == "wikimedia commons video" and license_id == "by":
+                    # CC BY clips need a per-clip credit that is written before
+                    # rendering; do not add one that could go uncredited.
+                    clip_id = str((source or {}).get("id") or "")
+                    if clip_id:
+                        used_clips.add(clip_id)
+                        recent_ids.add(clip_id)
+                    recovered = None
+                    continue
+                break
+            if not recovered:
+                log(
+                    f"scene {index + 1}: no additional distinct moving footage found to cover "
+                    f"{needed:.2f}s (have {available:.2f}s); strict gate remains in force"
+                )
+                continue
+
+            recovered_path, _meta, source, hashes = recovered
+            recovered_path = Path(recovered_path)
+            source = dict(source or {})
+            clip_id = str(source.get("id") or "")
+            meta = dict(meta)
+            if not meta.get("alt") or not Path(meta["alt"]).is_file():
+                meta["alt"] = recovered_path
+                meta["alt_source"] = source
+            else:
+                meta["extra_moving_clips"] = list(meta.get("extra_moving_clips") or []) + [recovered_path]
+            coverage = list(meta.get("coverage_sources") or [])
+            source["visual_hashes"] = list(hashes or [])
+            coverage.append(source)
+            meta["coverage_sources"] = coverage
+            scene_assets[index] = (asset, meta)
+            if clip_id:
+                used_clips.add(clip_id)
+                recent_ids.add(clip_id)
+            record = _history_record(
+                clip_id or f"coverage:{hashes[0] if hashes else recovered_path.name}",
+                source.get("provider") or "stock-footage",
+                list(hashes or []), slug=post_slug, variant=variant,
+            )
+            history.append(record)
+            added_records.append(record)
+            progressed = True
+            log(
+                f"scene {index + 1}: added distinct moving clip {clip_id or recovered_path.name} "
+                f"({source.get('provider')}) because {available:.2f}s of unique footage could not "
+                f"cover its {needed:.2f}s window; no source interval repeated"
+            )
+        if not progressed:
+            break
+        short = _short_scenes()
+
+    if added_records:
+        _save_footage_history(list(_load_footage_history()) + added_records)
+    return scene_assets
+
+
 def _rebalance_scene_windows_to_unique_footage(
     scene_assets, windows, max_boundary_shift=0.5
 ):
@@ -3980,10 +4173,7 @@ def _rebalance_scene_windows_to_unique_footage(
     duration_cache = {}
 
     for asset, meta in scene_assets:
-        candidates = [("primary", Path(asset))]
-        alternate = (meta or {}).get("alt")
-        if alternate:
-            candidates.append(("alternate", Path(alternate)))
+        candidates = _strict_scene_clip_candidates(asset, meta)
 
         total = 0.0
         primary_valid = False
@@ -4115,17 +4305,12 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
             # than requiring the primary stock clip to contain the whole scene.
             source_specs = []
             seen_paths = set()
-            for label, candidate_path in (
-                ("primary", asset_path),
-                ("alternate", Path(meta.get("alt")) if meta.get("alt") else None),
-            ):
-                if candidate_path is None:
-                    continue
+            for label, candidate_path in _strict_scene_clip_candidates(asset_path, meta):
                 candidate_path = Path(candidate_path)
                 key = str(candidate_path.resolve())
                 if key in seen_paths or candidate_path.suffix.lower() != ".mp4":
                     continue
-                if label == "alternate" and not candidate_path.is_file():
+                if label != "primary" and not candidate_path.is_file():
                     continue
                 duration = duration_cache.get(str(candidate_path.resolve()))
                 if duration is None:
@@ -5186,6 +5371,10 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     montage = OUT / f"montage_{name}.mp4"
     final_path = OUT / ("video_9x16.mp4" if name == "vertical" else "video_16x9.mp4")
     windows = scene_windows(word_timings, narration, len(scene_assets), total)
+    if _longform_motion_required():
+        scene_assets = _cover_short_strict_scenes_with_distinct_footage(
+            scene_assets, windows, script, cfg, name
+        )
     montage_started = time.monotonic()
     build_clip(scene_assets, windows, size, cfg["video"]["fps"], montage, cfg, total)
     log(f"Montage render completed in {time.monotonic() - montage_started:.1f}s")
