@@ -160,23 +160,23 @@ class LongformJobIdIsolationTests(unittest.TestCase):
 
 
 class LongformDurationGateTests(unittest.TestCase):
+    def test_exactly_five_minutes_passes(self):
+        self.assertEqual(longform_pipeline.validate_longform_duration(300), 300)
+
+    def test_under_five_minutes_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, r"300s \(5 minutes\) minimum required"):
+            longform_pipeline.validate_longform_duration(299.9)
+
     def test_exactly_ten_minutes_passes(self):
         self.assertEqual(longform_pipeline.validate_longform_duration(600), 600)
 
-    def test_under_ten_minutes_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, r"600s \(10 minutes\) minimum required"):
-            longform_pipeline.validate_longform_duration(599.9)
-
-    def test_exactly_fifteen_minutes_passes(self):
-        self.assertEqual(longform_pipeline.validate_longform_duration(900), 900)
-
-    def test_over_fifteen_minutes_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, r"900s \(15 minutes\) maximum allowed"):
-            longform_pipeline.validate_longform_duration(900.1)
+    def test_over_ten_minutes_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, r"600s \(10 minutes\) maximum allowed"):
+            longform_pipeline.validate_longform_duration(600.1)
 
 
 class PrivateQualityCheckPackageTests(unittest.TestCase):
-    def _payload(self, word_count=1500):
+    def _payload(self, word_count=1000):
         return {
             "channel": "astrotobby",
             "lead": {"title": "A verified story", "url": "https://apnews.com/example"},
@@ -200,29 +200,29 @@ class PrivateQualityCheckPackageTests(unittest.TestCase):
             lead, sources, package = longform_pipeline.load_private_quality_check_package(path, "astrotobby")
         self.assertEqual(lead["title"], "A verified story")
         self.assertEqual(len(sources), 3)
-        self.assertEqual(package["word_count"], 1500)
+        self.assertEqual(package["word_count"], 1000)
         self.assertEqual(package["model"], "manual source-grounded QA package")
         self.assertIsNone(package["promotion"])
 
     def test_private_qa_package_rejects_too_short_narration(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "qa.json"
-            path.write_text(json.dumps(self._payload(word_count=1499)), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "expected 1,500-2,200"):
+            path.write_text(json.dumps(self._payload(word_count=999)), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "expected 1,000-2,200"):
                 longform_pipeline.load_private_quality_check_package(path, "astrotobby")
 
     def test_private_qa_package_accepts_paragraph_formatted_narration(self):
         payload = self._payload()
         payload["package"]["narration"] = (
-            " ".join(["documented"] * 750)
+            " ".join(["documented"] * 500)
             + "\n\n"
-            + " ".join(["documented"] * 750)
+            + " ".join(["documented"] * 500)
         )
         with TemporaryDirectory() as folder:
             path = Path(folder) / "qa.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
             _, _, package = longform_pipeline.load_private_quality_check_package(path, "astrotobby")
-        self.assertEqual(package["word_count"], 1500)
+        self.assertEqual(package["word_count"], 1000)
         self.assertIn("\n\n", package["narration"])
 
     def test_private_qa_package_still_rejects_brand_names_in_narration(self):

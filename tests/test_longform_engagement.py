@@ -98,7 +98,7 @@ class LongformEngagementTests(unittest.TestCase):
     def test_under_length_manus_revision_gets_one_evidence_grounded_repair(self):
         import types
 
-        initial_short = " ".join(["fact"] * 1387)
+        initial_short = " ".join(["fact"] * 987)
         repaired = " ".join(["fact"] * 1650)
         class FakePool:
             def __init__(self):
@@ -137,7 +137,7 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(len(pool.calls), 2)
         self.assertIn(":length-repair:v1", pool.calls[1][1])
         self.assertIn("evidence_sufficient", pool.calls[1][4]["required"])
-        self.assertGreaterEqual(longform_pipeline.narration_word_count(result), 1500)
+        self.assertGreaterEqual(longform_pipeline.narration_word_count(result), longform_pipeline.MIN_LONGFORM_WORDS)
         self.assertLessEqual(longform_pipeline.narration_word_count(result), 2200)
 
     def test_under_length_manus_revision_rejects_topic_when_evidence_is_insufficient(self):
@@ -151,7 +151,7 @@ class LongformEngagementTests(unittest.TestCase):
             def _run_task(self, account_number, task_key, title, prompt, schema):
                 self.calls.append(task_key)
                 if len(self.calls) == 1:
-                    return {"narration": " ".join(["draft"] * 1387)}
+                    return {"narration": " ".join(["draft"] * 987)}
                 return {
                     "narration": "",
                     "evidence_sufficient": False,

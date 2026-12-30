@@ -26,7 +26,7 @@ The existing pipeline already provides reusable components:
 - `.github/workflows/blog-to-video.yml` runs on blog-content pushes and a periodic sweep.
 - `config.yaml` currently sets `script.target_seconds: 75`, so it is not a long-form configuration.
 - The YouTube uploader now supports explicit channel-specific refresh tokens and verifies the selected channel before uploading. The legacy generic token remains available only for older posts without an explicit channel profile.
-- `scripts/longform_pipeline.py` now discovers fresh source-backed topics, writes 1,900–2,500-word narration packages, renders a dedicated horizontal master, validates media duration/streams, verifies the target channel ID/title, and uploads privately with YouTube `publishAt` scheduling.
+- `scripts/longform_pipeline.py` now discovers fresh source-backed topics, writes 1,000–2,200-word narration packages, renders a dedicated horizontal master, validates media duration/streams, verifies the target channel ID/title, and uploads privately with YouTube `publishAt` scheduling.
 - The AI-GEMS workflow `.github/workflows/longform-youtube.yml` schedules four independent jobs and checks out this repository as its production-code dependency. It starts rendering ahead of each publication slot.
 - The existing blog workflow remains a separate short-form, post-driven path. It is not the long-form topic-discovery scheduler.
 
@@ -93,8 +93,8 @@ Astrotobby's configured source pool now includes CNN and BBC reporting discovere
 
 Create a long-form script mode separate from the current 75-second mode.
 
-- Current target: 2,050 spoken words; accepted range 1,900–2,500 words.
-- Final media gate: actual rendered duration >= 600 seconds, with both video and audio streams and at least 720p. The current render profile targets 1920x1080, 16:9.
+- Current target: 1,300 spoken words; accepted range 1,000–1,600 words.
+- Final media gate: actual rendered duration is 300–600 seconds (5–10 minutes), with both video and audio streams and at least 720p. The current render profile targets 1920x1080, 16:9.
 - Structure: cold open, context, chapters/sections, concrete examples, counterpoints or caveats, recap, and channel-specific CTA.
 - Avoid padding, repeated paragraphs, unsupported claims, and fabricated quotations.
 - Keep source URLs and claim-to-source notes in the script JSON.
@@ -117,7 +117,7 @@ The render should combine:
 LTX-2 should remain an optional enhancement for selected short segments. It must not be required to generate every shot or block a job when the external model service is unavailable.
 
 Before upload, probe the final file and validate:
-- duration >= 600 seconds;
+- duration between 300 and 600 seconds inclusive;
 - valid video and audio streams;
 - expected 16:9 dimensions and supported encoding;
 - non-zero file size and successful full render;
@@ -184,7 +184,7 @@ The existing blog-triggered workflow remains on its legacy single-channel creden
 1. **Inventory and configuration — complete:** channel titles, owner-account mapping, and channel IDs are configured.
 2. **Credential inventory — complete:** AI-GEMS has the required channel-specific refresh-token names and OAuth client aliases; values were not read or printed.
 3. **Source discovery — implemented:** CNN, BBC, Valuetainment, and both owner-supplied YouTube source channels are configured for Astrotobby; the AI/technology source pool remains separate for Digital Nomad.
-4. **Pipeline and media gate — implemented, tests passing:** source corroboration, 1,900–2,500-word narration, 16:9 rendering, and the 600-second audio/video media check are in place.
+4. **Pipeline and media gate — implemented, tests passing:** source corroboration, 1,000-word minimum narration, 16:9 rendering, and the 300–600-second audio/video media check are in place.
 5. **Scheduler — implemented but gated:** four pre-render cron slots are configured in AI-GEMS. Set `LONGFORM_LIVE_ENABLED=true` only after the first successful dry run.
 6. **Next validation:** manually dispatch one dry run per channel, confirm actual render duration and channel identity, then run a scheduled-private upload test.
 7. **Controlled launch:** enable cron publishing and monitor each of the four independent jobs.

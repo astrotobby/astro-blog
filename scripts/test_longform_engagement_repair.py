@@ -19,8 +19,8 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         }]
 
     def test_second_source_grounded_repair_can_recover_a_near_minimum_candidate(self):
-        first_edit = narration_with_words(1400)
-        first_repair = narration_with_words(1468)
+        first_edit = narration_with_words(900)
+        first_repair = narration_with_words(968)
         accepted_repair = narration_with_words(1600)
         with (
             patch.object(
@@ -42,16 +42,16 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         self.assertEqual(longform_pipeline.narration_word_count(narration), 1600)
         self.assertEqual(generate.call_count, 3)
         self.assertIn("SECOND ATTEMPT", generate.call_args_list[2].args[0])
-        self.assertIn("CURRENT CANDIDATE (1468 words)", generate.call_args_list[2].args[0])
+        self.assertIn("CURRENT CANDIDATE (968 words)", generate.call_args_list[2].args[0])
 
     def test_near_minimum_repair_gets_a_source_grounded_continuation(self):
         with (
             patch.object(
                 longform_pipeline, "_generate_text",
                 side_effect=[
-                    narration_with_words(1400),
-                    narration_with_words(1468),
-                    narration_with_words(1499),
+                    narration_with_words(900),
+                    narration_with_words(968),
+                    narration_with_words(999),
                     narration_with_words(120),
                 ],
             ) as generate,
@@ -66,8 +66,8 @@ class LongformNarrativeRepairTests(unittest.TestCase):
                 "test-system",
             )
 
-        self.assertEqual(count, 1619)
-        self.assertEqual(longform_pipeline.narration_word_count(narration), 1619)
+        self.assertEqual(count, 1119)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1119)
         self.assertEqual(generate.call_count, 4)
         self.assertIn("Return only the additional spoken narration", generate.call_args_list[3].args[0])
         self.assertIn("VERIFIED SOURCE BUNDLE", generate.call_args_list[3].args[0])
@@ -77,16 +77,16 @@ class LongformNarrativeRepairTests(unittest.TestCase):
             patch.object(
                 longform_pipeline, "_generate_text",
                 side_effect=[
-                    narration_with_words(1400),
-                    narration_with_words(1468),
-                    narration_with_words(1499),
+                    narration_with_words(900),
+                    narration_with_words(968),
+                    narration_with_words(999),
                     "",
                     "",
                 ],
             ),
             patch.object(longform_pipeline, "env", return_value=""),
         ):
-            with self.assertRaisesRegex(RuntimeError, "repair chain produced 1499 words"):
+            with self.assertRaisesRegex(RuntimeError, "repair chain produced 999 words"):
                 longform_pipeline.improve_narrative_engagement(
                     "previous narration",
                     "A verified story",
@@ -107,17 +107,17 @@ class LongformNarrativeRepairTests(unittest.TestCase):
             patch.object(
                 longform_pipeline, "_generate_with_freellmapi",
                 side_effect=[
-                    narration_with_words(1484),
-                    narration_with_words(1405),
-                    narration_with_words(1405),
+                    narration_with_words(984),
+                    narration_with_words(905),
+                    narration_with_words(905),
                 ],
             ) as free_provider,
             patch.object(
                 longform_pipeline, "_generate_text",
                 side_effect=[
-                    narration_with_words(1400),
-                    narration_with_words(1405),
-                    narration_with_words(1405),
+                    narration_with_words(900),
+                    narration_with_words(905),
+                    narration_with_words(905),
                     narration_with_words(56),
                 ],
             ) as generate,
@@ -137,20 +137,20 @@ class LongformNarrativeRepairTests(unittest.TestCase):
         )
         self.assertGreaterEqual(count, longform_pipeline.MIN_LONGFORM_WORDS)
         self.assertLessEqual(count, longform_pipeline.MAX_LONGFORM_WORDS)
-        self.assertEqual(count, 1540)
-        self.assertEqual(longform_pipeline.narration_word_count(narration), 1540)
-        self.assertIn("CURRENT CANDIDATE (1484 words)", generate.call_args_list[2].args[0])
-        self.assertIn("CURRENT COMPLETE NARRATION (1484 words)", generate.call_args_list[3].args[0])
-        self.assertNotIn("CURRENT COMPLETE NARRATION (1405 words)", generate.call_args_list[3].args[0])
+        self.assertEqual(count, 1040)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1040)
+        self.assertIn("CURRENT CANDIDATE (984 words)", generate.call_args_list[2].args[0])
+        self.assertIn("CURRENT COMPLETE NARRATION (984 words)", generate.call_args_list[3].args[0])
+        self.assertNotIn("CURRENT COMPLETE NARRATION (905 words)", generate.call_args_list[3].args[0])
 
     def test_undersized_continuation_is_retried_from_the_combined_candidate(self):
         with (
             patch.object(
                 longform_pipeline, "_generate_text",
                 side_effect=[
-                    narration_with_words(1400),
-                    narration_with_words(1468),
-                    narration_with_words(1461),
+                    narration_with_words(900),
+                    narration_with_words(968),
+                    narration_with_words(961),
                     narration_with_words(20),
                     narration_with_words(80),
                 ],
@@ -167,10 +167,10 @@ class LongformNarrativeRepairTests(unittest.TestCase):
             )
 
         self.assertEqual(generate.call_count, 5)
-        self.assertEqual(count, 1568)
-        self.assertEqual(longform_pipeline.narration_word_count(narration), 1568)
+        self.assertEqual(count, 1068)
+        self.assertEqual(longform_pipeline.narration_word_count(narration), 1068)
         self.assertIn("continuation", generate.call_args_list[4].args[0].lower())
-        self.assertIn("CURRENT COMPLETE NARRATION (1488 words)", generate.call_args_list[4].args[0])
+        self.assertIn("CURRENT COMPLETE NARRATION (988 words)", generate.call_args_list[4].args[0])
 
 
 if __name__ == "__main__":

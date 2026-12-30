@@ -16,14 +16,14 @@ channel_niche:
   - workflow automation
   - practical technology tutorials
 video_format:
-  minimum_duration_seconds: 600
-  maximum_duration_seconds: 900
-  target_duration_seconds: 720
+  minimum_duration_seconds: 300
+  maximum_duration_seconds: 600
+  target_duration_seconds: 480
   target_story_movements: 5
   hook_max_seconds: 20
   rehook_interval_seconds: 45
   title_max_characters: 95
-  narration_words_min: 1500
+  narration_words_min: 1000
   narration_words_max: 2200
   story_arc:
     - immediate surprising but sourced consequence
