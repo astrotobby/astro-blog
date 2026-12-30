@@ -155,6 +155,38 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
             self.assertIsNone(timings)
             self.assertTrue(Path(audio).is_file())
 
+    def test_environment_requirement_forces_clone_even_when_config_disables_it(self):
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = {
+                "voice": {
+                    "provider": "edge",
+                    "name": "en-US-AndrewNeural",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": False,
+                    "clone_required": False,
+                    "channel": "digital_nomad",
+                    "kokoro": {"enabled": False},
+                    "voicestudio": {"enabled": False},
+                },
+                "video": {"require_male_voice": True},
+            }
+            env_map = {
+                "REQUIRE_CLONED_VOICE": "true",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_2": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_3": "",
+            }
+            with (
+                patch.dict(os.environ, env_map, clear=False),
+                patch.object(generate_video, "OUT", tmp_path),
+                patch.object(voice_clone, "synthesize", return_value=None),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing stock-voice fallback"):
+                    generate_video.make_voice("Required owner clone test.", cfg)
+
     def test_make_voice_refuses_edge_when_clone_is_required(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
