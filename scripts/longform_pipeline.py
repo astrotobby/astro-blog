@@ -279,7 +279,9 @@ def configure_reliable_longform_render(cfg, channel=None):
         voice["clone_required"] = True
         voice["provider"] = "chatterbox"
         voice["clone"] = True
-    voice["name"] = "owner-cloned-voice"
+    # Chatterbox ignores this Edge compatibility label when voice.clone is true;
+    # the configured clone reference remains the only production speaker identity.
+    voice["name"] = "en-US-AndrewNeural"
     voice.setdefault("kokoro", {})["enabled"] = False
     voice.setdefault("voicestudio", {})["enabled"] = False
     cfg.setdefault("video", {})["require_male_voice"] = True
