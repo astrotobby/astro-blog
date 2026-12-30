@@ -167,16 +167,30 @@ def has_voice_reference(cfg: dict | None = None, channel: str | None = None) -> 
     return False
 
 
-def resolve_narrator_mode(channel: str | None = None, cfg: dict | None = None) -> tuple[str, str]:
-    """Resolve effective narrator mode: ('voice_clone' | 'edge', reason).
+def clone_only_required(cfg: dict | None = None) -> bool:
+    """Return True when production must use the owner's cloned voice exclusively."""
+    env_value = (env("REQUIRE_CLONED_VOICE") or "").strip().lower()
+    configured = bool(_voice_cfg(cfg).get("clone_required"))
+    return configured or env_value in {"1", "true", "yes", "on"}
 
-    Precedence:
-      1. Per-channel env NARRATOR_<CHANNEL> (e.g. NARRATOR_ASTROTOBBY, NARRATOR_DIGITAL_NOMAD)
-      2. Global env NARRATOR ('voice_clone', 'edge', or 'auto')
-      3. 'auto': enable 'voice_clone' automatically when a voice reference secret
-         or file is present; otherwise stay on 'edge'.
-    """
+
+def voice_reference_fingerprint(cfg: dict | None = None, channel: str | None = None) -> str:
+    """Return a short non-secret SHA-256 fingerprint of the selected reference."""
+    encoded = _get_b64_secret(channel)
+    if encoded:
+        raw = base64.b64decode(encoded)
+    else:
+        path = _get_reference_path(cfg, channel)
+        if path is None:
+            return ""
+        raw = path.read_bytes()
+    return hashlib.sha256(raw).hexdigest()[:20]
+
+
+def resolve_narrator_mode(channel: str | None = None, cfg: dict | None = None) -> tuple[str, str]:
+    """Resolve the narrator mode while enforcing clone-only production when requested."""
     suffix = _channel_suffix(channel)
+    required = clone_only_required(cfg)
     explicit = ""
     source = ""
     if suffix:
@@ -190,14 +204,28 @@ def resolve_narrator_mode(channel: str | None = None, cfg: dict | None = None) -
             explicit = val
             source = "NARRATOR"
 
-    if explicit in {"edge", "edge-tts", "stock"}:
+    if explicit in {"edge", "edge-tts", "stock", "gtts", "kokoro", "voicestudio"}:
+        if required:
+            raise RuntimeError(
+                f"Clone-only narration is required; {source} selects a non-cloned provider."
+            )
         return "edge", f"{source}={explicit}"
     if explicit in {"voice_clone", "clone", "chatterbox"}:
+        if required and not has_voice_reference(cfg, channel):
+            label = suffix or "selected channel"
+            raise RuntimeError(
+                f"Clone-only narration is required, but no owner voice reference is configured for {label}."
+            )
         return "voice_clone", f"{source}={explicit}"
-    # 'auto' or unset: activate automatically when a reference is configured.
+
     if has_voice_reference(cfg, channel):
-        return "voice_clone", "auto (voice reference configured)"
-    return "edge", "auto (no voice reference configured)"
+        return "voice_clone", "owner voice reference configured"
+    if required:
+        label = suffix or "selected channel"
+        raise RuntimeError(
+            f"Clone-only narration is required, but no owner voice reference is configured for {label}."
+        )
+    return "edge", "optional clone mode: no voice reference configured"
 
 
 def _chatterbox_python() -> Path | None:
@@ -281,23 +309,24 @@ def synthesize(
     cfg: dict | None = None,
     channel: str | None = None,
 ) -> Path | None:
-    """Synthesize narration in the owner's cloned voice using Chatterbox.
-
-    Returns Path to the generated WAV on success, or None on any failure so the
-    caller can fall back cleanly to Edge TTS (en-US-AndrewNeural).
-    """
+    """Synthesize with the owner's Chatterbox clone, failing closed when required."""
+    required = clone_only_required(cfg)
     if not (text or "").strip():
+        if required:
+            raise RuntimeError("Clone-only narration is required, but narration text is empty.")
         _log("empty narration text; skipping voice clone")
         return None
 
     python_bin = _chatterbox_python()
     if python_bin is None:
-        _log("Chatterbox runtime not installed (.venv-chatterbox missing); falling back to Edge TTS")
+        message = "Chatterbox runtime not installed (.venv-chatterbox missing)"
+        if required:
+            raise RuntimeError(f"{message}; clone-only narration is required.")
+        _log(f"{message}; optional clone attempt skipped")
         return None
 
     voice_cfg = _voice_cfg(cfg)
     cb_cfg = resolve_chatterbox_settings(cfg)
-
     channel = channel or voice_cfg.get("channel") or env("LONGFORM_CHANNEL") or None
     out_wav = Path(out_path).with_suffix(".wav")
     out_wav.unlink(missing_ok=True)
@@ -310,9 +339,17 @@ def synthesize(
             pass
         ref_wav = _prepare_reference_wav(cfg, channel, work_dir)
         if ref_wav is None:
-            _log("no voice reference configured or readable; falling back to Edge TTS")
+            message = "no owner voice-clone reference configured or readable"
+            if required:
+                raise RuntimeError(f"{message}; refusing every stock or generic voice fallback.")
+            _log(f"{message}; optional clone attempt skipped")
             return None
 
+        fingerprint = voice_reference_fingerprint(cfg, channel)
+        _log(
+            f"OWNER_VOICE_CLONE provider=chatterbox model={cb_cfg['model']} "
+            f"channel={_channel_suffix(channel) or 'default'} fingerprint=sha256:{fingerprint}"
+        )
         text_file = work_dir / "narration.txt"
         text_file.write_text(text, encoding="utf-8")
 
@@ -354,13 +391,21 @@ def synthesize(
                 if line.strip():
                     _common_log(line.strip())
         if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 2048:
-            _log(f"Chatterbox failed (rc={proc.returncode}); falling back to Edge TTS")
             out_wav.unlink(missing_ok=True)
+            message = f"Chatterbox failed or produced invalid audio (rc={proc.returncode})"
+            if required:
+                raise RuntimeError(f"{message}; refusing every stock or generic voice fallback.")
+            _log(message)
             return None
         return out_wav
     except Exception as exc:
-        _log(f"Chatterbox error ({type(exc).__name__}: {str(exc)[:200]}); falling back to Edge TTS")
         out_wav.unlink(missing_ok=True)
+        if required:
+            raise RuntimeError(
+                f"Chatterbox clone synthesis failed; clone-only production is required: "
+                f"{type(exc).__name__}: {str(exc)[:180]}"
+            ) from exc
+        _log(f"Chatterbox error ({type(exc).__name__}: {str(exc)[:200]}); optional clone attempt failed")
         return None
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

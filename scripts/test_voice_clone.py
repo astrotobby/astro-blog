@@ -40,6 +40,34 @@ class NarratorModeResolutionTests(unittest.TestCase):
             mode, _reason = voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
         self.assertEqual(mode, "edge")
 
+    def test_clone_only_mode_rejects_missing_reference(self):
+        env_map = self._clean_env()
+        env_map["REQUIRE_CLONED_VOICE"] = "true"
+        with patch.dict(os.environ, env_map, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "no owner voice reference"):
+                voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
+
+    def test_clone_only_mode_rejects_explicit_edge_override(self):
+        env_map = self._clean_env()
+        env_map["REQUIRE_CLONED_VOICE"] = "true"
+        env_map["NARRATOR_ASTROTOBBY"] = "edge"
+        env_map["VOICE_CLONE_REF_B64_ASTROTOBBY_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
+        with patch.dict(os.environ, env_map, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "non-cloned provider"):
+                voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
+
+    def test_voice_reference_fingerprint_is_short_and_non_secret(self):
+        import hashlib
+
+        payload = b"private cloned voice reference audio" * 80
+        env_map = self._clean_env()
+        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(payload).decode("ascii")
+        with patch.dict(os.environ, env_map, clear=False):
+            fingerprint = voice_clone.voice_reference_fingerprint({}, "digital_nomad")
+        self.assertEqual(fingerprint, hashlib.sha256(payload).hexdigest()[:20])
+        self.assertEqual(len(fingerprint), 20)
+        self.assertNotIn(base64.b64encode(payload).decode("ascii"), fingerprint)
+
     def test_auto_activates_voice_clone_when_b64_secret_present(self):
         env_map = self._clean_env()
         env_map["VOICE_CLONE_REF_B64"] = base64.b64encode(b"x" * 2048).decode("ascii")
@@ -71,6 +99,18 @@ class NarratorModeResolutionTests(unittest.TestCase):
         self.assertEqual(out["voice"]["name"], "en-US-AndrewNeural")
         self.assertEqual(out["voice"]["channel"], "digital_nomad")
         self.assertTrue(out["video"]["require_male_voice"])
+
+    def test_configure_reliable_longform_render_requires_clone_when_enabled(self):
+        env_map = self._clean_env()
+        env_map["REQUIRE_CLONED_VOICE"] = "true"
+        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
+        cfg = {"voice": {}, "video": {}, "influencer": {}}
+        with patch.dict(os.environ, env_map, clear=False):
+            out = longform_pipeline.configure_reliable_longform_render(cfg, channel="digital_nomad")
+        self.assertEqual(out["voice"]["provider"], "chatterbox")
+        self.assertTrue(out["voice"]["clone"])
+        self.assertTrue(out["voice"]["clone_required"])
+        self.assertEqual(out["voice"]["channel"], "digital_nomad")
 
 
 class ChunkingTests(unittest.TestCase):
@@ -126,6 +166,65 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
             self.assertEqual(duration, 14.2)
             self.assertIsNone(timings)
             self.assertTrue(Path(audio).is_file())
+
+    def test_environment_requirement_forces_clone_even_when_config_disables_it(self):
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = {
+                "voice": {
+                    "provider": "edge",
+                    "name": "en-US-AndrewNeural",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": False,
+                    "clone_required": False,
+                    "channel": "digital_nomad",
+                    "kokoro": {"enabled": False},
+                    "voicestudio": {"enabled": False},
+                },
+                "video": {"require_male_voice": True},
+            }
+            env_map = {
+                "REQUIRE_CLONED_VOICE": "true",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_2": "",
+                "VOICE_CLONE_REF_B64_DIGITAL_NOMAD_3": "",
+            }
+            with (
+                patch.dict(os.environ, env_map, clear=False),
+                patch.object(generate_video, "OUT", tmp_path),
+                patch.object(voice_clone, "synthesize", return_value=None),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing stock-voice fallback"):
+                    generate_video.make_voice("Required owner clone test.", cfg)
+
+    def test_make_voice_refuses_edge_when_clone_is_required(self):
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = {
+                "voice": {
+                    "provider": "chatterbox",
+                    "name": "owner-cloned-voice",
+                    "rate": "+0%",
+                    "pitch": "+0Hz",
+                    "clone": True,
+                    "clone_required": True,
+                    "channel": "astrotobby",
+                    "kokoro": {"enabled": False},
+                    "voicestudio": {"enabled": False},
+                },
+                "video": {"require_male_voice": True},
+            }
+            async def forbidden_edge(*_args, **_kwargs):
+                raise AssertionError("Edge TTS must never be called when clone-only mode is enabled")
+            with (
+                patch.object(generate_video, "OUT", tmp_path),
+                patch.object(voice_clone, "synthesize", return_value=None),
+                patch.object(generate_video, "_tts", new=forbidden_edge),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refusing stock-voice fallback"):
+                    generate_video.make_voice("Clone-only narration test.", cfg)
 
     def test_make_voice_falls_back_to_edge_when_chatterbox_fails(self):
         with TemporaryDirectory() as tmp:

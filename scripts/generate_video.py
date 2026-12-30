@@ -687,14 +687,15 @@ def _voicestudio_voice(narration, voice_cfg, tag=""):
 
 
 def make_voice(narration, cfg, tag=""):
-    """Return (audio_path, duration, native_word_timings_or_None, provider).
-
-    Keep ElevenLabs first because its timestamped synthesis response aligns the
-    generated audio directly. NVIDIA Magpie is the next cloud option and returns
-    word offsets from the same synthesis call. Local VoiceStudio/Kokoro and the
-    edge/gTTS fallbacks remain available when those providers are not configured.
-    """
+    """Return narration audio and timings, enforcing the owner clone when required."""
     voice_cfg = cfg["voice"]
+    from voice_clone import clone_only_required
+
+    clone_required = clone_only_required(cfg) or bool(voice_cfg.get("clone_required"))
+    if clone_required:
+        voice_cfg["provider"] = "chatterbox"
+        voice_cfg["clone"] = True
+        voice_cfg["clone_required"] = True
     male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
     clone_enabled = bool(voice_cfg.get("clone"))
     if male_voice_required:
@@ -732,7 +733,8 @@ def make_voice(narration, cfg, tag=""):
     # existing voice providers continue unchanged.
     nvidia_result = None
     if (
-        not male_voice_required
+        not clone_required
+        and not male_voice_required
         and os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
         and os.environ.get("NVIDIA_API_KEY", "").strip()
     ):
@@ -755,11 +757,11 @@ def make_voice(narration, cfg, tag=""):
     # VoiceStudio is intentionally behind cloud providers. It is loopback-only by
     # default, so it is useful for a local desktop render but not reachable from
     # a standard GitHub-hosted runner.
-    local_voice = None if male_voice_required else _voicestudio_voice(narration, voice_cfg, tag)
+    local_voice = None if (male_voice_required or clone_required) else _voicestudio_voice(narration, voice_cfg, tag)
     if local_voice:
         return local_voice[0], local_voice[1], None, "voicestudio"
 
-    if not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
+    if not clone_required and not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
         # Free, no-quota neural voice; captions are aligned from the actual audio.
         try:
             from tts_kokoro import synthesize as kokoro_synthesize
