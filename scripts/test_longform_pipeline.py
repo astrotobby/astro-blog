@@ -321,7 +321,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertLessEqual(len(compacted), pipeline.manus_pool.MAX_MANUS_PROMPT_CHARS)
 
     def test_openrouter_is_accepted_when_manus_pool_is_exhausted(self):
-        narration = " ".join(["supported"] * 1500)
+        narration = " ".join(["supported"] * 1000)
         response = json.dumps({
             "title": "A source-grounded technology story",
             "description": "A short, accurate report.",
@@ -931,7 +931,7 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.addCleanup(self.review_patcher.stop)
 
     def test_short_first_draft_appends_sourced_continuation_and_keeps_minimum(self):
-        first_narration = " ".join(["verified"] * 1000)
+        first_narration = " ".join(["verified"] * 999)
         extra_narration = " ".join(["additional"] * 550)
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -956,7 +956,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1550)
+        self.assertEqual(package["word_count"], 1549)
         self.assertTrue(package["narration"].startswith("verified verified"))
         self.assertTrue(package["narration"].endswith("additional"))
         self.assertEqual(generate.call_count, 2)
@@ -965,10 +965,10 @@ class CreatePackageLengthTests(unittest.TestCase):
         self.assertIn("SOURCE BUNDLE:", continuation_prompt)
         self.assertIn("Publisher: Example Publisher", continuation_prompt)
         self.assertIn("Primary report about the event", continuation_prompt)
-        self.assertIn("Write at least 700 additional spoken words", continuation_prompt)
+        self.assertIn("Write at least 500 additional spoken words", continuation_prompt)
 
     def test_oversized_sourced_continuation_is_trimmed_at_sentence_boundary(self):
-        first_narration = " ".join(["verified"] * 1000)
+        first_narration = " ".join(["verified"] * 999)
         extra_narration = "additional facts are supported. " * 400
         first_response = json.dumps({
             "title": "Verified technology story",
@@ -1000,9 +1000,9 @@ class CreatePackageLengthTests(unittest.TestCase):
 
 
     def test_short_continuation_gets_one_bounded_sourced_top_up(self):
-        first_narration = " ".join(["verified"] * 1000)
-        first_continuation = " ".join(["additional"] * 50)
-        second_continuation = " ".join(["contextual"] * 500)
+        first_narration = " ".join(["verified"] * 950)
+        first_continuation = " ".join(["additional"] * 20)
+        second_continuation = " ".join(["contextual"] * 30)
         first_response = json.dumps({
             "title": "Verified technology story",
             "description": "A sourced long-form report.",
@@ -1029,16 +1029,16 @@ class CreatePackageLengthTests(unittest.TestCase):
                     [source],
                 )
 
-        self.assertEqual(package["word_count"], 1550)
+        self.assertEqual(package["word_count"], 1000)
         self.assertEqual(generate.call_count, 3)
         top_up_prompt = generate.call_args_list[2].args[0]
-        self.assertIn("Write at least 700 additional spoken words", top_up_prompt)
+        self.assertIn("Write at least 350 additional spoken words", top_up_prompt)
         self.assertIn("EXISTING NARRATION:", top_up_prompt)
         self.assertIn("additional", top_up_prompt)
         self.assertIn("SOURCE BUNDLE:", top_up_prompt)
 
     def test_integrity_repair_cannot_drop_the_packaged_script_below_the_word_gate(self):
-        narration = " ".join(["supported"] * 1500)
+        narration = " ".join(["supported"] * 1000)
         response = json.dumps({
             "title": "A source-grounded technology story",
             "description": "A short, accurate report.",
@@ -1060,12 +1060,12 @@ class CreatePackageLengthTests(unittest.TestCase):
             patch.object(pipeline, "_generate_text", return_value=response),
             patch.object(
                 pipeline, "repair_narration_integrity",
-                return_value=" ".join(["short"] * 1400),
+                return_value=" ".join(["short"] * 999),
             ),
         ):
             with self.assertRaisesRegex(
                 pipeline.NarrativeQualityGateError,
-                "Narration continuity repair produced 1400 words",
+                "Narration continuity repair produced 999 words",
             ):
                 pipeline.create_package(
                     "digital_nomad",
@@ -1074,7 +1074,7 @@ class CreatePackageLengthTests(unittest.TestCase):
                 )
 
     def test_final_package_rechecks_the_word_gate_after_brand_stripping(self):
-        narration = " ".join(["supported"] * 1500)
+        narration = " ".join(["supported"] * 1000)
         response = json.dumps({
             "title": "A source-grounded technology story",
             "description": "A short, accurate report.",
@@ -1098,7 +1098,7 @@ class CreatePackageLengthTests(unittest.TestCase):
             if pipeline.narration_word_count(cleaned) >= pipeline.MIN_LONGFORM_WORDS:
                 narration_strips["count"] += 1
                 if narration_strips["count"] >= 2:
-                    return " ".join(cleaned.split()[:1490])
+                    return " ".join(cleaned.split()[:990])
             return cleaned
 
         with (
