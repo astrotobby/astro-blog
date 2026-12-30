@@ -1,244 +1,322 @@
-"""Free in-runner voice cloning with OpenVoice v2 (MIT) + MeloTTS.
+"""Free in-runner voice cloning with Chatterbox-Turbo (Resemble AI, MIT).
 
-synthesize(text, out_path, cfg) -> out_path on success, else None (caller falls
-back to edge-tts so the pipeline NEVER breaks over voice cloning).
+synthesize(text, out_path, cfg, channel=None) -> out_path on success, else None
+(caller falls back to Edge TTS en-US-AndrewNeural so publishing NEVER breaks).
 
-Pipeline: MeloTTS speaks the text in a base voice, then OpenVoice's tone-color
-converter recolours it to the target voice. The target voice "fingerprint" (speaker embedding) is extracted ONCE from the configured
-reference video or audio source and cached in .pipeline/private_voice under a reference-specific key.
-The production config enables cloning only after the owner has supplied and authorized the reference.
+Privacy: both astro-blog and AI-GEMS are public repositories, so the owner's
+voice recording is NEVER committed in plaintext. At runtime the reference clip
+is provided via an encrypted GitHub Actions repository secret
+(VOICE_CLONE_REF_B64, or split VOICE_CLONE_REF_B64_1 + VOICE_CLONE_REF_B64_2,
+or per-channel VOICE_CLONE_REF_B64_<CHANNEL>) or a private local path
+(VOICE_CLONE_REFERENCE_PATH), decoded into a temporary private directory, and
+deleted immediately after synthesis.
 """
-import glob
+from __future__ import annotations
+
+import base64
 import hashlib
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from common import env
+from common import OUT, ROOT, env, log as _common_log
 
-# Imports of heavy libs happen INSIDE functions so importing this module is safe
-# even when OpenVoice/MeloTTS aren't installed.
-
-ROOT = Path(__file__).resolve().parents[1]
-CKPT = str(ROOT / "checkpoints_v2")
-
-
-def _log(m):
-    print(f"[voice-clone] {m}", file=sys.stderr, flush=True)
-
-
-def _state_dir():
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    # Voice samples and speaker embeddings are sensitive; keep them outside the
-    # generic pipeline cache and remove them at the end of each CI job.
-    d = os.path.join(here, ".pipeline", "private_voice")
-    os.makedirs(d, exist_ok=True)
-    return d
+CHATTERBOX_DEFAULTS = {
+    "model": "turbo",
+    "max_chars": 240,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "repetition_penalty": 1.2,
+    "timeout": 2400,
+}
 
 
-def _voice_cfg(cfg):
-    return ((cfg or {}).get("voice") or {})
+def _log(msg: str) -> None:
+    print(f"[voice-clone] {msg}", file=sys.stderr, flush=True)
 
 
-def _reference_key(cfg):
+def _voice_cfg(cfg: dict | None) -> dict:
+    return (cfg or {}).get("voice") or {}
+
+
+def _channel_suffix(channel: str | None) -> str:
+    if not channel:
+        return ""
+    cleaned = "".join(ch if ch.isalnum() else "_" for ch in str(channel).strip().upper())
+    return cleaned.strip("_")
+
+
+def _reference_key(cfg: dict | None) -> str:
+    """Stable hash key for the configured reference source (never logs secrets)."""
     voice = _voice_cfg(cfg)
-    ref = env("VOICE_REFERENCE_URL") or voice.get("reference_url") or voice.get("reference_path")
+    ref = (
+        env("VOICE_CLONE_REFERENCE_PATH")
+        or env("VOICE_REFERENCE_URL")
+        or voice.get("reference_url")
+        or voice.get("reference_path")
+    )
+    if not ref and (env("VOICE_CLONE_REF_B64") or env("VOICE_CLONE_REF_B64_1")):
+        ref = "env:VOICE_CLONE_REF_B64"
     return hashlib.sha256(str(ref or "legacy").encode("utf-8")).hexdigest()[:16]
 
 
-def _download_reference_video(destination, reference):
-    """Download a single reference video/audio source without logging credentials."""
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and destination.stat().st_size > 2048:
-        return destination
-    if not reference:
-        return None
-    try:
-        if str(reference).startswith(("http://", "https://")) and ("youtube.com" in reference or "youtu.be" in reference):
-            import yt_dlp
-            template = str(destination.with_suffix(".%(ext)s"))
-            opts = {
-                "format": "bestaudio[ext=m4a]/bestaudio/best",
-                "outtmpl": template,
-                "noplaylist": True,
-                "quiet": True,
-                "no_warnings": True,
-                "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "wav",
-                                    "preferredquality": "192"}],
-            }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([reference])
-            generated = destination.with_suffix(".wav")
-            return generated if generated.exists() else None
-        if str(reference).startswith(("http://", "https://")):
-            import requests
-            response = requests.get(reference, timeout=120, stream=True)
-            response.raise_for_status()
-            with destination.open("wb") as handle:
-                for chunk in response.iter_content(chunk_size=1024 * 128):
-                    if chunk:
-                        handle.write(chunk)
-            return destination
-        path = Path(reference).expanduser()
-        if path.exists():
-            shutil.copy2(path, destination)
-            return destination
-    except Exception as exc:  # noqa
-        _log(f"reference download failed: {exc}")
+def _get_b64_secret(channel: str | None = None) -> str:
+    """Return raw base64 reference audio from env secrets without logging it."""
+    channel = channel or (env("LONGFORM_CHANNEL") or "").strip() or None
+    suffix = _channel_suffix(channel)
+    if suffix:
+        per_ch = (env(f"VOICE_CLONE_REF_B64_{suffix}") or "").strip()
+        if per_ch:
+            return per_ch
+        p1 = (env(f"VOICE_CLONE_REF_B64_{suffix}_1") or "").strip()
+        p2 = (env(f"VOICE_CLONE_REF_B64_{suffix}_2") or "").strip()
+        if p1 or p2:
+            return p1 + p2
+    global_b64 = (env("VOICE_CLONE_REF_B64") or "").strip()
+    if global_b64:
+        return global_b64
+    part1 = (env("VOICE_CLONE_REF_B64_1") or "").strip()
+    part2 = (env("VOICE_CLONE_REF_B64_2") or "").strip()
+    if part1 or part2:
+        return part1 + part2
+    return ""
+
+
+def _get_reference_path(cfg: dict | None = None, channel: str | None = None) -> Path | None:
+    """Return an existing local reference audio file path if configured."""
+    suffix = _channel_suffix(channel)
+    candidates: list[str] = []
+    if suffix:
+        ch_path = (env(f"VOICE_CLONE_REFERENCE_PATH_{suffix}") or "").strip()
+        if ch_path:
+            candidates.append(ch_path)
+    env_path = (env("VOICE_CLONE_REFERENCE_PATH") or "").strip()
+    if env_path:
+        candidates.append(env_path)
+    cfg_path = str(_voice_cfg(cfg).get("reference_path") or "").strip()
+    if cfg_path:
+        candidates.append(cfg_path)
+    for raw in candidates:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = ROOT / p
+        if p.is_file() and p.stat().st_size > 1024:
+            return p
     return None
 
 
-def _download_samples(dest, cfg):
-    """Materialize the configured reference source into a local sample directory."""
-    os.makedirs(dest, exist_ok=True)
-    voice = _voice_cfg(cfg)
-    reference = env("VOICE_REFERENCE_URL") or voice.get("reference_url") or voice.get("reference_path")
-    if reference:
-        target = os.path.join(dest, "reference_source")
-        downloaded = _download_reference_video(target, reference)
-        if downloaded:
-            return dest
-        _log("configured voice reference could not be downloaded")
-    # A Drive folder may still be used only when explicitly configured by the owner.
-    folder_id = voice.get("reference_folder_id")
-    if folder_id:
+def has_voice_reference(cfg: dict | None = None, channel: str | None = None) -> bool:
+    """Return True when a voice-clone reference secret or local file is available."""
+    if _get_b64_secret(channel):
+        return True
+    if _get_reference_path(cfg, channel) is not None:
+        return True
+    return False
+
+
+def resolve_narrator_mode(channel: str | None = None, cfg: dict | None = None) -> tuple[str, str]:
+    """Resolve effective narrator mode: ('voice_clone' | 'edge', reason).
+
+    Precedence:
+      1. Per-channel env NARRATOR_<CHANNEL> (e.g. NARRATOR_ASTROTOBBY, NARRATOR_DIGITAL_NOMAD)
+      2. Global env NARRATOR ('voice_clone', 'edge', or 'auto')
+      3. 'auto': enable 'voice_clone' automatically when a voice reference secret
+         or file is present; otherwise stay on 'edge'.
+    """
+    suffix = _channel_suffix(channel)
+    explicit = ""
+    source = ""
+    if suffix:
+        val = (env(f"NARRATOR_{suffix}") or "").strip().lower()
+        if val:
+            explicit = val
+            source = f"NARRATOR_{suffix}"
+    if not explicit:
+        val = (env("NARRATOR") or "").strip().lower()
+        if val:
+            explicit = val
+            source = "NARRATOR"
+
+    if explicit in {"edge", "edge-tts", "stock"}:
+        return "edge", f"{source}={explicit}"
+    if explicit in {"voice_clone", "clone", "chatterbox"}:
+        return "voice_clone", f"{source}={explicit}"
+    # 'auto' or unset: activate automatically when a reference is configured.
+    if has_voice_reference(cfg, channel):
+        return "voice_clone", "auto (voice reference configured)"
+    return "edge", "auto (no voice reference configured)"
+
+
+def _chatterbox_python() -> Path | None:
+    custom = (env("CHATTERBOX_PYTHON") or "").strip()
+    candidates: list[Path] = [Path(custom)] if custom else []
+    candidates += [
+        ROOT / ".venv-chatterbox" / "bin" / "python",
+        ROOT / ".venv-chatterbox" / "Scripts" / "python.exe",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    if importlib.util.find_spec("chatterbox") is not None:
+        return Path(sys.executable)
+    return None
+
+
+def _prepare_reference_wav(
+    cfg: dict | None,
+    channel: str | None,
+    work_dir: Path,
+) -> Path | None:
+    """Materialize a clean 24 kHz mono PCM16 WAV reference in work_dir."""
+    source_file: Path | None = None
+    b64_payload = _get_b64_secret(channel)
+    if b64_payload:
         try:
-            import gdown
-            gdown.download_folder(
-                f"https://drive.google.com/drive/folders/{folder_id}",
-                output=dest, quiet=False, use_cookies=False)
-        except Exception as exc:  # noqa
-            _log(f"sample folder download failed: {exc}")
-    return dest
-
-
-def _reference_wavs(sample_dir):
-    """Transcode every reference clip to clean mono WAV files."""
-    clips = sorted(glob.glob(os.path.join(sample_dir, "*")))
-    clips = [c for c in clips if os.path.isfile(c)
-             and not os.path.basename(c).startswith("_c")]
-    wavs = []
-    for i, c in enumerate(clips):
-        w = os.path.join(sample_dir, f"_c{i}.wav")
-        r = subprocess.run(["ffmpeg", "-y", "-i", c, "-ar", "22050", "-ac", "1", w],
-                           capture_output=True, text=True)
-        if r.returncode == 0 and os.path.exists(w) and os.path.getsize(w) > 2048:
-            wavs.append(w)
-    return wavs
-
-
-def _enhance(src, dst):
-    """Make the clone sharp, loud and active: high-pass the rumble, punchy
-    compression, a presence/treble lift, then EBU loudness normalisation so it's
-    consistently loud. Falls back to a plain copy if ffmpeg errors."""
-    chain = ("highpass=f=85,"
-             "acompressor=threshold=-20dB:ratio=4:attack=5:release=120,"
-             "treble=g=4:f=3000,"
-             "loudnorm=I=-13:TP=-1.0:LRA=11")
-    r = subprocess.run(["ffmpeg", "-y", "-i", src, "-af", chain, "-ar", "44100", dst],
-                       capture_output=True, text=True)
-    if r.returncode != 0 or not os.path.exists(dst):
-        import shutil
-        shutil.copy(src, dst)
-
-
-def _get_converter(device):
-    from openvoice.api import ToneColorConverter
-    conv = ToneColorConverter(f"{CKPT}/converter/config.json", device=device)
-    conv.load_ckpt(f"{CKPT}/converter/checkpoint.pth")
-    return conv
-
-
-def _target_se(device, converter, cfg):
-    """Load or build the target embedding for the configured reference source."""
-    import torch
-    se_path = os.path.join(_state_dir(), f"voice_se_{_reference_key(cfg)}.pth")
-    if os.path.exists(se_path):
+            raw_bytes = base64.b64decode("".join(b64_payload.split()), validate=True)
+        except Exception as exc:
+            _log(f"invalid base64 in VOICE_CLONE_REF_B64 ({type(exc).__name__})")
+            return None
+        if len(raw_bytes) < 1024:
+            _log("VOICE_CLONE_REF_B64 decoded to fewer than 1024 bytes; ignoring")
+            return None
+        source_file = work_dir / "ref_decoded.bin"
+        source_file.write_bytes(raw_bytes)
         try:
-            return torch.load(se_path, map_location=device)
-        except Exception:  # noqa
+            os.chmod(source_file, 0o600)
+        except OSError:
             pass
-    samples = _download_samples(os.path.join(_state_dir(), "voice_samples"), cfg)
-    wavs = _reference_wavs(samples)
-    if not wavs:
-        _log("no usable reference clips")
+    else:
+        source_file = _get_reference_path(cfg, channel)
+        if source_file is None:
+            return None
+
+    ref_wav = work_dir / "ref_24k_mono.wav"
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        if source_file.suffix.lower() == ".wav":
+            shutil.copyfile(source_file, ref_wav)
+            return ref_wav
+        _log("ffmpeg not found; cannot decode non-WAV voice reference")
         return None
-    _log(f"extracting voice embedding from {len(wavs)} clip(s)")
-    se = converter.extract_se(wavs, se_save_path=None)
-    try:
-        torch.save(se, se_path)
-    except Exception:  # noqa
-        pass
-    return se
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(source_file),
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-c:a",
+            "pcm_s16le",
+            str(ref_wav),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0 or not ref_wav.is_file() or ref_wav.stat().st_size < 2048:
+        _log(f"ffmpeg failed to normalize voice reference (rc={proc.returncode})")
+        return None
+    return ref_wav
 
 
-def synthesize(text, out_path, cfg=None):
+def synthesize(
+    text: str,
+    out_path: str | Path,
+    cfg: dict | None = None,
+    channel: str | None = None,
+) -> Path | None:
+    """Synthesize narration in the owner's cloned voice using Chatterbox-Turbo.
+
+    Returns Path to the generated WAV on success, or None on any failure so the
+    caller can fall back cleanly to Edge TTS (en-US-AndrewNeural).
+    """
+    if not (text or "").strip():
+        _log("empty narration text; skipping voice clone")
+        return None
+
+    python_bin = _chatterbox_python()
+    if python_bin is None:
+        _log("Chatterbox runtime not installed (.venv-chatterbox missing); falling back to Edge TTS")
+        return None
+
+    voice_cfg = _voice_cfg(cfg)
+    cb_cfg = dict(CHATTERBOX_DEFAULTS)
+    cb_cfg.update(voice_cfg.get("chatterbox") or {})
+
+    channel = channel or voice_cfg.get("channel") or env("LONGFORM_CHANNEL") or None
+    out_wav = Path(out_path).with_suffix(".wav")
+    out_wav.unlink(missing_ok=True)
+
+    work_dir = Path(tempfile.mkdtemp(prefix="private_voice_clone_"))
     try:
-        import torch
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        converter = _get_converter(device)
-        tgt_se = _target_se(device, converter, cfg)
-        if tgt_se is None:
-            _log("no target speaker embedding -> fallback")
+        try:
+            os.chmod(work_dir, 0o700)
+        except OSError:
+            pass
+        ref_wav = _prepare_reference_wav(cfg, channel, work_dir)
+        if ref_wav is None:
+            _log("no voice reference configured or readable; falling back to Edge TTS")
             return None
-        # Use MeloTTS's neutral English base speaker. OpenVoice's converter
-        # transfers tone colour from the authorized reference; selecting a
-        # neutral base avoids baking an American or British accent into the
-        # phoneme/prosody pass before conversion.
-        from melo.api import TTS
-        voice_cfg = _voice_cfg(cfg)
-        speed = float(voice_cfg.get("clone_speed", 1.0))
-        base_speaker = str(voice_cfg.get("clone_base_speaker", "EN-Default"))
-        tts = TTS(language="EN", device=device)
-        spk2id = tts.hps.data.spk2id   # HParams: supports [] and 'in', not .get()
-        if base_speaker not in spk2id:
-            raise RuntimeError(
-                f"requested clone base speaker {base_speaker!r} is unavailable; "
-                "refusing to substitute an unintended accent"
-            )
-        spk_id = spk2id[base_speaker]
-        base_wav = os.path.join(_state_dir(), "_base.wav")
-        tts.tts_to_file(text, spk_id, base_wav, speed=speed)
-        # Recolour to the target voice using the matching neutral base embedding.
-        # The explicit mapping prevents the previous hard-coded EN-US embedding.
-        base_embedding_names = {
-            "EN-Default": "en-default.pth",
-            "EN-US": "en-us.pth",
-            "EN-BR": "en-br.pth",
-            "EN_INDIA": "en-india.pth",
-            "EN-AU": "en-au.pth",
-        }
-        embedding_name = base_embedding_names.get(base_speaker)
-        if not embedding_name:
-            raise RuntimeError(f"no base embedding is configured for {base_speaker!r}")
-        embedding_path = os.path.join(CKPT, "base_speakers", "ses", embedding_name)
-        if not os.path.exists(embedding_path):
-            raise RuntimeError(f"base speaker embedding is missing: {embedding_path}")
-        src_se = torch.load(embedding_path, map_location=device)
-        raw = os.path.join(_state_dir(), "_clone_raw.wav")
-        converter.convert(audio_src_path=base_wav, src_se=src_se, tgt_se=tgt_se,
-                          output_path=raw, message="@AstroTobby")
-        if not (os.path.exists(raw) and os.path.getsize(raw) > 1024):
+
+        text_file = work_dir / "narration.txt"
+        text_file.write_text(text, encoding="utf-8")
+
+        threads = str(env("CHATTERBOX_CPU_THREADS") or cb_cfg.get("threads") or "0")
+        cmd = [
+            str(python_bin),
+            str(ROOT / "scripts" / "chatterbox_cli.py"),
+            str(text_file),
+            str(ref_wav),
+            str(out_wav),
+            "--model",
+            str(cb_cfg["model"]),
+            "--max-chars",
+            str(int(cb_cfg["max_chars"])),
+            "--temperature",
+            str(float(cb_cfg["temperature"])),
+            "--top-p",
+            str(float(cb_cfg["top_p"])),
+            "--repetition-penalty",
+            str(float(cb_cfg["repetition_penalty"])),
+            "--threads",
+            threads,
+        ]
+        _log(f"Starting Chatterbox ({cb_cfg['model']}) synthesis for {len(text.split())} words...")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=int(cb_cfg["timeout"]),
+        )
+        if proc.stderr:
+            for line in proc.stderr.strip().splitlines()[-8:]:
+                if line.strip():
+                    _common_log(line.strip())
+        if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 2048:
+            _log(f"Chatterbox failed (rc={proc.returncode}); falling back to Edge TTS")
+            out_wav.unlink(missing_ok=True)
             return None
-        _enhance(raw, out_path)   # sharp, loud, active
-        if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
-            _log(f"cloned voice -> {out_path}")
-            return out_path
+        return out_wav
+    except Exception as exc:
+        _log(f"Chatterbox error ({type(exc).__name__}: {str(exc)[:200]}); falling back to Edge TTS")
+        out_wav.unlink(missing_ok=True)
         return None
-    except Exception as e:  # noqa
-        _log(f"clone failed ({e}); caller will fall back to edge-tts")
-        return None
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
     from common import load_config
 
-    txt = sys.argv[1] if len(sys.argv) > 1 else \
-        "Here's what nobody tells you about AI agents in 2026. This is my cloned voice."
-    out = sys.argv[2] if len(sys.argv) > 2 else "cloned_sample.wav"
-    r = synthesize(txt, out, load_config())
-    print("RESULT:", r or "FAILED")
-    sys.exit(0 if r else 1)
+    if len(sys.argv) < 3:
+        print("usage: voice_clone.py <text> <out.wav>", file=sys.stderr)
+        sys.exit(2)
+    result = synthesize(sys.argv[1], sys.argv[2], load_config())
+    sys.exit(0 if result else 1)

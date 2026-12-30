@@ -682,10 +682,11 @@ def make_voice(narration, cfg, tag=""):
     """
     voice_cfg = cfg["voice"]
     male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
+    clone_enabled = bool(voice_cfg.get("clone"))
     if male_voice_required:
-        voice_cfg["provider"] = "edge"
+        if not clone_enabled:
+            voice_cfg["provider"] = "edge"
         voice_cfg["name"] = "en-US-AndrewNeural"
-        voice_cfg["clone"] = False
         voice_cfg.setdefault("kokoro", {})["enabled"] = False
         voice_cfg.setdefault("voicestudio", {})["enabled"] = False
     if (
@@ -766,30 +767,29 @@ def _make_voice_fallback(narration, cfg, tag=""):
     male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
     if male_voice_required:
         voice_cfg["name"] = "en-US-AndrewNeural"
-        voice_cfg["clone"] = False
-    if voice_cfg.get("clone") and not male_voice_required:
+    if voice_cfg.get("clone"):
         clone_out = OUT / f"voiceover{tag}.wav"
         clone_out.unlink(missing_ok=True)
         try:
             from voice_clone import synthesize
-            result = synthesize(narration, str(clone_out), cfg)
+            result = synthesize(narration, str(clone_out), cfg, channel=voice_cfg.get("channel"))
             if result and clone_out.exists() and clone_out.stat().st_size > 1024:
                 duration = ffprobe_duration(clone_out)
                 if duration > 0.25:
-                    log(f"authorized cloned voiceover {duration:.1f}s -> {clone_out.name}")
-                    return clone_out, duration, None, "clone"
-            if voice_cfg.get("clone_required", True):
+                    log(f"Chatterbox cloned voiceover {duration:.1f}s -> {clone_out.name}")
+                    return clone_out, duration, None, "chatterbox"
+            if voice_cfg.get("clone_required", False):
                 raise RuntimeError(
                     "cloned voice synthesis did not produce valid audio; "
                     "refusing to use a different accent"
                 )
-            log("voice clone unavailable; falling back to configured TTS voice")
+            log("voice clone unavailable; falling back to Edge TTS (en-US-AndrewNeural)")
         except Exception as exc:  # noqa
-            if voice_cfg.get("clone_required", True):
+            if voice_cfg.get("clone_required", False):
                 raise RuntimeError(
                     f"cloned voice synthesis failed; refusing stock-voice fallback: {exc}"
                 ) from exc
-            log(f"voice clone failed ({exc}); falling back to configured TTS voice")
+            log(f"voice clone failed ({exc}); falling back to Edge TTS (en-US-AndrewNeural)")
 
     out = OUT / f"voiceover{tag}.mp3"
     out.unlink(missing_ok=True)
