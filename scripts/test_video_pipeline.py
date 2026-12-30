@@ -3980,6 +3980,176 @@ class NoLoopRealFootageTests(unittest.TestCase):
             self.assertGreaterEqual(len(calls), 3)
             self.assertTrue(all("-stream_loop" not in call for call in calls))
 
+    def _assert_strict_shots_fit_sources(self, shots, durations, fps=25):
+        consumed = {}
+        for shot in shots:
+            source = Path(shot["asset"])
+            seconds = shot["frames"] / fps
+            offset = float(shot["source_offset"])
+            previous = consumed.get(source, 0.0)
+            self.assertGreaterEqual(offset + 1e-9, previous)
+            self.assertLessEqual(offset + seconds, durations[source] + 0.05)
+            consumed[source] = offset + seconds
+
+    def test_frame_rounded_shot_cannot_overrun_source_after_planner_accepts_window(self):
+        """Run 52753238158: planner accepted scene 13, then shot 43 exceeded its clip.
+
+        Production fps=25 and shot_seconds=2.8. A 5.54s window that starts at 79.48s
+        encodes as 69+70 frames. The 5.50s primary clip is within the 50ms window
+        slack, but the second shot's planned 2.77s offset plus 70 frames needs 5.57s.
+        """
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene-13-primary.mp4"
+            primary.touch()
+            durations = {primary: 5.50}
+            windows = [(79.48, 85.02)]
+            cfg = {"video": {"shot_seconds": 2.8, "fps": 25}}
+            total_frames = int(round(85.02 * 25))
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "refusing to loop, freeze, or repeat footage|refusing to loop or replay footage"
+                ):
+                    generate_video._plan_shots(
+                        [(primary, {"scene_type": "EXPLAIN"})],
+                        windows,
+                        fps=25,
+                        cfg=cfg,
+                        total_frames=total_frames,
+                    )
+
+    def test_quantized_short_scene_gets_coverage_before_shot_43_encoder_gate(self):
+        """Coverage must treat frame-rounded encoder duration as the real footage need."""
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene-13-primary.mp4"
+            coverage = root / "scene-13-coverage.mp4"
+            primary.touch()
+            coverage.touch()
+            durations = {primary: 5.50, coverage: 4.00}
+            windows = [(79.48, 85.02)]
+            script = {
+                "post": {"slug": "shot-43-regression", "title": "Coverage"},
+                "scene_prompts": ["person using smartphone app"],
+            }
+            cfg = {"video": {"shot_seconds": 2.8, "fps": 25, "horizontal": {"w": 1920, "h": 1080}}}
+            recovered = (
+                str(coverage),
+                {"alt": None},
+                {
+                    "id": "pexels:coverage-13",
+                    "provider": "Pexels",
+                    "media_type": "video",
+                    "motion_score": 4.0,
+                },
+                ["ffff0000ffff0000"],
+            )
+            total_frames = int(round(85.02 * 25))
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history") as save_history,
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=recovered) as recover,
+            ):
+                covered = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    [(primary, {"scene_type": "EXPLAIN", "alt": None})],
+                    windows, script, cfg, "horizontal",
+                )
+                shots = generate_video._plan_shots(
+                    covered, windows, fps=25, cfg=cfg, total_frames=total_frames,
+                )
+
+        recover.assert_called()
+        save_history.assert_called()
+        self.assertEqual(Path(covered[0][1]["alt"]), coverage)
+        self.assertEqual({Path(shot["asset"]) for shot in shots}, {primary, coverage})
+        self._assert_strict_shots_fit_sources(shots, durations)
+        self.assertEqual(sum(shot["frames"] for shot in shots), total_frames - int(round(79.48 * 25)))
+
+    def test_quantized_short_scene_still_fails_closed_without_coverage_footage(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            primary = root / "scene-13-primary.mp4"
+            primary.touch()
+            durations = {primary: 5.50}
+            windows = [(79.48, 85.02)]
+            cfg = {"video": {"shot_seconds": 2.8, "fps": 25, "horizontal": {"w": 1920, "h": 1080}}}
+
+            with (
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(
+                    generate_video, "ffprobe_duration",
+                    side_effect=lambda path: durations.get(Path(path), 0.0),
+                ),
+                patch.object(generate_video, "_load_footage_history", return_value=[]),
+                patch.object(generate_video, "_save_footage_history"),
+                patch.object(generate_video, "_visual_hashes", return_value=["0f0f0f0f0f0f0f0f"]),
+                patch.object(generate_video, "_recover_unique_real_footage", return_value=None),
+            ):
+                covered = generate_video._cover_short_strict_scenes_with_distinct_footage(
+                    [(primary, {"scene_type": "EXPLAIN", "alt": None})],
+                    windows, {"post": {"slug": "x"}, "scene_prompts": []}, cfg, "horizontal",
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "refusing to loop, freeze, or repeat footage|refusing to loop or replay footage"
+                ):
+                    generate_video._plan_shots(
+                        covered, windows, fps=25, cfg=cfg, total_frames=int(round(85.02 * 25)),
+                    )
+
+    def test_aligned_source_offsets_keep_encoder_gate_from_overrunning_a_rounded_shot(self):
+        with TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            source = root / "unique-stock-clip.mp4"
+            output = root / "master.mp4"
+            source.touch()
+            calls = []
+
+            def record_run(command, **kwargs):
+                calls.append([str(value) for value in command])
+
+            with (
+                patch.object(generate_video, "OUT", root),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "ffprobe_duration", return_value=5.56),
+                patch.object(generate_video, "run", side_effect=record_run),
+            ):
+                generate_video.build_clip(
+                    [(source, {"scene_type": "EXPLAIN"})],
+                    [(79.48, 85.02)],
+                    {"w": 1920, "h": 1080},
+                    25,
+                    output,
+                    cfg={"video": {"shot_seconds": 2.8, "fps": 25}},
+                    total_duration=85.02,
+                )
+
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertTrue(all("-stream_loop" not in call for call in calls))
+            offsets = []
+            frames = []
+            for call in calls:
+                if "-ss" in call and "-frames:v" in call:
+                    offsets.append(float(call[call.index("-ss") + 1]))
+                    frames.append(int(call[call.index("-frames:v") + 1]))
+            self.assertEqual(len(offsets), 2)
+            self.assertAlmostEqual(offsets[0], 0.0, places=3)
+            self.assertAlmostEqual(offsets[1], frames[0] / 25, places=3)
+            self.assertLessEqual(offsets[1] + frames[1] / 25, 5.56 + 0.05)
+
 class CoverageSourceManifestTests(unittest.TestCase):
     """Late coverage clips must be credited and included in the final visual gate."""
 
@@ -4021,6 +4191,7 @@ class CoverageSourceManifestTests(unittest.TestCase):
         self.alternate = self._source("alternate", fingerprint=self.fingerprints[1])
         self.first = self._source("first-coverage", "Coverr", self.fingerprints[2])
         self.second = self._source("second-coverage", "Pixabay", self.fingerprints[3])
+        self.third = self._source("third-coverage", "Pexels", self.fingerprints[4])
         self.cfg = {
             "video": {
                 "shot_seconds": 2.8,
@@ -4054,7 +4225,7 @@ class CoverageSourceManifestTests(unittest.TestCase):
             "make_voice": lambda *a, **k: (self.root / "voice.wav", self.duration, [{"word": "Traffic"}], "edge-tts"),
             "word_timings_valid": lambda *a, **k: True,
             "master_voice": lambda voice, tag: voice,
-            "scene_windows": lambda *a, **k: [(0.0, self.duration)],
+            "scene_windows": lambda words, narration, count, total_duration: [(0.0, float(total_duration))],
             "ffprobe_duration": lambda path: 2.0,
             "_load_footage_history": lambda: [],
             "build_clip": plan_only,
@@ -4178,18 +4349,23 @@ class CoverageSourceManifestTests(unittest.TestCase):
                 self.duration = 6.0
                 self._queue(2, self.first)
                 self._queue(3, self.second)
+                self._queue(4, self.third)
                 job = self._run_job(channel)
                 self.assertEqual(job["status"], "dry_run_complete")
-                self.assertEqual(job["stock_sources"][:-1], [self.primary, self.first, self.second])
+                self.assertEqual(
+                    job["stock_sources"][:-1],
+                    [self.primary, self.first, self.second, self.third],
+                )
                 self.assertEqual(job["package"]["description"].count("Videos by Coverr: https://coverr.co/"), 1)
-                self.assertEqual(job["visual_audit"]["asset_count"], 3)
+                self.assertEqual(job["visual_audit"]["asset_count"], 4)
 
     def test_longform_job_includes_coverage_added_after_existing_alternate(self):
         self._queue(2, self.first)
+        self._queue(3, self.second)
         job = self._run_job(with_alternate=True)
-        self.assertEqual(job["stock_sources"][:-1], [self.primary, self.alternate, self.first])
+        self.assertEqual(job["stock_sources"][:-1], [self.primary, self.alternate, self.first, self.second])
         self.assertIn("Videos by Coverr: https://coverr.co/", job["package"]["description"])
-        self.assertEqual(job["visual_audit"]["asset_count"], 3)
+        self.assertEqual(job["visual_audit"]["asset_count"], 4)
 
     def test_longform_job_rejects_repeated_or_invalid_coverage(self):
         same_id = copy.deepcopy(self.first)
@@ -4206,22 +4382,22 @@ class CoverageSourceManifestTests(unittest.TestCase):
             (missing, "no stable ID or visual fingerprint"),
             (still, "Motion-quality gate"),
         ]
-        self.duration = 4.0
+        self.duration = 3.0
         for with_alternate in (False, True):
             for source, error in cases:
                 with self.subTest(with_alternate=with_alternate, error=error):
                     self.recovered = []
                     self._queue(2, source)
                     if with_alternate:
-                        # Two 2-second clips need no coverage for 4 seconds.
-                        self.duration = 6.0
+                        # Two 2-second clips plus the 0.8s production tail still need coverage.
+                        self.duration = 5.0
                     else:
-                        self.duration = 4.0
+                        self.duration = 3.0
                     with self.assertRaisesRegex(RuntimeError, error):
                         self._run_job(with_alternate=with_alternate)
 
     def test_no_coverage_preserves_existing_manifest_and_credits(self):
-        self.duration = 2.0
+        self.duration = 1.2
         original = [copy.deepcopy(self.primary)]
         self.assertIs(generate_video._merge_coverage_sources(
             original, [(self.paths[0], {})]
