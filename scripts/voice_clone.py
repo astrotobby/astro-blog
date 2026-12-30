@@ -303,6 +303,51 @@ def _prepare_reference_wav(
     return ref_wav
 
 
+def _resume_enabled() -> bool:
+    import voice_resume
+
+    return voice_resume.enabled()
+
+
+def _run_voice_process(cmd: list[str], timeout: int, child_env: dict | None = None):
+    """Stream progress to Actions logs instead of hiding it until synthesis ends."""
+    import collections
+    import threading
+
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        bufsize=1, env=child_env,
+    )
+    tail = collections.deque(maxlen=40)
+
+    def pump():
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            tail.append(line)
+            if line.strip().startswith("[chatterbox]"):
+                _common_log(line.strip())
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        reader.join(timeout=5)
+        raise RuntimeError(
+            f"Chatterbox synthesis exceeded {timeout}s; completed chunks remain cached for retry"
+        )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    reader.join(timeout=5)
+    if proc.stdout is not None:
+        proc.stdout.close()
+    return subprocess.CompletedProcess(cmd, proc.returncode, "", "")
+
+
 def synthesize(
     text: str,
     out_path: str | Path,
@@ -380,12 +425,49 @@ def synthesize(
             threads,
         ]
         _log(f"Starting Chatterbox ({cb_cfg['model']}) synthesis for {len(text.split())} words...")
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=int(cb_cfg["timeout"]),
-        )
+        import voice_parallel
+
+        if voice_parallel.enabled():
+            manifest = voice_parallel.ensure(text, cfg, channel)
+            child_env = dict(os.environ)
+            child_env.pop("CHATTERBOX_GITHUB_TOKEN", None)
+            child_env.update({
+                "CHATTERBOX_CHUNK_CACHE": str(voice_parallel.cache_dir()),
+                "CHATTERBOX_CACHE_VOICE_ID": manifest["fingerprint"],
+                "CHATTERBOX_CACHE_ONLY": "true",
+                "CHATTERBOX_SHARD_COUNT": "",
+                "CHATTERBOX_SHARD_INDEX": "0",
+            })
+            _log(
+                f"VOICE_PARALLEL_ASSEMBLING chunks={len(manifest['chunks'])} "
+                f"fingerprint=sha256:{manifest['fingerprint']}"
+            )
+            proc = _run_voice_process(cmd, 300, child_env)
+        elif _resume_enabled():
+            import voice_resume
+
+            manifest = voice_resume.ensure(text, cfg, channel)
+            child_env = dict(os.environ)
+            child_env.pop("CHATTERBOX_GITHUB_TOKEN", None)
+            child_env.update({
+                "CHATTERBOX_CHUNK_CACHE": str(voice_resume.cache_dir()),
+                "CHATTERBOX_CACHE_VOICE_ID": manifest["fingerprint"],
+                "CHATTERBOX_CACHE_ONLY": "true",
+                "CHATTERBOX_SHARD_COUNT": "",
+                "CHATTERBOX_SHARD_INDEX": "0",
+            })
+            proc = _run_voice_process(cmd, 300, child_env)
+        elif os.environ.get("CHATTERBOX_CHUNK_CACHE", "").strip():
+            child_env = dict(os.environ)
+            child_env["CHATTERBOX_CACHE_VOICE_ID"] = fingerprint
+            proc = _run_voice_process(cmd, int(cb_cfg["timeout"]), child_env)
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=int(cb_cfg["timeout"]),
+            )
         if proc.stderr:
             for line in proc.stderr.strip().splitlines()[-8:]:
                 if line.strip():

@@ -5734,6 +5734,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     script=build_render_script(key,lead,sources,package,cfg,channel=channel)
     write_json(f"out/longform_{key}.json",script)
     job["status"]="rendering"; save_ledger(ledger,dry_run)
+    if os.environ.get("CHATTERBOX_PARALLEL_ENABLED", "").strip().lower() == "true":
+        from voice_parallel import prefetch
+        prefetch(script["narration"], cfg, channel)
+    else:
+        import voice_resume
+        if voice_resume.production():
+            voice_resume.prefetch(script["narration"], cfg, channel, dry_run=dry_run)
     assets,stock_sources=renderer.fetch_scene_assets(script,cfg,"horizontal")
     assets,stock_sources=apply_longform_motion_graphics(
         script,cfg,assets,stock_sources,channel,key
@@ -5847,6 +5854,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if dry_run:
         job["status"]="dry_run_complete"; job["dry_run"]={"media":media,"channel":identity,"publish_at":target.isoformat()}
         save_ledger(ledger,True); return job
+    quota = production_quota_status(channel, slot)
+    if quota is not None and not quota["allowed"]:
+        mark_job_failed(
+            channel, slot, target_date, dry_run,
+            RuntimeError("quota exceeded: " + quota["reason"]),
+        )
+        return load_ledger()["jobs"][key]
     job["status"]="uploading"; job["upload_started_at"]=datetime.now(timezone.utc).isoformat()
     save_ledger(ledger)
     def persist_uploaded_video(record):
@@ -5897,6 +5911,80 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     return job
 
 
+def production_quota_status(channel, slot):
+    """Enforce the shared quota even when the calling workflow's shell check is broken."""
+    if not (
+        os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+        and os.environ.get("GITHUB_REPOSITORY") == "astrotobby/AI-GEMS"
+        and os.environ.get("GITHUB_WORKFLOW") == "Daily long-form YouTube"
+    ):
+        return None
+    workspace = os.environ.get("GITHUB_WORKSPACE", "")
+    script_dir = Path(workspace) / ".github" / "scripts"
+    if not workspace or not (script_dir / "youtube_quota.py").is_file():
+        raise RuntimeError("YouTube quota checker is unavailable; refusing to render or upload")
+    code = (
+        "import json,sys; "
+        "sys.path.insert(0,sys.argv[1]); "
+        "from youtube_quota import slot_allowed,defer_until_iso; "
+        "allowed,reason=slot_allowed('longform',sys.argv[2],sys.argv[3]); "
+        "print(json.dumps({'allowed':bool(allowed),'reason':str(reason),'defer_until':defer_until_iso()}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(script_dir), channel, slot],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode:
+        raise RuntimeError(
+            f"YouTube quota checker failed (rc={proc.returncode}); refusing to render or upload"
+        )
+    try:
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        if not isinstance(result["allowed"], bool):
+            raise ValueError("allowed is not boolean")
+        return result
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("YouTube quota checker returned an invalid result; refusing to render or upload") from exc
+
+
+def defer_for_quota_if_needed(args):
+    if args.dry_run or args.quality_check_only:
+        return False
+    result = production_quota_status(args.channel, args.slot)
+    if result is None:
+        return False
+    log(f"LONGFORM_QUOTA_CHECK allowed={result['allowed']} {result['reason']}")
+    if result["allowed"]:
+        return False
+    allow_past = os.environ.get("LONGFORM_ALLOW_PAST_SLOT", "").strip().lower() == "true"
+    target = publish_time(args.channel, args.slot, args.target_date, allow_past=allow_past)
+    key = make_job_id(args.channel, args.slot, target)
+    ledger = load_ledger()
+    jobs = ledger.setdefault("jobs", {})
+    job = jobs.get(key)
+    if job and (
+        job.get("status") in {"scheduled", "published", "quality_check_private", "uploading"}
+        or any(job.get(field) for field in ("video_id", "upload_started_at", "url"))
+    ):
+        # Leave existing publications and ambiguous uploads to the existing guards.
+        return False
+    if job is None:
+        job = {"job_id": key, "channel": args.channel, "slot": args.slot,
+               "publish_at": target.isoformat(), "attempt_count": 0}
+        jobs[key] = job
+    job.update({
+        "status": "quota_deferred",
+        "quota_deferred": True,
+        "quota_defer_until": result["defer_until"],
+        "quota_reason": result["reason"],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    ledger["_active_job_id"] = key
+    save_ledger(ledger, False)
+    log(f"Long-form slot {key} deferred for quota; no upload was attempted.")
+    return True
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--channel",required=True,choices=sorted(CHANNELS))
@@ -5908,6 +5996,8 @@ def main():
     ap.add_argument("--quality-check-only",action="store_true",help="upload the completed QA video as private and unscheduled; never add a publication time")
     args=ap.parse_args()
     try:
+        if defer_for_quota_if_needed(args):
+            return 0
         job=run_job(args.channel,args.slot,args.target_date,args.dry_run,args.skip_render,args.publish_now,args.quality_check_only)
         print(json.dumps({"job_id":job.get("job_id"),"status":job.get("status"),"channel":job.get("channel_title"),
           "owner_account":job.get("owner_account"),"title":job.get("title"),"url":job.get("url"),
@@ -5919,6 +6009,9 @@ def main():
         mark_job_failed(args.channel, args.slot, args.target_date, args.dry_run, exc)
         log(f"LONGFORM PIPELINE FAILED: {type(exc).__name__}: {str(exc)[:600]}")
         return 1
+    finally:
+        if "voice_resume" in sys.modules:
+            sys.modules["voice_resume"].close()
 
 
 if __name__=="__main__":
