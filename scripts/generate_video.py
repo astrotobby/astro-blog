@@ -3972,6 +3972,63 @@ def _strict_scene_clip_candidates(asset, meta):
     return candidates
 
 
+def _clip_duration_cache_key(path):
+    path = Path(path)
+    try:
+        return str(path.resolve())
+    except OSError:
+        return str(path)
+
+
+def _quantized_scene_seconds(start, end, fps, *, total_frames=None, is_last=False):
+    """Seconds the encoder will actually cut for a narration window after frame rounding."""
+    fps = float(fps) or 25.0
+    frame_start = int(round(float(start) * fps))
+    if is_last and total_frames is not None:
+        frames = max(1, int(total_frames) - frame_start)
+    else:
+        frames = max(1, int(round(float(end) * fps)) - frame_start)
+    return frames / fps
+
+
+def _strict_scene_needed_seconds(start, end, fps, *, total_frames=None, is_last=False):
+    """Footage a strict scene must cover, including frame-quantized encoder duration."""
+    window_seconds = max(0.0, float(end) - float(start))
+    quantized = _quantized_scene_seconds(
+        start, end, fps, total_frames=total_frames, is_last=is_last,
+    )
+    return max(window_seconds, quantized)
+
+
+def _align_strict_shot_source_offsets(shots, fps, duration_cache=None):
+    """Advance each clip by the frames the encoder will cut, then fail closed if short.
+
+    Shot planning splits scenes in narration seconds, but FFmpeg writes an integer
+    frame count. Using the planned second offsets after that rounding can make a
+    later shot seek past the end of its source even though the planner accepted it.
+    """
+    duration_cache = duration_cache if duration_cache is not None else {}
+    consumed = {}
+    fps = float(fps) or 25.0
+    for number, shot in enumerate(shots):
+        asset = Path(shot["asset"])
+        key = _clip_duration_cache_key(asset)
+        duration = duration_cache.get(key)
+        if duration is None:
+            duration = ffprobe_duration(asset)
+            duration_cache[key] = duration
+        source_offset = consumed.get(key, 0.0)
+        seconds = float(shot["frames"]) / fps
+        if duration <= 0 or source_offset + seconds > duration + 0.05:
+            raise RuntimeError(
+                f"Real-footage gate: shot {number + 1} would exceed its source clip; "
+                "refusing to loop or replay footage."
+            )
+        shot["source_offset"] = source_offset
+        consumed[key] = source_offset + seconds
+    return shots
+
+
 def _strict_scene_unique_seconds(asset, meta, duration_cache=None):
     """Total distinct real-footage seconds available to one strict scene."""
     duration_cache = duration_cache if duration_cache is not None else {}
@@ -4016,14 +4073,20 @@ def _cover_short_strict_scenes_with_distinct_footage(
 
     scene_assets = [(asset, meta if isinstance(meta, dict) else {}) for asset, meta in scene_assets]
     max_shift = float((cfg or {}).get("video", {}).get("max_narration_cut_shift", 0.5))
+    fps = float(((cfg or {}).get("video") or {}).get("fps") or 25)
 
     def _short_scenes():
         adjusted, cache = _rebalance_scene_windows_to_unique_footage(
             scene_assets, windows, max_boundary_shift=max_shift
         )
         short = []
+        total_frames = int(round(float(adjusted[-1][1]) * fps)) if adjusted else 0
         for index, ((asset, meta), (start, end)) in enumerate(zip(scene_assets, adjusted)):
-            needed = max(0.0, float(end) - float(start))
+            needed = _strict_scene_needed_seconds(
+                start, end, fps,
+                total_frames=total_frames,
+                is_last=index == len(adjusted) - 1,
+            )
             available = _strict_scene_unique_seconds(asset, meta, cache)
             # Same 50ms tolerance as the strict real-footage gate.
             if available + 0.05 < needed:
@@ -4334,6 +4397,13 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
         scene_duration = max(0.0, float(end) - float(start))
         if scene_duration <= 0:
             raise RuntimeError(f"Scene {index + 1} has an invalid duration.")
+        encode_seconds = scene_duration
+        if strict_real_footage:
+            encode_seconds = _strict_scene_needed_seconds(
+                start, end, fps,
+                total_frames=total_frames,
+                is_last=index == len(windows) - 1,
+            )
 
         asset_path = Path(asset)
         if strict_real_footage:
@@ -4369,11 +4439,11 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
                 seen_paths.add(key)
 
             total_available = sum(item[1] for item in source_specs)
-            if total_available + 0.05 < scene_duration:
+            if total_available + 0.05 < encode_seconds:
                 primary_duration = source_specs[0][1] if source_specs else 0.0
                 if len(source_specs) <= 1:
                     raise RuntimeError(
-                        f"Real-footage gate: scene {index + 1} needs {scene_duration:.2f}s "
+                        f"Real-footage gate: scene {index + 1} needs {encode_seconds:.2f}s "
                         f"of unique footage but its source is only {primary_duration:.2f}s; "
                         "refusing to loop, freeze, or repeat footage."
                     )
@@ -4381,7 +4451,7 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
                     f"{label}={duration:.2f}s" for _path, duration, label in source_specs
                 )
                 raise RuntimeError(
-                    f"Real-footage gate: scene {index + 1} needs {scene_duration:.2f}s "
+                    f"Real-footage gate: scene {index + 1} needs {encode_seconds:.2f}s "
                     f"of unique footage but its distinct clips provide only "
                     f"{total_available:.2f}s ({alternate_durations}); "
                     "refusing to loop, freeze, or repeat footage."
@@ -4495,6 +4565,8 @@ def _plan_shots(scene_assets, windows, fps, cfg, total_frames):
         current["frames"] = max(1, following["f0"] - current["f0"])
     if shots:
         shots[-1]["frames"] = max(1, total_frames - shots[-1]["f0"])
+    if strict_real_footage and shots:
+        _align_strict_shot_source_offsets(shots, fps, duration_cache)
     return shots
 
 
