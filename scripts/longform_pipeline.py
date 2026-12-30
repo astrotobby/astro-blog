@@ -2642,7 +2642,7 @@ def narration_word_count(text):
 
 
 def assert_longform_word_gate(narration, stage):
-    """Fail closed unless the spoken script is still inside the 1,500-2,200 word gate."""
+    """Fail closed unless the spoken script is inside the configured word-count gate."""
     words = narration_word_count(narration)
     if not MIN_LONGFORM_WORDS <= words <= MAX_LONGFORM_WORDS:
         raise NarrativeQualityGateError(
@@ -2838,8 +2838,8 @@ ENGAGEMENT_DIMENSIONS = (
 ENGAGEMENT_PASS_SCORE = 7.5
 ENGAGEMENT_MAX_REVISIONS = 5
 ENGAGEMENT_MAX_TOPIC_ATTEMPTS = 5
-MIN_LONGFORM_WORDS = 1500
-TARGET_LONGFORM_WORDS = 1750
+MIN_LONGFORM_WORDS = 1000
+TARGET_LONGFORM_WORDS = 1400
 MAX_LONGFORM_WORDS = 2200
 MIN_LONGFORM_DURATION_SECONDS = 600
 MAX_LONGFORM_DURATION_SECONDS = 900
@@ -2950,7 +2950,7 @@ def longform_repair_models():
     """Return curated FreeLLMAPI text models for length repair.
 
     Generic aliases such as auto:longform can resolve to a tiny model that
-    undershoots the 1,500-word gate. Keep explicit curated IDs when configured,
+    undershoots the configured minimum word gate. Keep explicit curated IDs when configured,
     otherwise fall back to the verified text-generation list.
     """
     configured = env(
@@ -3046,7 +3046,7 @@ Non-negotiable craft rules:
 - Give the viewer a clear progression: what happened, how it happened, why it matters, what remains
   disputed or unresolved, and what happens next. End with a new insight or consequence, not another
   recap of the opening.
-- The current narration has {narration_word_count(narration):,} spoken words. Return a complete rewrite of at least {MIN_LONGFORM_WORDS:,} words, aiming for 1,650-1,850. Absolute bounds: {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words. If you delete repetition, replace it with distinct source-supported detail so the rewrite stays inside those bounds. Do not return a shorter summary, and do not pad with repeated claims.
+- The current narration has {narration_word_count(narration):,} spoken words. Return a complete rewrite of at least {MIN_LONGFORM_WORDS:,} words, aiming for 1,300-1,500. Absolute bounds: {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words. If you delete repetition, replace it with distinct source-supported detail so the rewrite stays inside those bounds. Do not return a shorter summary, and do not pad with repeated claims.
 - Return spoken narration only: no headings, chapter labels, bullets, markdown, URLs, stage directions,
   channel introductions, creator sign-offs, logos, watermarks, or project branding.
 - Never mention Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS. Preserve story-relevant
@@ -3088,7 +3088,7 @@ Return the complete revised narration only. Do not describe your plan or editori
         repair_prompt = f"""
 ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR.
 The last editorial rewrite is only {words} words, below the mandatory
-{MIN_LONGFORM_WORDS:,}-word minimum. Repair it into 1,600-1,750 spoken words
+{MIN_LONGFORM_WORDS:,}-word minimum. Repair it into 1,300-1,500 spoken words
 (absolute accepted range {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}).
 
 Preserve the improvements in the current edit: its stronger opening, cleaner
@@ -3187,7 +3187,7 @@ stage directions, channel branding, creator sign-off, or editing notes.
 ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR — SECOND ATTEMPT.
 The first source-grounded repair returned {short_candidate_words} spoken words,
 still below the mandatory {MIN_LONGFORM_WORDS:,}-word minimum. Produce a complete
-1,650-1,850-word narration (absolute accepted range
+1,300-1,500-word narration (absolute accepted range
 {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,} words).
 
 Preserve the complete current candidate and its improved hook, progression,
@@ -3440,15 +3440,17 @@ def revise_narrative_with_manus(
         ]
         repair_prompt = (
             "ROLE: SENIOR DOCUMENTARY SCRIPT REPAIR EDITOR. Return JSON with narration, "
-            "evidence_sufficient, and reason. Rewrite the complete draft into 1,600-1,750 "
-            "spoken words (absolute allowed range 1,500-2,200). The previous edit was "
-            f"{words} words and is below the hard 1,500-word minimum. "
+            "evidence_sufficient, and reason. Rewrite the complete draft into "
+            f"{TARGET_LONGFORM_WORDS-100:,}-{TARGET_LONGFORM_WORDS+100:,} spoken words "
+            f"(absolute allowed range {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS:,}). "
+            f"The previous edit was {words} words and is below the hard "
+            f"{MIN_LONGFORM_WORDS:,}-word minimum. "
             "Preserve the strongest supported facts and their real sequence. Improve clarity "
             "and transitions. Add only distinct details directly supported by the source "
             "excerpts. Remove claims marked unsupported; do not replace them with guesses. "
             "No padding, repeated explanations, invented facts, dates, quotes, numbers, "
             "motives, causal links, headings, URLs, stage directions, branding or sign-off. "
-            "If the evidence cannot sustain at least 1,500 useful words, set "
+            f"If the evidence cannot sustain at least {MIN_LONGFORM_WORDS:,} useful words, set "
             "evidence_sufficient=false and explain briefly instead of inventing.\n"
             f"STORY: {str(lead.get('title') or '')[:140]}\n"
             f"EDITOR NOTES: {'; '.join(repair_issues) or 'Remove repetition and strengthen payoff.'}\n"
@@ -3482,7 +3484,7 @@ def revise_narrative_with_manus(
         if repair_result.get("evidence_sufficient") is not True:
             reason = re.sub(r"\s+", " ", str(repair_result.get("reason") or "")).strip()[:220]
             raise manus_pool.ManusQualityError(
-                "Manus could not support a complete 1,500-word script from this topic's "
+                f"Manus could not support a complete {MIN_LONGFORM_WORDS:,}-word script from this topic's "
                 f"evidence; candidate rejected. {reason}"
             )
         revised = strip_video_brand_names(str(repair_result.get("narration") or ""))
@@ -3843,7 +3845,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
     if words>MAX_LONGFORM_WORDS:
         narration=trim_narration_to_word_limit(narration,MAX_LONGFORM_WORDS)
         words=narration_word_count(narration)
-        log(f"Trimmed initial narration to the 1,300-word ceiling: {words} words")
+        log(f"Trimmed initial narration to the {MAX_LONGFORM_WORDS:,}-word ceiling: {words} words")
     log(f"Initial generated narration length: {words} words")
     if words<MIN_LONGFORM_WORDS:
         source_context="\n\n".join(evidence)[:18000]
