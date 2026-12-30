@@ -66,6 +66,7 @@ def _reference_key(cfg: dict | None) -> str:
 
 def _get_b64_secret(channel: str | None = None) -> str:
     """Return raw base64 reference audio from env secrets without logging it."""
+    channel = channel or (env("LONGFORM_CHANNEL") or "").strip() or None
     suffix = _channel_suffix(channel)
     if suffix:
         per_ch = (env(f"VOICE_CLONE_REF_B64_{suffix}") or "").strip()

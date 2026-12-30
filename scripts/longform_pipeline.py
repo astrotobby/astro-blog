@@ -5593,7 +5593,10 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         save_ledger(ledger, dry_run)
     if skip_render:
         job["status"]="script_ready"; save_ledger(ledger,dry_run); return job
-    cfg=configure_reliable_longform_render(load_config(), channel=channel)
+    os.environ["LONGFORM_CHANNEL"]=str(channel or "")
+    cfg=configure_reliable_longform_render(load_config())
+    if channel and cfg.get("voice", {}).get("clone"):
+        cfg["voice"]["channel"]=channel
     # Agnes Flash outputs max 12 seconds. More narration-matched scene windows keep
     # generated clips within one scene without looping, freezing, or replaying frames.
     cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
