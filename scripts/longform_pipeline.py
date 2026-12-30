@@ -5063,7 +5063,8 @@ def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, 
     return rendered_assets, sources
 
 
-def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
+def validate_visual_manifest(channel, job_id, scene_count, stock_sources,
+                             *, rendered_assets=None, pre_render_sources=None):
     """Fail closed unless every rendered scene has a unique, fingerprinted visual.
 
     The renderer's shared footage history performs cross-video/cross-channel
@@ -5075,6 +5076,14 @@ def validate_visual_manifest(channel, job_id, scene_count, stock_sources):
             f"Visual integrity gate: expected at least {scene_count} scene records, "
             f"received {len(stock_sources) if isinstance(stock_sources, list) else 'invalid manifest'}"
         )
+    if rendered_assets is not None:
+        coverage = renderer._coverage_source_records(rendered_assets)
+        if coverage:
+            # Check every added occurrence against the original manifest. Credit
+            # deduplication must never hide footage that was actually repeated.
+            if not isinstance(pre_render_sources, list):
+                raise RuntimeError("Visual integrity gate: original source manifest is missing for coverage clips")
+            stock_sources = list(pre_render_sources) + coverage
     require_real_visuals = str(
         os.environ.get("AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS", "")
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -5634,9 +5643,28 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if any(str(item.get("provider") or "").strip().casefold() == "coverr" for item in stock_sources):
         log("Coverr footage used; required source credit added to the YouTube description")
         save_ledger(ledger, dry_run)
+    pre_render_sources=list(stock_sources) if isinstance(stock_sources,list) else stock_sources
     video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,None)
+    if renderer._coverage_source_records(assets):
+        stock_sources=renderer._merge_coverage_sources(stock_sources,assets)
+        package=add_coverr_attribution(package,stock_sources)
+        package["contains_synthetic_media"]=any(
+            item.get("ai_generated") is True for item in stock_sources
+        )
+        job["package"]=package
+        if not any(str(item.get("provider") or "").strip().casefold()=="coverr" for item in (pre_render_sources or [])) and any(
+            str(item.get("provider") or "").strip().casefold()=="coverr" for item in (stock_sources or [])
+        ):
+            log("Coverr footage used; required source credit added to the YouTube description")
+            save_ledger(ledger,dry_run)
     media=check_media(Path(video))
-    visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)
+    if renderer._coverage_source_records(assets):
+        visual_audit=validate_visual_manifest(
+            channel,key,len(script.get("scene_prompts") or []),stock_sources,
+            rendered_assets=assets,pre_render_sources=pre_render_sources,
+        )
+    else:
+        visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)
     thumbnail_path,thumbnail_record=build_cinematic_thumbnail(Path(video),package["title"],key,channel,stock_sources)
     stock_sources.append(thumbnail_record)
     job.update({"status":"rendered","media":media,"visual_audit":visual_audit,"thumbnail_path":str(thumbnail_path),"voice_provider":voice,"stock_sources":stock_sources,
