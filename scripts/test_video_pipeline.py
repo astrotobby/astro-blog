@@ -3980,6 +3980,275 @@ class NoLoopRealFootageTests(unittest.TestCase):
             self.assertGreaterEqual(len(calls), 3)
             self.assertTrue(all("-stream_loop" not in call for call in calls))
 
+class CoverageSourceManifestTests(unittest.TestCase):
+    """Late coverage clips must be credited and included in the final visual gate."""
+
+    def _source(self, name, provider="Pexels", fingerprint="0000000000000000"):
+        return {
+            "id": f"{provider.casefold()}:{name}",
+            "provider": provider,
+            "creator": f"Creator {name}",
+            "source_url": f"https://example.com/{name}",
+            "query": "city traffic",
+            "scene": 0,
+            "variant": "horizontal",
+            "media_type": "video",
+            "motion_score": 4.0,
+            "visual_hashes": [fingerprint],
+        }
+
+    def setUp(self):
+        from contextlib import ExitStack
+        import random
+
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(TemporaryDirectory()))
+        self.stack.enter_context(patch.dict("os.environ", {
+            "AI_GEMS_LONGFORM_REQUIRE_MOTION": "true",
+            "AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS": "true",
+        }))
+        rng = random.Random(179)
+        self.fingerprints = []
+        while len(self.fingerprints) < 5:
+            value = f"{rng.getrandbits(64):016x}"
+            if all((int(value, 16) ^ int(old, 16)).bit_count() > 16 for old in self.fingerprints):
+                self.fingerprints.append(value)
+        self.paths = [self.root / f"clip-{i}.mp4" for i in range(5)]
+        for path in self.paths:
+            path.touch()
+        self.primary = self._source("primary", fingerprint=self.fingerprints[0])
+        self.alternate = self._source("alternate", fingerprint=self.fingerprints[1])
+        self.first = self._source("first-coverage", "Coverr", self.fingerprints[2])
+        self.second = self._source("second-coverage", "Pixabay", self.fingerprints[3])
+        self.cfg = {
+            "video": {
+                "shot_seconds": 2.8,
+                "tail_seconds": 0,
+                "captions": True,
+                "fps": 25,
+                "horizontal": {"w": 1920, "h": 1080},
+                "make_horizontal": False,
+            },
+            "visuals": {},
+            "influencer": {},
+            "voice": {},
+            "motion_cards": {"enabled": False},
+        }
+        self.script = {
+            "post": {"slug": "coverage-manifest", "title": "Coverage"},
+            "narration": "Traffic moves through the city.",
+            "scene_prompts": ["city traffic"],
+            "platform": {},
+        }
+        self.duration = 6.0
+        self.recovered = []
+
+        def plan_only(scene_assets, windows, size, fps, out_path, cfg=None, total_duration=None):
+            generate_video._plan_shots(
+                scene_assets, windows, fps, cfg, int(round(total_duration * fps))
+            )
+            return out_path
+
+        patches = {
+            "make_voice": lambda *a, **k: (self.root / "voice.wav", self.duration, [{"word": "Traffic"}], "edge-tts"),
+            "word_timings_valid": lambda *a, **k: True,
+            "master_voice": lambda voice, tag: voice,
+            "scene_windows": lambda *a, **k: [(0.0, self.duration)],
+            "ffprobe_duration": lambda path: 2.0,
+            "_load_footage_history": lambda: [],
+            "build_clip": plan_only,
+            "finalize": lambda *a, **k: None,
+            "log": lambda *a, **k: None,
+            "OUT": self.root,
+        }
+        for name, value in patches.items():
+            self.stack.enter_context(patch.object(generate_video, name, value))
+        self.stack.enter_context(patch.object(generate_video, "_save_footage_history"))
+        self.stack.enter_context(patch.object(
+            generate_video, "_visual_hashes",
+            side_effect=lambda path: [self.fingerprints[self.paths.index(Path(path))]],
+        ))
+        self.recover = self.stack.enter_context(patch.object(
+            generate_video, "_recover_unique_real_footage",
+            side_effect=lambda *a, **k: self.recovered.pop(0) if self.recovered else None,
+        ))
+        self.stack.enter_context(patch("external_providers.clean_audio_with_veed", return_value=None))
+
+    def _queue(self, index, source):
+        self.recovered.append((
+            str(self.paths[index]), {}, copy.deepcopy(source),
+            list(source.get("visual_hashes") or []),
+        ))
+
+    def _render(self, with_alternate=False):
+        if with_alternate:
+            meta = {"alt": self.paths[1], "alt_source": copy.deepcopy(self.alternate)}
+            sources = [copy.deepcopy(self.primary), copy.deepcopy(self.alternate)]
+        else:
+            meta = {"alt": None}
+            sources = [copy.deepcopy(self.primary)]
+        assets = [(self.paths[0], meta)]
+        generate_video.render_variant(
+            "horizontal", self.script["narration"], self.script, self.cfg, assets, None
+        )
+        return assets, sources
+
+    def test_render_exposes_alternate_and_extra_coverage_for_credits(self):
+        self._queue(2, self.first)
+        self._queue(3, self.second)
+        assets, original = self._render()
+        before = copy.deepcopy(original)
+        self.assertEqual(Path(assets[0][1]["alt"]), self.paths[2])
+        self.assertEqual([Path(p) for p in assets[0][1]["extra_moving_clips"]], [self.paths[3]])
+
+        merged = generate_video._merge_coverage_sources(original, assets)
+        self.assertEqual(merged, [self.primary, self.first, self.second])
+        self.assertEqual(original, before)
+        self.assertEqual(generate_video._merge_coverage_sources(merged, assets), merged)
+        credits = generate_video._source_credits(merged)
+        self.assertEqual(len(credits), 3)
+        self.assertIn("Coverr: Creator first-coverage - https://example.com/first-coverage", credits)
+        self.assertIn("Pixabay: Creator second-coverage - https://example.com/second-coverage", credits)
+        audit = longform_pipeline.validate_visual_manifest(
+            "astrotobby", "coverage-job", 1, merged,
+            rendered_assets=assets, pre_render_sources=original,
+        )
+        self.assertEqual(audit["asset_count"], 3)
+
+    def test_repeated_coverage_metadata_is_deduplicated_in_credits_but_rejected_by_gate(self):
+        original = [copy.deepcopy(self.primary)]
+        assets = [(self.paths[0], {
+            "alt": self.paths[2],
+            "alt_source": copy.deepcopy(self.first),
+            "coverage_sources": [copy.deepcopy(self.first), copy.deepcopy(self.first)],
+        })]
+        merged = generate_video._merge_coverage_sources(original, assets)
+        self.assertEqual(merged, [self.primary, self.first])
+        with self.assertRaisesRegex(RuntimeError, "appears more than once"):
+            longform_pipeline.validate_visual_manifest(
+                "astrotobby", "coverage-job", 1, merged,
+                rendered_assets=assets, pre_render_sources=original,
+            )
+
+    def _run_job(self, channel="astrotobby", with_alternate=False):
+        pipeline = longform_pipeline
+        if with_alternate:
+            assets = [(self.paths[0], {
+                "alt": self.paths[1], "alt_source": copy.deepcopy(self.alternate),
+            })]
+            sources = [copy.deepcopy(self.primary), copy.deepcopy(self.alternate)]
+        else:
+            assets = [(self.paths[0], {"alt": None})]
+            sources = [copy.deepcopy(self.primary)]
+        package = {"title": "Coverage", "description": "Description.", "tags": []}
+        thumbnail = {"id": "thumbnail:test", "provider": "youtube-custom-thumbnail", "visual_hashes": []}
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            mocked = {
+                "load_ledger": {"jobs": {}},
+                "create_quality_checked_package": (
+                    {"title": "Coverage", "url": "", "summary": "", "publisher": "",
+                     "publisher_url": "", "published_at": ""},
+                    [{"url": "https://example.com/source"}],
+                    package,
+                ),
+                "load_config": self.cfg,
+                "configure_reliable_longform_render": self.cfg,
+                "build_render_script": self.script,
+                "check_media": {"duration": 360},
+                "yt_service": (None, None, None, {"id": "test"}),
+                "build_cinematic_thumbnail": (self.root / "thumb.jpg", thumbnail),
+            }
+            for name, value in mocked.items():
+                stack.enter_context(patch.object(pipeline, name, return_value=value))
+            for name in ("save_ledger", "write_json", "log"):
+                stack.enter_context(patch.object(pipeline, name))
+            stack.enter_context(patch.object(generate_video, "fetch_scene_assets", return_value=(assets, sources)))
+            upload = stack.enter_context(patch.object(pipeline, "upload_scheduled"))
+            try:
+                slot = "10:00" if channel == "astrotobby" else "12:00"
+                return pipeline.run_job(channel, slot, "2099-11-29", True)
+            finally:
+                upload.assert_not_called()
+
+    def test_longform_job_credits_and_records_coverage_on_both_channels(self):
+        for channel in ("astrotobby", "digital_nomad"):
+            with self.subTest(channel=channel):
+                self.duration = 6.0
+                self._queue(2, self.first)
+                self._queue(3, self.second)
+                job = self._run_job(channel)
+                self.assertEqual(job["status"], "dry_run_complete")
+                self.assertEqual(job["stock_sources"][:-1], [self.primary, self.first, self.second])
+                self.assertEqual(job["package"]["description"].count("Videos by Coverr: https://coverr.co/"), 1)
+                self.assertEqual(job["visual_audit"]["asset_count"], 3)
+
+    def test_longform_job_includes_coverage_added_after_existing_alternate(self):
+        self._queue(2, self.first)
+        job = self._run_job(with_alternate=True)
+        self.assertEqual(job["stock_sources"][:-1], [self.primary, self.alternate, self.first])
+        self.assertIn("Videos by Coverr: https://coverr.co/", job["package"]["description"])
+        self.assertEqual(job["visual_audit"]["asset_count"], 3)
+
+    def test_longform_job_rejects_repeated_or_invalid_coverage(self):
+        same_id = copy.deepcopy(self.first)
+        same_id["id"] = self.primary["id"]
+        same_visual = copy.deepcopy(self.first)
+        same_visual["visual_hashes"] = list(self.primary["visual_hashes"])
+        missing = copy.deepcopy(self.first)
+        missing["visual_hashes"] = []
+        still = copy.deepcopy(self.first)
+        still["media_type"] = "image"
+        cases = [
+            (same_id, "appears more than once"),
+            (same_visual, "perceptually repeated"),
+            (missing, "no stable ID or visual fingerprint"),
+            (still, "Motion-quality gate"),
+        ]
+        self.duration = 4.0
+        for with_alternate in (False, True):
+            for source, error in cases:
+                with self.subTest(with_alternate=with_alternate, error=error):
+                    self.recovered = []
+                    self._queue(2, source)
+                    if with_alternate:
+                        # Two 2-second clips need no coverage for 4 seconds.
+                        self.duration = 6.0
+                    else:
+                        self.duration = 4.0
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        self._run_job(with_alternate=with_alternate)
+
+    def test_no_coverage_preserves_existing_manifest_and_credits(self):
+        self.duration = 2.0
+        original = [copy.deepcopy(self.primary)]
+        self.assertIs(generate_video._merge_coverage_sources(
+            original, [(self.paths[0], {})]
+        ), original)
+        job = self._run_job()
+        self.recover.assert_not_called()
+        self.assertEqual(job["stock_sources"][:-1], original)
+        self.assertEqual(job["package"]["description"], "Description.")
+
+    def test_standard_renderer_writes_coverage_credits(self):
+        self.duration = 4.0
+        self._queue(2, self.first)
+        assets = [(self.paths[0], {"alt": None})]
+        with (
+            patch.object(sys, "argv", ["generate_video.py", "script.json"]),
+            patch.object(generate_video, "load_config", return_value=self.cfg),
+            patch.object(generate_video, "read_json", return_value=copy.deepcopy(self.script)),
+            patch.object(generate_video, "fetch_scene_assets", return_value=(assets, [copy.deepcopy(self.primary)])),
+            patch.object(generate_video, "write_json") as write_json,
+        ):
+            self.cfg["video"]["vertical"] = {"w": 1080, "h": 1920}
+            generate_video.main()
+        output = write_json.call_args.args[1]
+        self.assertEqual(output["assets"]["vertical"], [self.primary, self.first])
+        self.assertEqual(len(output["platform"]["footage_credits"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
 

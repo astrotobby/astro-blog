@@ -4152,6 +4152,50 @@ def _cover_short_strict_scenes_with_distinct_footage(
     return scene_assets
 
 
+def _coverage_source_records(scene_assets):
+    """Return every late coverage clip's provenance, including alternate angles.
+
+    coverage_sources records both coverage stored as an alternate angle and
+    coverage stored in extra_moving_clips, so each added clip is listed once.
+    """
+    records = []
+    for index, (_asset, meta) in enumerate(scene_assets or []):
+        if not isinstance(meta, dict):
+            continue
+        for source in meta.get("coverage_sources") or []:
+            if not isinstance(source, dict):
+                raise RuntimeError(
+                    f"Visual integrity gate: scene {index + 1} has invalid coverage source metadata"
+                )
+            record = dict(source)
+            if isinstance(source.get("visual_hashes"), list):
+                record["visual_hashes"] = list(source["visual_hashes"])
+            records.append(record)
+    return records
+
+
+def _merge_coverage_sources(stock_sources, scene_assets):
+    """Add coverage clips to the source/credit manifest without duplicate entries."""
+    coverage = _coverage_source_records(scene_assets)
+    if not coverage or not isinstance(stock_sources, list):
+        return stock_sources
+
+    def key(source):
+        source_id = str(source.get("id") or "").strip()
+        if source_id:
+            return ("id", source_id)
+        return ("record", json.dumps(source, sort_keys=True, default=str))
+
+    merged = list(stock_sources)
+    seen = {key(source) for source in merged}
+    for source in coverage:
+        source_key = key(source)
+        if source_key not in seen:
+            merged.append(source)
+            seen.add(source_key)
+    return merged
+
+
 def _rebalance_scene_windows_to_unique_footage(
     scene_assets, windows, max_boundary_shift=0.5
 ):
@@ -5372,9 +5416,23 @@ def render_variant(name, narration, script, cfg, scene_assets, music):
     final_path = OUT / ("video_9x16.mp4" if name == "vertical" else "video_16x9.mp4")
     windows = scene_windows(word_timings, narration, len(scene_assets), total)
     if _longform_motion_required():
+        caller_scene_assets = scene_assets
         scene_assets = _cover_short_strict_scenes_with_distinct_footage(
             scene_assets, windows, script, cfg, name
         )
+        # Coverage is selected during rendering, after the caller built its
+        # source manifest. Expose it so upload credits and final checks include it.
+        for index, ((asset, meta), caller_scene) in enumerate(
+            zip(scene_assets, caller_scene_assets)
+        ):
+            if not isinstance(meta, dict) or not meta.get("coverage_sources"):
+                continue
+            caller_meta = caller_scene[1]
+            if isinstance(caller_meta, dict):
+                if caller_meta is not meta:
+                    caller_meta.update(meta)
+            elif isinstance(caller_scene_assets, list):
+                caller_scene_assets[index] = (asset, meta)
     montage_started = time.monotonic()
     build_clip(scene_assets, windows, size, cfg["video"]["fps"], montage, cfg, total)
     log(f"Montage render completed in {time.monotonic() - montage_started:.1f}s")
@@ -5452,6 +5510,7 @@ def main():
 
     vertical, vertical_duration, _vertical_words, provider = render_variant(
         "vertical", script["narration"], script, cfg, vertical_assets, music)
+    vertical_sources = _merge_coverage_sources(vertical_sources, vertical_assets)
     videos = {"vertical": str(vertical), "story": str(make_story_cut(vertical, vertical_duration))}
     asset_sources = {"vertical": vertical_sources}
     youtube_sources = vertical_sources
@@ -5466,6 +5525,7 @@ def main():
         horizontal, horizontal_duration, _horizontal_words, _ = render_variant(
             "horizontal", yt_script["narration"], yt_script,
             cfg, horizontal_assets, music)
+        horizontal_sources = _merge_coverage_sources(horizontal_sources, horizontal_assets)
         videos["horizontal"] = str(horizontal)
         asset_sources["horizontal"] = horizontal_sources
         youtube_sources = horizontal_sources

@@ -289,6 +289,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     assets, stock_sources = lp.renderer.fetch_scene_assets(script, cfg, "horizontal")
     if len(assets) != len(script.get("scene_prompts") or []):
         raise RuntimeError("Repaired render is missing one or more scene assets.")
+    pre_render_sources = list(stock_sources) if isinstance(stock_sources, list) else stock_sources
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
@@ -296,9 +297,17 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
         raise RuntimeError(f"Expected the configured narrator (chatterbox or edge-tts), received {voice!r}.")
     video_path = Path(video)
     media = lp.check_media(video_path)
-    visual_audit = lp.validate_visual_manifest(
-        channel, repair_slug, len(script.get("scene_prompts") or []), stock_sources
-    )
+    if lp.renderer._coverage_source_records(assets):
+        stock_sources = lp.renderer._merge_coverage_sources(stock_sources, assets)
+        package = lp.add_coverr_attribution(package, stock_sources)
+        visual_audit = lp.validate_visual_manifest(
+            channel, repair_slug, len(script.get("scene_prompts") or []), stock_sources,
+            rendered_assets=assets, pre_render_sources=pre_render_sources,
+        )
+    else:
+        visual_audit = lp.validate_visual_manifest(
+            channel, repair_slug, len(script.get("scene_prompts") or []), stock_sources
+        )
     package["contains_synthetic_media"] = any(
         item.get("ai_generated") is True for item in stock_sources
     )
