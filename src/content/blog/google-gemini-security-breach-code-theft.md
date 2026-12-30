@@ -2,8 +2,7 @@
 title: "Google Discloses Security Incident Involving Code From Gemini AI Models"
 description: "Google disclosed that outside attackers obtained code from two Gemini AI models, raising serious questions about frontier model security and weight exfiltration."
 pubDate: 2026-12-30
-image: "https://astrotobby.site/agentic-ai-hero.jpg"
-imageQuery: "server room cybersecurity lock"
+image: "https://images.pexels.com/photos/37730211/pexels-photo-37730211.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=627&w=1200"
 tags: [ai, tech-news, google, llm]
 author: "Astro Tobby"
 ---
