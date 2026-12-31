@@ -1,0 +1,36 @@
+name: Facebook Reel renderer tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/render_facebook_reels.py"
+      - "scripts/test_facebook_reels.py"
+      - ".github/workflows/facebook-reel-renderer-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/render_facebook_reels.py"
+      - "scripts/test_facebook_reels.py"
+      - ".github/workflows/facebook-reel-renderer-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  renderer-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-longform.txt
+      - name: Install renderer test dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-longform.txt
+      - name: Compile renderer and tests
+        run: python -m py_compile scripts/render_facebook_reels.py scripts/test_facebook_reels.py
+      - name: Run strict media selection and clone fail-closed tests
+        run: python -m unittest discover -s scripts -p "test_facebook_reels.py" -v
