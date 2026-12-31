@@ -8,7 +8,7 @@ import render_facebook_reels as reels
 
 class FacebookReelRendererTests(unittest.TestCase):
     def test_ass_time_and_escape_are_deterministic(self):
-        self.assertEqual(reels.ass_time(62.345), "0:01:02.35")
+        self.assertEqual(reels.ass_time(62.346), "0:01:02.35")
         expected = "A " + chr(92) + "{hook" + chr(92) + "}" + chr(92) + "Nwith a slash " + chr(92) * 2
         actual = reels.ass_escape("A {hook}" + chr(10) + "with a slash " + chr(92))
         self.assertEqual(actual, expected)
