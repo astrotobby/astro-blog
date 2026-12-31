@@ -1747,6 +1747,39 @@ class FootageBriefTests(unittest.TestCase):
             description,
         )
 
+    def test_commons_cc_by_attribution_compacts_license_links_and_preserves_every_work(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:credit-{index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Documentary server room operation, camera angle {index}.webm",
+                "creator": f"Camera operator {index}",
+                "source_url": f"https://commons.wikimedia.org/wiki/File:Documentary_server_room_operation_camera_angle_{index}.webm",
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(1, 31)
+        ]
+        package = {
+            "title": "A detailed documentary",
+            "description": "A " + ("long but useful opening description. " * 120),
+        }
+        result = longform_pipeline.add_coverr_attribution(package, sources)
+        description = result["description"]
+        self.assertLessEqual(len(description), 5000)
+        self.assertIn("CC BY 4.0: https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertEqual(description.count("https://creativecommons.org/licenses/by/4.0/"), 1)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        for source in sources:
+            self.assertIn(source["title"], description)
+            self.assertIn(source["creator"], description)
+            self.assertIn(source["source_url"], description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
+            description,
+        )
+
     def test_commons_cc0_video_does_not_add_unnecessary_attribution_block(self):
         source = {
             "id": "wikimedia-commons-video:cc0-43",
