@@ -3030,6 +3030,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
                 patch.object(generate_video, "_download_candidate", side_effect=download),
                 patch.object(generate_video, "_video_motion_score", side_effect=[0.4, 3.2]) as motion,
+                patch.object(generate_video, "_visual_hashes", return_value=["1111111111111111"]),
                 patch.object(generate_video, "FOOTAGE_MAX_ALTERNATE_ATTEMPTS", 0),
             ):
                 asset, source = generate_video._fetch_video_asset(
@@ -3077,6 +3078,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
             patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[candidate]) as commons,
             patch.object(generate_video, "_download_candidate", side_effect=fake_download),
             patch.object(generate_video, "_video_motion_score", return_value=3.0),
+            patch.object(generate_video, "_visual_hashes", return_value=["2222222222222222"]),
             patch.object(generate_video, "_longform_motion_required", return_value=True),
         ):
             asset, provenance = generate_video._fetch_video_asset(
@@ -3135,6 +3137,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                     generate_video, "_video_motion_score",
                     side_effect=[0.1] * len(stock_candidates) + [3.0],
                 ),
+                patch.object(generate_video, "_visual_hashes", return_value=["3333333333333333"]),
                 patch.object(generate_video, "_longform_motion_required", return_value=True),
             ):
                 asset, provenance = generate_video._fetch_video_asset(
@@ -3209,6 +3212,7 @@ class VisualDuplicateGuardTests(unittest.TestCase):
                 patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
                 patch.object(generate_video, "_download_candidate", side_effect=download),
                 patch.object(generate_video, "_video_motion_score", side_effect=[0.3, 3.4]),
+                patch.object(generate_video, "_visual_hashes", return_value=["4444444444444444"]),
                 patch.object(generate_video, "FOOTAGE_MAX_ALTERNATE_ATTEMPTS", 0),
             ):
                 asset, source = generate_video._fetch_video_asset(
