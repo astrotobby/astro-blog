@@ -2759,6 +2759,57 @@ class SourceDiscoveryTests(unittest.TestCase):
             {source["publisher"] for source in sources},
             {"CNN", "Associated Press", "BBC"},
         )
+class LedgerCredentialSanitizationTests(unittest.TestCase):
+    def test_recursively_redacts_google_keys_oauth_tokens_and_credential_urls(self):
+        google_key = "AIza" + ("A" * 35)
+        access_token = "ya29." + ("b" * 32)
+        private_key = "-----BEGIN PRIVATE KEY-----\nFAKE-PRIVATE-KEY-MATERIAL\n-----END PRIVATE KEY-----"
+        data = {
+            "jobs": {
+                "job": {
+                    "narration": f"An accidental key {google_key} appeared in fetched text.",
+                    "source_url": f"https://example.test/video?key={google_key}&id=123",
+                    "http_header": f"Authorization: Bearer {access_token}",
+                    "private_key": private_key,
+                    "api_key": google_key,
+                    "title": "A normal technology headline",
+                }
+            }
+        }
+
+        safe = pipeline.sanitize_ledger_payload(data)
+        encoded = json.dumps(safe, ensure_ascii=False)
+
+        self.assertNotIn(google_key, encoded)
+        self.assertNotIn(access_token, encoded)
+        self.assertNotIn("FAKE-PRIVATE-KEY-MATERIAL", encoded)
+        self.assertIn("[REDACTED_GOOGLE_API_KEY]", safe["jobs"]["job"]["narration"])
+        self.assertIn("[REDACTED_SECRET]", safe["jobs"]["job"]["source_url"])
+        self.assertEqual(safe["jobs"]["job"]["api_key"], "[REDACTED_SECRET]")
+        self.assertEqual(safe["jobs"]["job"]["private_key"], "[REDACTED_SECRET]")
+        self.assertEqual(safe["jobs"]["job"]["title"], "A normal technology headline")
+
+    def test_save_ledger_writes_only_sanitized_payload(self):
+        google_key = "AIza" + ("Z" * 35)
+        data = {
+            "schema": 1,
+            "jobs": {"job": {"status": "rendered", "source_text": f"credential={google_key}"}},
+            "recent_topics": [],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            with (
+                patch.object(pipeline, "ledger_path", return_value=path),
+                patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+            ):
+                pipeline.save_ledger(data, dry_run=False)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+
+        serialized = json.dumps(saved, ensure_ascii=False)
+        self.assertNotIn(google_key, serialized)
+        self.assertIn("[REDACTED_GOOGLE_API_KEY]", serialized)
+
+
 class LedgerMergeTests(unittest.TestCase):
     def test_concurrent_workers_keep_both_independent_jobs(self):
         remote = {
