@@ -7,12 +7,12 @@ synthesize(text, out_path, cfg, channel=None) -> out_path on success, else None
 (caller falls back to Edge TTS en-US-AndrewNeural so publishing NEVER breaks).
 
 Privacy: both astro-blog and AI-GEMS are public repositories, so the owner's
-voice recording is NEVER committed in plaintext. At runtime the reference clip
-is provided via an encrypted GitHub Actions repository secret
-(VOICE_CLONE_REF_B64, or split VOICE_CLONE_REF_B64_1 + _2 [+ _3 ...],
-or per-channel VOICE_CLONE_REF_B64_<CHANNEL>) or a private local path
-(VOICE_CLONE_REFERENCE_PATH), decoded into a temporary private directory, and
-deleted immediately after synthesis.
+voice recording is NEVER committed in plaintext. At runtime every channel uses
+one account-wide reference clip supplied via the shared encrypted GitHub Actions
+secrets VOICE_CLONE_REF_B64 / VOICE_CLONE_REF_B64_1..8, or one shared local
+VOICE_CLONE_REFERENCE_PATH. Legacy per-channel reference secrets and paths are
+ignored so different channels cannot silently select different voices. The
+reference is decoded into a temporary private directory and deleted after synthesis.
 """
 from __future__ import annotations
 
@@ -119,16 +119,7 @@ def _join_b64_parts(prefix: str) -> str:
 
 
 def _get_b64_secret(channel: str | None = None) -> str:
-    """Return raw base64 reference audio from env secrets without logging it."""
-    channel = channel or (env("LONGFORM_CHANNEL") or "").strip() or None
-    suffix = _channel_suffix(channel)
-    if suffix:
-        per_ch = (env(f"VOICE_CLONE_REF_B64_{suffix}") or "").strip()
-        if per_ch:
-            return per_ch
-        per_ch_parts = _join_b64_parts(f"VOICE_CLONE_REF_B64_{suffix}")
-        if per_ch_parts:
-            return per_ch_parts
+    """Return the one shared owner reference; channel-specific secrets are ignored."""
     global_b64 = (env("VOICE_CLONE_REF_B64") or "").strip()
     if global_b64:
         return global_b64
@@ -136,13 +127,8 @@ def _get_b64_secret(channel: str | None = None) -> str:
 
 
 def _get_reference_path(cfg: dict | None = None, channel: str | None = None) -> Path | None:
-    """Return an existing local reference audio file path if configured."""
-    suffix = _channel_suffix(channel)
+    """Return the single shared local owner reference; ignore channel overrides."""
     candidates: list[str] = []
-    if suffix:
-        ch_path = (env(f"VOICE_CLONE_REFERENCE_PATH_{suffix}") or "").strip()
-        if ch_path:
-            candidates.append(ch_path)
     env_path = (env("VOICE_CLONE_REFERENCE_PATH") or "").strip()
     if env_path:
         candidates.append(env_path)
