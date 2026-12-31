@@ -1360,10 +1360,13 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         account_number, task_key, _title, prompt, schema = calls[0]
         self.assertEqual(account_number, 2)
-        self.assertTrue(task_key.endswith(":engagement-revision:v2:1"))
+        self.assertTrue(task_key.endswith(":engagement-revision:v3:1"))
         self.assertIn("MANDATORY REPETITION CONTROL", prompt)
         self.assertIn("keep one complete explanation", prompt)
         self.assertIn("DELETE every redundant restatement", prompt)
+        self.assertIn("short conversational sentences", prompt)
+        self.assertIn("one coherent storyline", prompt)
+        self.assertIn("smooth spoken transitions", prompt)
         self.assertIn("Seattle arena readiness versus Las Vegas site uncertainty", prompt)
         self.assertEqual(schema["required"], ["narration"])
         self.assertLess(len(prompt.split()), 4500)
@@ -1536,6 +1539,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         self.assertEqual(sources, second_sources)
         self.assertEqual(result, package)
         self.assertIn(first["title"], discover.call_args_list[1].args[1])
+        self.assertTrue(discover.call_args_list[1].kwargs.get("broaden"))
 
     def test_quality_gate_failure_is_reported_when_no_alternate_topic_exists(self):
         first = {"title": "Only available candidate", "url": "https://news.example/only"}
@@ -1553,6 +1557,33 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
                 "no alternate corroborated topic",
             ):
                 pipeline.create_quality_checked_package("digital_nomad", [])
+
+    def test_rejected_topics_broaden_alternate_search_when_primary_discovery_fails(self):
+        first = {"title": "Rejected candidate", "url": "https://news.example/first"}
+        recovered = {"title": "Broader corroborated candidate", "url": "https://news.example/broader"}
+        recovered_sources = [{"publisher": "Publisher A"}, {"publisher": "Publisher B"}, {"publisher": "Publisher C"}]
+        package = {"title": "Recovered story", "narration": "Approved narration"}
+
+        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None):
+            if not used_titles:
+                return first, [{"publisher": "Publisher Z"}]
+            if broaden:
+                return recovered, recovered_sources
+            raise RuntimeError("Could not find a fresh story in the primary scan")
+
+        with (
+            patch.object(pipeline, "discover", side_effect=fake_discover) as discover,
+            patch.object(
+                pipeline, "create_package",
+                side_effect=[pipeline.NarrativeQualityGateError("pacing remained below threshold"), package],
+            ),
+        ):
+            lead, sources, result = pipeline.create_quality_checked_package("astrotobby", [])
+        self.assertEqual(lead, recovered)
+        self.assertEqual(sources, recovered_sources)
+        self.assertEqual(result, package)
+        self.assertGreaterEqual(discover.call_count, 2)
+        self.assertTrue(any(call.kwargs.get("broaden") for call in discover.call_args_list[1:]))
 
 
 
@@ -2559,6 +2590,7 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(result, package)
         self.assertEqual(discover.call_count, 2)
         self.assertIn(first["title"], discover.call_args_list[1].args[1])
+        self.assertTrue(discover.call_args_list[1].kwargs.get("broaden"))
 
     def test_enrichment_uses_secondary_reader_when_direct_article_is_too_short(self):
         direct = SimpleNamespace(

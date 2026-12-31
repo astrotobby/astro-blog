@@ -88,6 +88,9 @@ class LongformEngagementTests(unittest.TestCase):
         prompt = generate.call_args.args[0]
         self.assertIn("Do not stack rhetorical-question openings", prompt)
         self.assertIn("pacing scored 6.0/10", prompt)
+        self.assertIn("short conversational sentences", prompt)
+        self.assertIn("one coherent storyline", prompt)
+        self.assertIn("smooth spoken transitions", prompt)
         lowered = revised.casefold()
         for brand in ("astro tobby", "astrosignal", "dijitol nomad", "ai-gems"):
             self.assertNotIn(brand, lowered)
@@ -276,6 +279,72 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(improve.call_count, 4)
         self.assertEqual(package["narration"], revision_four)
         self.assertEqual(package["word_count"], 1540)
+
+    def test_pacing_only_later_revision_uses_targeted_conversational_rewrite(self):
+        generated = "spoken " * 1500
+        review = {
+            "hook": 8.0, "story_arc": 8.0, "retention": 8.0,
+            "pacing": 6.5, "specificity": 8.0, "payoff": 8.0,
+            "clarity": 8.0, "overall": 7.5,
+            "weaknesses": [
+                "Pacing suffers from dense, academic phrasing that slows the game recap.",
+                "The transition to broader strategy feels abrupt and like a corporate press release.",
+            ],
+        }
+        sources = [{
+            "title": "Primary report",
+            "publisher": "Example Publisher",
+            "article_text": "Verified reporting about the event and its concrete consequences.",
+        }]
+        with patch.object(
+            longform_pipeline, "_generate_text", return_value=generated
+        ) as generate:
+            longform_pipeline.improve_narrative_engagement(
+                "The previous narration used dense academic phrasing.",
+                "A verified game recap",
+                sources,
+                review["weaknesses"],
+                "free-model",
+                "Use only verified evidence.",
+                review=review,
+                revision=3,
+            )
+        prompt = generate.call_args.args[0]
+        self.assertIn("PACING-FOCUSED REWRITE", prompt)
+        self.assertNotIn("STRUCTURAL REBUILD REQUIRED", prompt)
+        self.assertIn("short conversational sentences", prompt)
+        self.assertIn("one coherent storyline", prompt)
+        self.assertIn("smooth", prompt)
+        self.assertIn("academic phrasing", prompt)
+        self.assertIn("press-release", prompt)
+        self.assertEqual(longform_pipeline.ENGAGEMENT_PASS_SCORE, 7.5)
+        self.assertEqual(longform_pipeline.ENGAGEMENT_MAX_REVISIONS, 5)
+
+    def test_engagement_thresholds_remain_unchanged(self):
+        self.assertEqual(longform_pipeline.ENGAGEMENT_PASS_SCORE, 7.5)
+        self.assertEqual(
+            longform_pipeline.ENGAGEMENT_DIMENSIONS,
+            ("hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity"),
+        )
+        prompt_holder = {}
+
+        def capture(prompt, system, model, validator=None, **kwargs):
+            prompt_holder["prompt"] = prompt
+            return json.dumps({
+                "hook": 8, "story_arc": 8, "retention": 8, "pacing": 8,
+                "specificity": 8, "payoff": 8, "clarity": 8, "overall": 8,
+                "weaknesses": [],
+            })
+
+        with patch.object(longform_pipeline, "_generate_text", side_effect=capture):
+            longform_pipeline.review_narrative_engagement(
+                "A concrete opening. The story then develops.",
+                "A sample story",
+                "free-model",
+                "system",
+            )
+        self.assertIn("at least 7.5 overall and at least 7.0 in every individual dimension", prompt_holder["prompt"])
+        self.assertIn("academic or corporate phrasing", prompt_holder["prompt"])
 
 
 if __name__ == "__main__":
