@@ -173,7 +173,9 @@ class VoiceParallelTests(unittest.TestCase):
         self.assertEqual(captured["env"]["CHATTERBOX_CACHE_VOICE_ID"], self.manifest["fingerprint"])
         self.assertEqual(captured["timeout"], 1200)
         self.assertTrue(chatterbox_cli.valid_cached_chunk(self.cache / self.manifest["chunks"][0]))
-        self.assertNotIn("edge", json.dumps(captured["env"]).lower())
+        self.assertEqual(captured["env"]["REQUIRE_CLONED_VOICE"], "true")
+        self.assertNotEqual((captured["env"].get("NARRATOR") or "").strip().lower(), "edge")
+        self.assertNotIn("edge-tts", (captured["env"].get("NARRATOR") or "").lower())
 
     def test_parallel_timeout_falls_back_to_in_process_owner_clone(self):
         store = FakeStore(self.manifest, [[], []])
