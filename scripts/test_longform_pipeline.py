@@ -2017,6 +2017,98 @@ class ScheduleTests(unittest.TestCase):
 
 
 class FailedJobStateTests(unittest.TestCase):
+    def test_gemini_url_key_is_redacted_from_persisted_text(self):
+        credential = "AQ.UnitTestSecretExample_1234567890"
+        raw = (
+            "503 Server Error for "
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-3.5-flash-lite:generateContent?key={credential}"
+        )
+        safe = pipeline._sanitize_persisted_text(raw)
+        self.assertNotIn(credential, safe)
+        self.assertIn("?key=[REDACTED]", safe)
+        self.assertIn("generativelanguage.googleapis.com", safe)
+
+    def test_nested_ledger_values_are_sanitized_before_write(self):
+        credential = "AQ.UnitTestSecretExample_1234567890"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            ledger = {
+                "schema": 1,
+                "jobs": {
+                    "job": {
+                        "failure": {
+                            "message": f"Gemini failed at https://example.test/generate?key={credential}",
+                            "nested": ["Authorization: Bearer bearerTestToken_1234567890"],
+                        }
+                    }
+                },
+            }
+            with (
+                patch.object(pipeline, "ledger_path", return_value=path),
+                patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+            ):
+                pipeline.save_ledger(ledger)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        serialized = json.dumps(saved)
+        self.assertNotIn(credential, serialized)
+        self.assertNotIn("bearerTestToken_1234567890", serialized)
+        self.assertIn("?key=[REDACTED]", serialized)
+        self.assertIn("Authorization: [REDACTED]", serialized)
+
+    def test_load_ledger_redacts_legacy_sensitive_diagnostics(self):
+        credential = "AQ.UnitTestSecretExample_1234567890"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            path.write_text(json.dumps({
+                "schema": 1,
+                "jobs": {"job": {"failure": {
+                    "message": f"request failed: https://example.test/?key={credential}"
+                }}},
+            }), encoding="utf-8")
+            with patch.object(pipeline, "ledger_path", return_value=path):
+                loaded = pipeline.load_ledger()
+        message = loaded["jobs"]["job"]["failure"]["message"]
+        self.assertNotIn(credential, message)
+        self.assertIn("?key=[REDACTED]", message)
+
+    def test_mark_job_failed_redacts_gemini_key_from_failure_and_quota_reason(self):
+        target_date = "2099-11-29"
+        key = pipeline.make_job_id(
+            "digital_nomad", "18:00",
+            pipeline.publish_time("digital_nomad", "18:00", target_date),
+        )
+        credential = "AQ.UnitTestSecretExample_1234567890"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            path.write_text(json.dumps({
+                "schema": 1,
+                "jobs": {key: {
+                    "job_id": key,
+                    "status": "rendering",
+                    "attempt_count": 1,
+                }},
+            }), encoding="utf-8")
+            with (
+                patch.object(pipeline, "ledger_path", return_value=path),
+                patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+            ):
+                updated = pipeline.mark_job_failed(
+                    "digital_nomad",
+                    "18:00",
+                    target_date,
+                    False,
+                    RuntimeError(
+                        "Gemini HTTP failure: "
+                        f"https://generativelanguage.googleapis.com/generate?key={credential}"
+                    ),
+                )
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(updated)
+        message = saved["jobs"][key]["failure"]["message"]
+        self.assertNotIn(credential, message)
+        self.assertIn("?key=[REDACTED]", message)
+
     def test_render_failure_marks_job_terminal_for_safe_retry(self):
         target_date = "2099-11-29"
         key = pipeline.make_job_id(

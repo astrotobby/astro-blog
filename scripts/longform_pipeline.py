@@ -4757,6 +4757,51 @@ def check_media(path):
     return {"duration_seconds":round(duration,2),"width":video["width"],"height":video["height"],"bytes":path.stat().st_size}
 
 
+def _sanitize_persisted_text(value):
+    """Redact credentials from any diagnostic text written to durable state or logs."""
+    text = str(value or "")
+    # API keys and tokens passed as URL query parameters (Gemini uses ?key=...).
+    text = re.sub(
+        r"""(?i)([?&](?:key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret|sig|signature)=)[^&#\s"'<>]+""",
+        r"\1[REDACTED]",
+        text,
+    )
+    # Credential-bearing headers or key/value diagnostics.
+    text = re.sub(
+        r"""(?i)((?:x-goog-api-key|x-api-key|authorization|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)(?:Bearer\s+[^\s,;]+|"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[REDACTED]",
+        text,
+    )
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
+    # Known provider key formats, even when detached from their original URL/header.
+    text = re.sub(r"(?i)\bAQ\.[A-Za-z0-9._-]{16,}\b", "[REDACTED_GCP_API_KEY]", text)
+    text = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[REDACTED_GCP_API_KEY]", text)
+    text = re.sub(r"\bya29\.[0-9A-Za-z_-]{20,}\b", "[REDACTED_OAUTH_TOKEN]", text)
+    text = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b", "[REDACTED_GITHUB_TOKEN]", text)
+    text = re.sub(
+        r"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+        "[REDACTED_PRIVATE_KEY]",
+        text,
+    )
+    return text
+
+
+def _sanitize_persisted_value(value):
+    """Recursively sanitize nested ledger structures before they touch disk or Git."""
+    if isinstance(value, str):
+        return _sanitize_persisted_text(value)
+    if isinstance(value, list):
+        return [_sanitize_persisted_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_persisted_value(item) for item in value)
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_persisted_value(item)
+            for key, item in value.items()
+        }
+    return value
+
+
 def ledger_path():
     folder=Path(os.environ.get("LONGFORM_STATE_DIR",ROOT/".pipeline"/"longform")).resolve()
     folder.mkdir(parents=True,exist_ok=True)
@@ -4767,7 +4812,8 @@ def load_ledger():
     path=ledger_path()
     try:
         data=json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data.get("jobs"),dict): return data
+        if isinstance(data.get("jobs"),dict):
+            return _sanitize_persisted_value(data)
     except (OSError,ValueError): pass
     return {"schema":1,"jobs":{},"recent_topics":[]}
 
@@ -4805,6 +4851,10 @@ def _merge_ledgers(local, remote):
 def save_ledger(ledger, dry_run=False):
     path = ledger_path()
     active_id = ledger.pop("_active_job_id", None)
+    sanitized = _sanitize_persisted_value(ledger)
+    if isinstance(sanitized, dict):
+        ledger.clear()
+        ledger.update(sanitized)
     try:
         if active_id and active_id in ledger.get("jobs", {}):
             ledger["jobs"][active_id]["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -4903,14 +4953,15 @@ def mark_job_failed(channel, slot, target_date, dry_run, error):
 
         failed_at_dt = datetime.now(timezone.utc)
         failed_at = failed_at_dt.isoformat()
-        error_text = str(error).casefold()
+        safe_error = _sanitize_persisted_text(error)
+        error_text = safe_error.casefold()
         if "quotaexceeded" in error_text or "quota exceeded" in error_text or "dailylimitexceeded" in error_text:
             # A real YouTube quota error must defer the slot, not consume a retry.
             previous_attempts = max(0, int(job.get("attempt_count") or 1) - 1)
             job["attempt_count"] = previous_attempts
             job["status"] = "quota_deferred"
             job["quota_deferred"] = True
-            job["quota_reason"] = str(error)[:500]
+            job["quota_reason"] = safe_error[:500]
             pacific = failed_at_dt.astimezone(ZoneInfo("America/Los_Angeles"))
             reset = datetime.combine(
                 pacific.date() + timedelta(days=1),
@@ -4933,7 +4984,7 @@ def mark_job_failed(channel, slot, target_date, dry_run, error):
         job["failure"] = {
             "stage": previous_status,
             "type": type(error).__name__,
-            "message": str(error)[:500],
+            "message": safe_error[:500],
             "failed_at": failed_at,
             "retry_after": retry_after,
             "attempt_count": attempt_count,
@@ -6176,7 +6227,7 @@ def main():
         return 0
     except Exception as exc:
         mark_job_failed(args.channel, args.slot, args.target_date, args.dry_run, exc)
-        log(f"LONGFORM PIPELINE FAILED: {type(exc).__name__}: {str(exc)[:600]}")
+        log(f"LONGFORM PIPELINE FAILED: {type(exc).__name__}: {_sanitize_persisted_text(exc)[:600]}")
         return 1
     finally:
         if "voice_resume" in sys.modules:
