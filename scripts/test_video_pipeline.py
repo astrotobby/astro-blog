@@ -50,10 +50,11 @@ class StrictVoiceRepairTests(unittest.TestCase):
                 repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts")
 
     def test_non_clone_repair_keeps_the_legacy_edge_route_available(self):
-        self.assertEqual(
-            repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
-            "edge-tts",
-        )
+        with patch.dict(os.environ, {"REQUIRE_CLONED_VOICE": "false"}, clear=False):
+            self.assertEqual(
+                repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
+                "edge-tts",
+            )
 
 
     def test_clone_repair_writes_auditable_shared_reference_provenance(self):
