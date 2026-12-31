@@ -262,7 +262,7 @@ def process_releases(
     page_id = (page_id if page_id is not None else os.environ.get("FACEBOOK_PAGE_ID", "")).strip()
     page_token = (page_token if page_token is not None else os.environ.get("FACEBOOK_PAGE_TOKEN", "")).strip()
     expected = os.environ.get("FACEBOOK_EXPECTED_PAGE_ID", "").strip()
-    if expected and page_id != expected:
+    if not dry_run and expected and page_id != expected:
         raise RuntimeError("Configured FACEBOOK_PAGE_ID does not match the expected AstroSignal Page ID.")
     if not dry_run and (not page_id or not page_token):
         raise RuntimeError("Facebook Page credentials are missing; no Reel was uploaded.")
