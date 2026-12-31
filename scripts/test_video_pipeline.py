@@ -1738,7 +1738,8 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Video attribution (CC BY):", description)
         self.assertIn("Server room maintenance.webm", description)
         self.assertIn("Camera Operator", description)
-        self.assertIn(source["source_url"], description)
+        self.assertIn("Commons source pages: https://commons.wikimedia.org/wiki/", description)
+        self.assertIn(source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"), description)
         self.assertIn("CC BY 4.0", description)
         self.assertIn(source["license_url"], description)
         self.assertIn("Changes: trimmed and converted for this video.", description)
@@ -1774,7 +1775,8 @@ class FootageBriefTests(unittest.TestCase):
         for source in sources:
             self.assertIn(source["title"], description)
             self.assertIn(source["creator"], description)
-            self.assertIn(source["source_url"], description)
+            self.assertIn("Commons source pages: https://commons.wikimedia.org/wiki/", description)
+            self.assertIn(source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"), description)
         self.assertEqual(
             longform_pipeline.add_coverr_attribution(result, sources)["description"],
             description,
