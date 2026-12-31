@@ -4768,7 +4768,7 @@ def _sanitize_persisted_text(value):
     )
     # Credential-bearing headers or key/value diagnostics.
     text = re.sub(
-        r"""(?i)((?:x-goog-api-key|x-api-key|authorization|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"""(?i)((?:x-goog-api-key|x-api-key|authorization|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)(?:Bearer\s+[^\s,;]+|"[^"]*"|'[^']*'|[^\s,;]+)""",
         r"\1[REDACTED]",
         text,
     )
