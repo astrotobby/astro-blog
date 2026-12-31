@@ -4638,8 +4638,51 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
 
 
 
+MAX_YOUTUBE_DESCRIPTION_CHARS = 4900
+
+
+def _compact_commons_attribution_lines(entries):
+    """Group Wikimedia Commons CC BY clips by creator and license to keep credits concise."""
+    grouped = {}
+    for entry in entries:
+        key = (entry["creator"], entry["license_label"], entry["license_url"])
+        grouped.setdefault(key, []).append(entry)
+    lines = []
+    for (creator, license_label, license_url), items in grouped.items():
+        short_creator = creator[:60]
+        clip_parts = []
+        for item in items:
+            short_title = item["title"][:48].rstrip(" .,-;:")
+            clip_parts.append(f"{short_title} ({item['source_url']})")
+        lines.append(
+            f"- {short_creator} ({license_label} {license_url}): " + "; ".join(clip_parts)
+        )
+    return lines
+
+
+def _trim_base_description(base_text, max_chars):
+    """Trim non-credit description copy cleanly while preserving any Coverr credit."""
+    text = str(base_text or "").strip()
+    if len(text) <= max_chars:
+        return text
+    coverr_line = "Videos by Coverr: https://coverr.co/"
+    has_coverr = coverr_line.casefold() in text.casefold()
+    if has_coverr:
+        text = re.sub(r"(?im)^\s*Videos by Coverr:\s*https://coverr\.co/\s*$", "", text).strip()
+    reserve = (len(coverr_line) + 2) if has_coverr else 0
+    budget = max(0, max_chars - reserve)
+    if budget <= 0:
+        return coverr_line[:max_chars] if has_coverr else ""
+    if len(text) > budget:
+        trimmed = text[: max(0, budget - 1)].rstrip()
+        if " " in trimmed and len(trimmed) > 60:
+            trimmed = trimmed.rsplit(" ", 1)[0].rstrip(" ,;:-")
+        text = f"{trimmed}…"
+    return f"{text}\n\n{coverr_line}".strip() if has_coverr else text
+
+
 def add_coverr_attribution(package, stock_sources):
-    """Add required provider and CC BY video credits to the YouTube description."""
+    """Add required provider and CC BY video credits while enforcing <= 4,900 chars."""
     updated = dict(package or {})
     description = str(updated.get("description") or "").strip()
     sources = list(stock_sources or [])
@@ -4655,7 +4698,7 @@ def add_coverr_attribution(package, stock_sources):
     # The renderer's lower-level YouTube wrapper handles Commons attribution for
     # the standard pipeline, but long-form uploads call render_variant directly.
     # Build the same CC BY video attribution here, at the final upload boundary.
-    commons_by = []
+    commons_entries = []
     seen_source_urls = set()
     for source in sources:
         provider = str(source.get("provider") or "").strip().casefold()
@@ -4677,27 +4720,92 @@ def add_coverr_attribution(package, stock_sources):
         license_label = re.sub(
             r"\s+", " ", str(source.get("license_version") or "CC BY")
         ).strip()[:40]
-        commons_by.append(
-            f"- {title} — {creator}; source: {source_url}; "
-            f"licence: {license_label} {license_url}"
-        )
+        commons_entries.append({
+            "title": title,
+            "creator": creator,
+            "source_url": source_url,
+            "license_label": license_label,
+            "license_url": license_url,
+            "verbose_line": (
+                f"- {title} — {creator}; source: {source_url}; "
+                f"licence: {license_label} {license_url}"
+            ),
+        })
 
-    if commons_by:
+    if commons_entries:
         marker = "Video attribution (CC BY):"
+        footer = "Changes: trimmed and converted for this video."
         # Replace any previous generated attribution section, making retries
         # idempotent while always reflecting the exact final scene manifest.
-        description = description.split(marker, 1)[0].rstrip()
-        attribution = (
-            marker + "\n" + "\n".join(commons_by)
-            + "\nChanges: trimmed and converted for this video."
+        base_description = description.split(marker, 1)[0].rstrip()
+        verbose_block = (
+            marker + "\n" + "\n".join(e["verbose_line"] for e in commons_entries)
+            + "\n" + footer
         )
-        description = f"{description}\n\n{attribution}".strip()
+        candidate = f"{base_description}\n\n{verbose_block}".strip()
 
-    if len(description) > 5000:
-        raise RuntimeError(
-            f"Required footage credits make the YouTube description {len(description)} "
-            "characters; the 5,000-character YouTube limit would be exceeded."
-        )
+        if len(candidate) > MAX_YOUTUBE_DESCRIPTION_CHARS:
+            # Pass 1: Compact & group by (creator, license)
+            compact_lines = _compact_commons_attribution_lines(commons_entries)
+            compact_block = marker + "\n" + "\n".join(compact_lines) + "\n" + footer
+            candidate = f"{base_description}\n\n{compact_block}".strip()
+
+        if len(candidate) > MAX_YOUTUBE_DESCRIPTION_CHARS:
+            # Pass 2: Trim base description copy (preserving Coverr credit & >=400 chars)
+            compact_lines = _compact_commons_attribution_lines(commons_entries)
+            compact_block = marker + "\n" + "\n".join(compact_lines) + "\n" + footer
+            allowed_base = max(400, MAX_YOUTUBE_DESCRIPTION_CHARS - len(compact_block) - 2)
+            trimmed_base = _trim_base_description(base_description, allowed_base)
+            candidate = f"{trimmed_base}\n\n{compact_block}".strip()
+
+            if len(candidate) > MAX_YOUTUBE_DESCRIPTION_CHARS:
+                # Pass 3: Hard cap <= 4,900 chars with compact overflow summary
+                trimmed_base = _trim_base_description(base_description, 500)
+                prefix = f"{trimmed_base}\n\n{marker}\n" if trimmed_base else f"{marker}\n"
+                kept_lines = []
+                total_entries = len(commons_entries)
+                included_entries = 0
+                ultra_lines = [
+                    f"- {e['creator'][:40]} ({e['license_label']}): {e['source_url']}"
+                    for e in commons_entries
+                ]
+                for idx, line in enumerate(ultra_lines):
+                    remaining = total_entries - (idx + 1)
+                    overflow_note = (
+                        f"\n(+{remaining} additional Wikimedia Commons CC BY clips; "
+                        "full attribution archived in episode manifest)"
+                        if remaining > 0 else ""
+                    )
+                    trial = (
+                        prefix
+                        + "\n".join(kept_lines + [line])
+                        + overflow_note
+                        + "\n"
+                        + footer
+                    ).strip()
+                    if len(trial) <= MAX_YOUTUBE_DESCRIPTION_CHARS:
+                        kept_lines.append(line)
+                        included_entries += 1
+                    else:
+                        break
+                omitted = total_entries - included_entries
+                overflow_note = (
+                    f"\n(+{omitted} additional Wikimedia Commons CC BY clips; "
+                    "full attribution archived in episode manifest)"
+                    if omitted > 0 else ""
+                )
+                candidate = (
+                    prefix
+                    + "\n".join(kept_lines)
+                    + overflow_note
+                    + "\n"
+                    + footer
+                ).strip()
+
+        description = candidate
+
+    if len(description) > MAX_YOUTUBE_DESCRIPTION_CHARS:
+        description = _trim_base_description(description, MAX_YOUTUBE_DESCRIPTION_CHARS)
     updated["description"] = description
     return updated
 
