@@ -78,6 +78,35 @@ class FacebookReelRendererTests(unittest.TestCase):
             download.assert_not_called()
         self.assertEqual(used, {"456"})
 
+    def test_provider_failure_urls_are_redacted_from_renderer_errors(self):
+        candidate = {
+            "id": 991,
+            "video_files": [
+                {"file_type": "video/mp4", "link": "https://cdn.test/clip.mp4", "width": 1080, "height": 1920}
+            ],
+        }
+        secret = "AQ.UnitTestSecretExample_1234567890"
+        used = set()
+        with tempfile.TemporaryDirectory() as folder:
+            def write_clip(_url, path):
+                Path(path).write_bytes(b"x" * 120_000)
+
+            provider_error = reels.requests.HTTPError(
+                "503 Server Error for "
+                f"https://generativelanguage.googleapis.com/v1beta/models/test:generateContent?key={secret}"
+            )
+            with mock.patch.object(reels, "fetch_pexels_candidates", return_value=[candidate]), \
+                 mock.patch.object(reels, "download_candidate", side_effect=write_clip), \
+                 mock.patch.object(reels, "_verify_scene_visual_match", side_effect=provider_error):
+                with self.assertRaises(RuntimeError) as caught:
+                    reels.select_matching_clip(
+                        {"query": "developer typing on laptop", "beat": "A developer types on a laptop"},
+                        "AI security", "pexels-key", Path(folder), used
+                    )
+
+            self.assertNotIn(secret, str(caught.exception))
+            self.assertIn("?key=[REDACTED]", str(caught.exception))
+
     def test_visual_mismatch_is_rejected_and_clip_removed(self):
         candidate = {
             "id": 789,
