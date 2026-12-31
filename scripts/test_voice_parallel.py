@@ -122,7 +122,7 @@ class VoiceParallelTests(unittest.TestCase):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as archive:
             for index, name in enumerate(dict.fromkeys(self.manifest["chunks"])):
-                archive.writestr(name, wav_bytes(1200 + index))
+                archive.writestr(name, wav_bytes(1200 + index, frames=24000))
 
         store = object.__new__(voice_parallel.Store)
         with patch.object(store, "assets", side_effect=[
