@@ -248,6 +248,31 @@ def validate_repair_voice_provider(cfg: dict, provider: str) -> str:
     return selected
 
 
+def build_repair_voice_provenance(cfg: dict, channel: str, provider: str) -> dict | None:
+    """Attach the exact owner-clone fingerprint needed by downstream Shorts selection."""
+    selected = validate_repair_voice_provider(cfg, provider)
+    from voice_clone import clone_only_required, resolve_chatterbox_settings, voice_reference_fingerprint
+
+    if not clone_only_required(cfg):
+        return None
+    if selected != "chatterbox":
+        raise RuntimeError("Clone-only repair must finish with the Chatterbox provider")
+    fingerprint = voice_reference_fingerprint(cfg, channel)
+    if not fingerprint:
+        raise RuntimeError(
+            "The owner voice reference fingerprint is unavailable; refusing to record "
+            "clone provenance or publish this replacement."
+        )
+    settings = resolve_chatterbox_settings(cfg)
+    return {
+        "provider": "chatterbox",
+        "channel": channel,
+        "model": str(settings.get("model") or "standard"),
+        "reference_fingerprint": f"sha256:{fingerprint}",
+        "verified_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def create_repair_source_archive(
     job_id: str,
     job: dict,
@@ -338,7 +363,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
-    validate_repair_voice_provider(cfg, voice)
+    voice_provenance = build_repair_voice_provenance(cfg, channel, voice)
     video_path = Path(video)
     media = lp.check_media(video_path)
     if lp.renderer._coverage_source_records(assets):
@@ -458,6 +483,10 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     job["stock_sources"] = list(stock_sources) + [thumbnail_record]
     job["media"] = media
     job["voice_provider"] = voice
+    if voice_provenance:
+        job["voice_clone"] = voice_provenance
+    else:
+        job.pop("voice_clone", None)
     job["visual_audit"] = visual_audit
     job["source_release_tag"] = source_archive["tag"]
     job["replacement_at"] = now
