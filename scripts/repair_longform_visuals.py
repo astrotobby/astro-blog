@@ -230,6 +230,24 @@ def create_social_handoff(video: Path, job: dict, replacement: dict, channel: st
     return {"tag": tag, "manifest": manifest}
 
 
+def validate_repair_voice_provider(cfg: dict, provider: str) -> str:
+    """Enforce the shared owner clone whenever production clone-only mode is active."""
+    voice_cfg = (cfg or {}).get("voice") or {}
+    strict_clone = (
+        str(os.environ.get("REQUIRE_CLONED_VOICE") or "").strip().lower() in {"1", "true", "yes", "on"}
+        or bool(voice_cfg.get("clone_required"))
+    )
+    selected = str(provider or "").strip().casefold()
+    if strict_clone and selected not in {"chatterbox", "clone"}:
+        raise RuntimeError(
+            f"Clone-only repair is required, but the renderer selected {selected or 'no voice provider'}; "
+            "the shared owner Chatterbox voice must be used."
+        )
+    if selected not in {"edge-tts", "chatterbox", "clone"}:
+        raise RuntimeError(f"Unexpected narrator provider in repair render: {selected or 'unset'}.")
+    return selected
+
+
 def repair_one(job_id: str, replace_old: bool = True) -> dict:
     ledger = lp.load_ledger()
     jobs = ledger.get("jobs") or {}
@@ -293,8 +311,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
-    if voice not in {"edge-tts", "chatterbox", "clone"}:
-        raise RuntimeError(f"Expected the configured narrator (chatterbox or edge-tts), received {voice!r}.")
+    validate_repair_voice_provider(cfg, voice)
     video_path = Path(video)
     media = lp.check_media(video_path)
     if lp.renderer._coverage_source_records(assets):
