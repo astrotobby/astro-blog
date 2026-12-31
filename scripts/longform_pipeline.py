@@ -4639,7 +4639,7 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
 
 
 def add_coverr_attribution(package, stock_sources):
-    """Add required provider and CC BY video credits to the YouTube description."""
+    """Add compact, complete provider and CC BY video credits to the YouTube description."""
     updated = dict(package or {})
     description = str(updated.get("description") or "").strip()
     sources = list(stock_sources or [])
@@ -4652,11 +4652,14 @@ def add_coverr_attribution(package, stock_sources):
         credit = "Videos by Coverr: https://coverr.co/"
         description = f"{description}\n\n{credit}".strip()
 
-    # The renderer's lower-level YouTube wrapper handles Commons attribution for
-    # the standard pipeline, but long-form uploads call render_variant directly.
-    # Build the same CC BY video attribution here, at the final upload boundary.
-    commons_by = []
-    seen_source_urls = set()
+    # Put each license URL once per license group instead of repeating it for every
+    # clip. Each CC BY work still retains its exact title, creator and source URL.
+    # This keeps the mandatory attribution while leaving room for the editorial
+    # description under YouTube's hard 5,000-character limit.
+    grouped: dict[tuple[str, str], list[str]] = {}
+    seen_source_urls: set[str] = set()
+    source_page_prefix = "https://commons.wikimedia.org/wiki/"
+    compact_source_refs: list[str] = []
     for source in sources:
         provider = str(source.get("provider") or "").strip().casefold()
         license_id = str(source.get("license") or "").strip().casefold()
@@ -4672,25 +4675,50 @@ def add_coverr_attribution(package, stock_sources):
         if source_url in seen_source_urls:
             continue
         seen_source_urls.add(source_url)
-        title = re.sub(r"\s+", " ", str(source.get("title") or "Untitled video")).strip()[:120]
-        creator = re.sub(r"\s+", " ", str(source.get("creator") or "Unknown creator")).strip()[:100]
+        title = re.sub(r"\s+", " ", str(source.get("title") or "Untitled video")).strip()
+        creator = re.sub(r"\s+", " ", str(source.get("creator") or "Unknown creator")).strip()
         license_label = re.sub(
             r"\s+", " ", str(source.get("license_version") or "CC BY")
-        ).strip()[:40]
-        commons_by.append(
-            f"- {title} — {creator}; source: {source_url}; "
-            f"licence: {license_label} {license_url}"
+        ).strip()
+        if source_url.startswith(source_page_prefix):
+            source_ref = source_url[len(source_page_prefix):]
+            compact_source_refs.append(source_ref)
+        else:
+            source_ref = source_url
+        grouped.setdefault((license_label, license_url), []).append(
+            f"- {title} — {creator}: {source_ref}"
         )
 
-    if commons_by:
+    if grouped:
         marker = "Video attribution (CC BY):"
-        # Replace any previous generated attribution section, making retries
-        # idempotent while always reflecting the exact final scene manifest.
+        # Replace any prior generated block so reruns are idempotent.
         description = description.split(marker, 1)[0].rstrip()
-        attribution = (
-            marker + "\n" + "\n".join(commons_by)
-            + "\nChanges: trimmed and converted for this video."
-        )
+        credit_lines = [
+            marker,
+            "Changes: trimmed and converted for this video.",
+            "Commons source pages: " + source_page_prefix,
+        ]
+        for (license_label, license_url), entries in sorted(grouped.items()):
+            credit_lines.append(f"{license_label}: {license_url}")
+            credit_lines.extend(entries)
+        attribution = "\n".join(credit_lines)
+        available = 5000 - len(attribution) - 2
+        if available < 0:
+            raise RuntimeError(
+                f"Required footage attributions alone need {len(attribution)} characters; "
+                "the 5,000-character YouTube limit would be exceeded."
+            )
+        if len(description) > available:
+            # Keep the opening summary and search context, not a broken credit list.
+            if available <= 0:
+                description = ""
+            elif available == 1:
+                description = "…"
+            else:
+                shortened = description[:available - 1]
+                if " " in shortened:
+                    shortened = shortened.rsplit(" ", 1)[0]
+                description = shortened.rstrip() + "…"
         description = f"{description}\n\n{attribution}".strip()
 
     if len(description) > 5000:
@@ -4700,6 +4728,7 @@ def add_coverr_attribution(package, stock_sources):
         )
     updated["description"] = description
     return updated
+
 
 def validate_longform_duration(duration):
     try:

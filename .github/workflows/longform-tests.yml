@@ -13,6 +13,8 @@ on:
       - "scripts/test_manus_pool.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
+      - "scripts/repair_longform_visuals.py"
+      - "scripts/test_video_pipeline.py"
       - "scripts/motion_cards.py"
       - "scripts/tts_nvidia_riva.py"
       - "scripts/test_nvidia_riva_tts.py"
@@ -85,6 +87,8 @@ jobs:
             scripts/longform_pipeline.py \
             scripts/build_script.py \
             scripts/generate_video.py \
+            scripts/repair_longform_visuals.py \
+            scripts/test_video_pipeline.py \
             scripts/motion_cards.py \
             scripts/tts_nvidia_riva.py \
             scripts/test_nvidia_riva_tts.py \
@@ -120,6 +124,11 @@ jobs:
 
       - name: YouTube channel routing tests
         run: python scripts/test_youtube_channel_routing.py
+
+      - name: Strict voice-clone repair regression tests
+        run: python scripts/test_video_pipeline.py StrictVoiceRepairTests
+      - name: Repair source archive and Shorts eligibility tests
+        run: python scripts/test_video_pipeline.py RepairSourceArchiveTests
 
       - name: Existing pipeline regression tests
         run: python scripts/test_pipeline_improvements.py

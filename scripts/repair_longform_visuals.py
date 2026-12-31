@@ -230,6 +230,76 @@ def create_social_handoff(video: Path, job: dict, replacement: dict, channel: st
     return {"tag": tag, "manifest": manifest}
 
 
+def validate_repair_voice_provider(cfg: dict, provider: str) -> str:
+    """Enforce the shared owner clone whenever production clone-only mode is active."""
+    voice_cfg = (cfg or {}).get("voice") or {}
+    strict_clone = (
+        str(os.environ.get("REQUIRE_CLONED_VOICE") or "").strip().lower() in {"1", "true", "yes", "on"}
+        or bool(voice_cfg.get("clone_required"))
+    )
+    selected = str(provider or "").strip().casefold()
+    if strict_clone and selected not in {"chatterbox", "clone"}:
+        raise RuntimeError(
+            f"Clone-only repair is required, but the renderer selected {selected or 'no voice provider'}; "
+            "the shared owner Chatterbox voice must be used."
+        )
+    if selected not in {"edge-tts", "chatterbox", "clone"}:
+        raise RuntimeError(f"Unexpected narrator provider in repair render: {selected or 'unset'}.")
+    return selected
+
+
+def build_repair_voice_provenance(cfg: dict, channel: str, provider: str) -> dict | None:
+    """Attach the exact owner-clone fingerprint needed by downstream Shorts selection."""
+    selected = validate_repair_voice_provider(cfg, provider)
+    from voice_clone import clone_only_required, resolve_chatterbox_settings, voice_reference_fingerprint
+
+    if not clone_only_required(cfg):
+        return None
+    if selected != "chatterbox":
+        raise RuntimeError("Clone-only repair must finish with the Chatterbox provider")
+    fingerprint = voice_reference_fingerprint(cfg, channel)
+    if not fingerprint:
+        raise RuntimeError(
+            "The owner voice reference fingerprint is unavailable; refusing to record "
+            "clone provenance or publish this replacement."
+        )
+    settings = resolve_chatterbox_settings(cfg)
+    return {
+        "provider": "chatterbox",
+        "channel": channel,
+        "model": str(settings.get("model") or "standard"),
+        "reference_fingerprint": f"sha256:{fingerprint}",
+        "verified_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def create_repair_source_archive(
+    job_id: str,
+    job: dict,
+    video_path: Path,
+    channel: str,
+    replacement: dict,
+) -> dict:
+    """Create the canonical permanent MP4 archive for downstream Shorts workers."""
+    from create_longform_social_release import create_permanent_source_release
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not token:
+        raise RuntimeError("GitHub token is required to preserve the permanent Shorts source archive")
+    repo = os.environ.get("GITHUB_REPOSITORY", "astrotobby/AI-GEMS")
+    source_job = dict(job)
+    source_job["video_id"] = str(replacement.get("video_id") or "")
+    source_job["url"] = str(replacement.get("url") or "")
+    source_job["package"] = dict(job.get("package") or {})
+    if not source_job["video_id"] or not source_job["url"]:
+        raise RuntimeError("Replacement upload is missing its YouTube identity for source archival")
+    github_env = dict(os.environ)
+    github_env["GH_TOKEN"] = token
+    return create_permanent_source_release(
+        repo, job_id, video_path, source_job, channel, github_env
+    )
+
+
 def repair_one(job_id: str, replace_old: bool = True) -> dict:
     ledger = lp.load_ledger()
     jobs = ledger.get("jobs") or {}
@@ -293,8 +363,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     video, _duration, _words, voice = lp.renderer.render_variant(
         "horizontal", package["narration"], script, cfg, assets, None
     )
-    if voice not in {"edge-tts", "chatterbox", "clone"}:
-        raise RuntimeError(f"Expected the configured narrator (chatterbox or edge-tts), received {voice!r}.")
+    voice_provenance = build_repair_voice_provenance(cfg, channel, voice)
     video_path = Path(video)
     media = lp.check_media(video_path)
     if lp.renderer._coverage_source_records(assets):
@@ -372,7 +441,24 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
             f"Replacement thumbnail verification failed; original video remains public: {str(exc)[:220]}"
         ) from exc
 
-    # The replacement is verified with the original visibility and scheduled release time
+    # Preserve the exact replacement MP4 under the permanent source tag used by Shorts.
+    # The original remains untouched until that archive is fully verified.
+    try:
+        source_archive = create_repair_source_archive(
+            job_id, job, video_path, channel, replacement
+        )
+    except Exception as exc:
+        try:
+            set_private_and_verify(
+                yt, replacement["video_id"], identity["id"], contains_synthetic_media
+            )
+        except Exception as rollback_exc:
+            log(f"Could not roll back unarchived replacement to private: {str(rollback_exc)[:180]}")
+        raise RuntimeError(
+            f"Permanent Shorts source archive failed; original video remains unchanged: {str(exc)[:300]}"
+        ) from exc
+
+    # The replacement is uploaded, visually verified, thumbnail-verified, and archived
     # before the old version is made private.
     if replace_old:
         set_private_and_verify(yt, original_video_id, identity["id"])
@@ -397,7 +483,12 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     job["stock_sources"] = list(stock_sources) + [thumbnail_record]
     job["media"] = media
     job["voice_provider"] = voice
+    if voice_provenance:
+        job["voice_clone"] = voice_provenance
+    else:
+        job.pop("voice_clone", None)
     job["visual_audit"] = visual_audit
+    job["source_release_tag"] = source_archive["tag"]
     job["replacement_at"] = now
     job["replacement_reason"] = "quality_standard_repair"
     job["replacement_original_privacy"] = old_status.get("privacyStatus")

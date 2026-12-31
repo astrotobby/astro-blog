@@ -23,10 +23,107 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_script  # noqa: E402
 import generate_video  # noqa: E402
 import motion_cards  # noqa: E402
+import repair_longform_visuals  # noqa: E402
+import create_longform_social_release  # noqa: E402
 import influencer  # noqa: E402
 import longform_pipeline as longform_pipeline  # noqa: E402
 import seed_footage_history  # noqa: E402
 from common import load_config  # noqa: E402
+
+
+class StrictVoiceRepairTests(unittest.TestCase):
+    def test_clone_required_repair_rejects_edge_tts(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+            repair_longform_visuals.validate_repair_voice_provider(cfg, "edge-tts")
+
+    def test_clone_required_repair_accepts_chatterbox(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        self.assertEqual(
+            repair_longform_visuals.validate_repair_voice_provider(cfg, "chatterbox"),
+            "chatterbox",
+        )
+
+    def test_environment_clone_only_switch_overrides_legacy_voice_config(self):
+        with patch.dict(os.environ, {"REQUIRE_CLONED_VOICE": "true"}, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+                repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts")
+
+    def test_non_clone_repair_keeps_the_legacy_edge_route_available(self):
+        self.assertEqual(
+            repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
+            "edge-tts",
+        )
+
+
+    def test_clone_repair_writes_auditable_shared_reference_provenance(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with patch("voice_clone.clone_only_required", return_value=True), patch(
+            "voice_clone.voice_reference_fingerprint", return_value="223fdd9eb7d8c7c942f3"
+        ), patch(
+            "voice_clone.resolve_chatterbox_settings", return_value={"model": "standard"}
+        ):
+            provenance = repair_longform_visuals.build_repair_voice_provenance(
+                cfg, "digital_nomad", "chatterbox"
+            )
+        self.assertEqual(provenance["provider"], "chatterbox")
+        self.assertEqual(provenance["channel"], "digital_nomad")
+        self.assertEqual(provenance["model"], "standard")
+        self.assertEqual(provenance["reference_fingerprint"], "sha256:223fdd9eb7d8c7c942f3")
+        self.assertIn("verified_at", provenance)
+
+    def test_clone_repair_refuses_to_record_missing_reference_fingerprint(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with patch("voice_clone.clone_only_required", return_value=True), patch(
+            "voice_clone.voice_reference_fingerprint", return_value=""
+        ):
+            with self.assertRaisesRegex(RuntimeError, "fingerprint is unavailable"):
+                repair_longform_visuals.build_repair_voice_provenance(
+                    cfg, "digital_nomad", "chatterbox"
+                )
+
+class RepairSourceArchiveTests(unittest.TestCase):
+    def test_repair_archives_the_replacement_video_under_the_canonical_shorts_tag(self):
+        source_job = {
+            "video_id": "old-video",
+            "url": "https://youtu.be/old-video",
+            "package": {"title": "Saved story"},
+        }
+        replacement = {
+            "video_id": "new-video",
+            "url": "https://youtu.be/new-video",
+        }
+        video_path = Path("/tmp/repaired-source.mp4")
+        expected = {"tag": "longform-source-job123", "manifest": {"video_id": "new-video"}}
+        with patch.dict(
+            os.environ,
+            {"GITHUB_REPOSITORY": "astrotobby/AI-GEMS", "GH_TOKEN": "test-token"},
+            clear=False,
+        ), patch.object(
+            create_longform_social_release,
+            "create_permanent_source_release",
+            return_value=expected,
+        ) as create_release:
+            result = repair_longform_visuals.create_repair_source_archive(
+                "job123", source_job, video_path, "digital_nomad", replacement
+            )
+        self.assertEqual(result, expected)
+        args = create_release.call_args.args
+        self.assertEqual(args[0], "astrotobby/AI-GEMS")
+        self.assertEqual(args[1], "job123")
+        self.assertEqual(args[2], video_path)
+        self.assertEqual(args[3]["video_id"], "new-video")
+        self.assertEqual(args[3]["url"], "https://youtu.be/new-video")
+        self.assertEqual(args[4], "digital_nomad")
+        self.assertEqual(args[5]["GH_TOKEN"], "test-token")
+
+    def test_repair_refuses_to_create_archive_without_github_token(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "GitHub token is required"):
+                repair_longform_visuals.create_repair_source_archive(
+                    "job123", {"package": {}}, Path("/tmp/repaired-source.mp4"),
+                    "digital_nomad", {"video_id": "new-video", "url": "https://youtu.be/new-video"},
+                )
 
 
 class ManusEngagementReviewTests(unittest.TestCase):
@@ -1738,12 +1835,47 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Video attribution (CC BY):", description)
         self.assertIn("Server room maintenance.webm", description)
         self.assertIn("Camera Operator", description)
-        self.assertIn(source["source_url"], description)
+        self.assertIn("Commons source pages: https://commons.wikimedia.org/wiki/", description)
+        self.assertIn(source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"), description)
         self.assertIn("CC BY 4.0", description)
         self.assertIn(source["license_url"], description)
         self.assertIn("Changes: trimmed and converted for this video.", description)
         self.assertEqual(
             longform_pipeline.add_coverr_attribution(credited, [source])["description"],
+            description,
+        )
+
+    def test_commons_cc_by_attribution_compacts_license_links_and_preserves_every_work(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:credit-{index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Documentary server room operation, camera angle {index}.webm",
+                "creator": f"Camera operator {index}",
+                "source_url": f"https://commons.wikimedia.org/wiki/File:Documentary_server_room_operation_camera_angle_{index}.webm",
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(1, 31)
+        ]
+        package = {
+            "title": "A detailed documentary",
+            "description": "A " + ("long but useful opening description. " * 120),
+        }
+        result = longform_pipeline.add_coverr_attribution(package, sources)
+        description = result["description"]
+        self.assertLessEqual(len(description), 5000)
+        self.assertIn("CC BY 4.0: https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertEqual(description.count("https://creativecommons.org/licenses/by/4.0/"), 1)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        for source in sources:
+            self.assertIn(source["title"], description)
+            self.assertIn(source["creator"], description)
+            self.assertIn("Commons source pages: https://commons.wikimedia.org/wiki/", description)
+            self.assertIn(source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"), description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
             description,
         )
 

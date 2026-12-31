@@ -223,18 +223,39 @@ class Store:
 
     def restore(self, rid: int, manifest: dict, directory: Path, assets: dict | None = None) -> None:
         assets = self.assets(rid) if assets is None else assets
-        # Workers upload cumulative zip checkpoints, keeping API usage low.
+        # Workers replace cumulative checkpoint ZIPs and delete superseded assets.
+        # A parent may hold a just-stale asset ID from its previous API listing.
+        # On 404, refresh the release listing and continue with the current ZIPs.
         wanted = set(missing_chunks(manifest, directory))
         if not wanted:
             return
-        checkpoints = sorted(
-            (a for n, a in assets.items() if n.startswith("checkpoint-") and n.endswith(".zip")),
-            key=lambda a: int(a["id"]), reverse=True,
-        )
-        for asset in checkpoints:
-            if not wanted:
+        attempted: set[int] = set()
+        while wanted:
+            checkpoints = sorted(
+                (
+                    asset for name, asset in assets.items()
+                    if name.startswith("checkpoint-") and name.endswith(".zip")
+                    and int(asset.get("id") or 0) not in attempted
+                ),
+                key=lambda asset: int(asset["id"]),
+                reverse=True,
+            )
+            if not checkpoints:
                 break
-            payload = self.download(asset)
+            asset = checkpoints[0]
+            asset_id = int(asset["id"])
+            attempted.add(asset_id)
+            try:
+                payload = self.download(asset)
+            except RuntimeError as exc:
+                if "HTTP 404" not in str(exc):
+                    raise
+                log(
+                    f"Voice checkpoint asset {asset_id} was replaced during restore; "
+                    "refreshing the release asset list"
+                )
+                assets = self.assets(rid)
+                continue
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 for name in archive.namelist():
                     if name not in wanted or not CHUNK_RE.fullmatch(name):
@@ -249,6 +270,7 @@ class Store:
                         wanted.remove(name)
                     finally:
                         temp.unlink(missing_ok=True)
+
 
     def runs(self) -> list[dict]:
         return self.request(
