@@ -1,0 +1,39 @@
+name: Publish Temp AstroSignal FB Reels (2026-12-31)
+on:
+  push:
+    branches:
+      - temp/fb-reels-20261231
+    paths:
+      - ".github/workflows/publish-temp-fb-reels-20261231.yml"
+permissions:
+  contents: write
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode and verify 28 AstroSignal Reels
+        run: |
+          mkdir -p /tmp/reels
+          cd temp-reels-20261231
+          for f in $(awk '{print $2}' sha256sums.txt); do
+            for p in ${f}.part*.b64; do
+              base64 -d "$p"
+            done > "/tmp/reels/${f}"
+          done
+          cp sha256sums.txt /tmp/reels/sha256sums.txt
+          cd /tmp/reels
+          sha256sum -c sha256sums.txt
+          ls -lh /tmp/reels/*.mp4 | wc -l
+      - name: Create GitHub Release and upload 28 MP4 assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="fb-reels-temp-20261231"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/reels/*.mp4 --clobber
+          else
+            gh release create "$TAG" /tmp/reels/*.mp4 \
+              --title "Temp AstroSignal FB Reels (2026-12-31)" \
+              --notes "Temporary hosting for Metricool scheduling of 28 AstroSignal Facebook Reels."
+          fi
