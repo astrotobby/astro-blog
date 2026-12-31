@@ -9,7 +9,9 @@ import render_facebook_reels as reels
 class FacebookReelRendererTests(unittest.TestCase):
     def test_ass_time_and_escape_are_deterministic(self):
         self.assertEqual(reels.ass_time(62.345), "0:01:02.35")
-        self.assertEqual(reels.ass_escape("A {hook}\nwith a slash \\"), r"A \{hook\}\Nwith a slash \\\\")
+        expected = "A \\{hook\\}\\Nwith a slash \\\\"
+        actual = reels.ass_escape("A {hook}\\nwith a slash \\\\")
+        self.assertEqual(actual, expected)
 
     def test_video_file_options_reject_non_mp4_and_rank_portrait(self):
         video = {
