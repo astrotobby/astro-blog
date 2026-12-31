@@ -248,6 +248,33 @@ def validate_repair_voice_provider(cfg: dict, provider: str) -> str:
     return selected
 
 
+def create_repair_source_archive(
+    job_id: str,
+    job: dict,
+    video_path: Path,
+    channel: str,
+    replacement: dict,
+) -> dict:
+    """Create the canonical permanent MP4 archive for downstream Shorts workers."""
+    from create_longform_social_release import create_permanent_source_release
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not token:
+        raise RuntimeError("GitHub token is required to preserve the permanent Shorts source archive")
+    repo = os.environ.get("GITHUB_REPOSITORY", "astrotobby/AI-GEMS")
+    source_job = dict(job)
+    source_job["video_id"] = str(replacement.get("video_id") or "")
+    source_job["url"] = str(replacement.get("url") or "")
+    source_job["package"] = dict(job.get("package") or {})
+    if not source_job["video_id"] or not source_job["url"]:
+        raise RuntimeError("Replacement upload is missing its YouTube identity for source archival")
+    github_env = dict(os.environ)
+    github_env["GH_TOKEN"] = token
+    return create_permanent_source_release(
+        repo, job_id, video_path, source_job, channel, github_env
+    )
+
+
 def repair_one(job_id: str, replace_old: bool = True) -> dict:
     ledger = lp.load_ledger()
     jobs = ledger.get("jobs") or {}
@@ -389,7 +416,24 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
             f"Replacement thumbnail verification failed; original video remains public: {str(exc)[:220]}"
         ) from exc
 
-    # The replacement is verified with the original visibility and scheduled release time
+    # Preserve the exact replacement MP4 under the permanent source tag used by Shorts.
+    # The original remains untouched until that archive is fully verified.
+    try:
+        source_archive = create_repair_source_archive(
+            job_id, job, video_path, channel, replacement
+        )
+    except Exception as exc:
+        try:
+            set_private_and_verify(
+                yt, replacement["video_id"], identity["id"], contains_synthetic_media
+            )
+        except Exception as rollback_exc:
+            log(f"Could not roll back unarchived replacement to private: {str(rollback_exc)[:180]}")
+        raise RuntimeError(
+            f"Permanent Shorts source archive failed; original video remains unchanged: {str(exc)[:300]}"
+        ) from exc
+
+    # The replacement is uploaded, visually verified, thumbnail-verified, and archived
     # before the old version is made private.
     if replace_old:
         set_private_and_verify(yt, original_video_id, identity["id"])
@@ -415,6 +459,7 @@ def repair_one(job_id: str, replace_old: bool = True) -> dict:
     job["media"] = media
     job["voice_provider"] = voice
     job["visual_audit"] = visual_audit
+    job["source_release_tag"] = source_archive["tag"]
     job["replacement_at"] = now
     job["replacement_reason"] = "quality_standard_repair"
     job["replacement_original_privacy"] = old_status.get("privacyStatus")
