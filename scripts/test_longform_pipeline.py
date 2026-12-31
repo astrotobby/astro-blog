@@ -2054,7 +2054,7 @@ class FailedJobStateTests(unittest.TestCase):
         self.assertNotIn(credential, serialized)
         self.assertNotIn("bearerTestToken_1234567890", serialized)
         self.assertIn("?key=[REDACTED]", serialized)
-        self.assertIn("Bearer [REDACTED]", serialized)
+        self.assertIn("Authorization: [REDACTED]", serialized)
 
     def test_load_ledger_redacts_legacy_sensitive_diagnostics(self):
         credential = "AQ.UnitTestSecretExample_1234567890"
