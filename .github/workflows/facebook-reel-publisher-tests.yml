@@ -1,0 +1,38 @@
+name: Facebook Reel publisher tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/facebook_reel_publisher.py"
+      - "scripts/test_facebook_reel_publisher.py"
+      - ".github/workflows/facebook-reel-publisher.yml"
+      - ".github/workflows/facebook-reel-publisher-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/facebook_reel_publisher.py"
+      - "scripts/test_facebook_reel_publisher.py"
+      - ".github/workflows/facebook-reel-publisher.yml"
+      - ".github/workflows/facebook-reel-publisher-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install HTTP client
+        run: python -m pip install --disable-pip-version-check requests PyYAML
+      - name: Compile Page publisher
+        run: python -m py_compile scripts/facebook_reel_publisher.py scripts/test_facebook_reel_publisher.py
+      - name: Verify Page publisher Graph API and idempotency tests
+        run: python scripts/test_facebook_reel_publisher.py -v
+      - name: Parse Page publisher workflow YAML
+        run: python -c 'import yaml; yaml.safe_load(open(".github/workflows/facebook-reel-publisher.yml", encoding="utf-8")); yaml.safe_load(open(".github/workflows/facebook-reel-publisher-tests.yml", encoding="utf-8")); print("publisher workflows parsed")'
