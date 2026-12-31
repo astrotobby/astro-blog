@@ -4757,6 +4757,50 @@ def check_media(path):
     return {"duration_seconds":round(duration,2),"width":video["width"],"height":video["height"],"bytes":path.stat().st_size}
 
 
+GOOGLE_API_KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{35}")
+OAUTH_BEARER_PATTERN = re.compile(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]{20,}")
+GOOGLE_ACCESS_TOKEN_PATTERN = re.compile(r"\\bya29\\.[A-Za-z0-9_-]{20,}")
+PRIVATE_KEY_BLOCK_PATTERN = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+    re.DOTALL,
+)
+SENSITIVE_QUERY_PARAMETER_PATTERN = re.compile(
+    r"(?i)([?&](?:key|api_key|apikey|access_token|refresh_token|client_secret|authorization)=)[^&#\\s\\\"'<>]+"
+)
+SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)\\b(api[_-]?key|google[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\\s*[:=]\\s*([\\\"']?)([A-Za-z0-9._~+/-]{16,})\\2"
+)
+SENSITIVE_LEDGER_FIELD = re.compile(
+    r"(?i)^(?:api[_-]?key|google[_-]?api[_-]?key|pexels[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization)$"
+)
+
+
+def sanitize_ledger_payload(value):
+    """Redact provider credentials before long-form metadata is persisted to Git."""
+    if isinstance(value, dict):
+        safe = {}
+        for key, item in value.items():
+            if SENSITIVE_LEDGER_FIELD.fullmatch(str(key)):
+                safe[key] = "[REDACTED_SECRET]"
+            else:
+                safe[key] = sanitize_ledger_payload(item)
+        return safe
+    if isinstance(value, list):
+        return [sanitize_ledger_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_ledger_payload(item) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    text = GOOGLE_API_KEY_PATTERN.sub("[REDACTED_GOOGLE_API_KEY]", value)
+    text = GOOGLE_ACCESS_TOKEN_PATTERN.sub("[REDACTED_GOOGLE_ACCESS_TOKEN]", text)
+    text = OAUTH_BEARER_PATTERN.sub("Bearer [REDACTED_TOKEN]", text)
+    text = PRIVATE_KEY_BLOCK_PATTERN.sub("[REDACTED_PRIVATE_KEY]", text)
+    text = SENSITIVE_QUERY_PARAMETER_PATTERN.sub(r"\\1[REDACTED_SECRET]", text)
+    text = SENSITIVE_ASSIGNMENT_PATTERN.sub(r"\\1= [REDACTED_SECRET]", text)
+    return text
+
+
 def ledger_path():
     folder=Path(os.environ.get("LONGFORM_STATE_DIR",ROOT/".pipeline"/"longform")).resolve()
     folder.mkdir(parents=True,exist_ok=True)
@@ -4803,6 +4847,9 @@ def _merge_ledgers(local, remote):
 
 
 def save_ledger(ledger, dry_run=False):
+    # A harvested webpage, media URL, or model response can accidentally contain
+    # provider credentials. Scrub the entire nested record before any local or Git write.
+    ledger = sanitize_ledger_payload(ledger)
     path = ledger_path()
     active_id = ledger.pop("_active_job_id", None)
     try:
@@ -4836,13 +4883,13 @@ def save_ledger(ledger, dry_run=False):
             shown = git("show", f"origin/{ref}:{rel}")
             if shown.returncode == 0 and shown.stdout.strip():
                 try:
-                    remote = json.loads(shown.stdout)
+                    remote = sanitize_ledger_payload(json.loads(shown.stdout))
                 except ValueError:
                     raise RuntimeError("Remote long-form ledger is not valid JSON; refusing to overwrite it")
 
             # A second channel worker may have committed while this job rendered.
             local = json.loads(path.read_text(encoding="utf-8"))
-            merged = _merge_ledgers(local, remote)
+            merged = sanitize_ledger_payload(_merge_ledgers(local, remote))
             reset = git("reset", "--mixed", f"origin/{ref}")
             if reset.returncode:
                 last_error = reset.stderr[-250:]
