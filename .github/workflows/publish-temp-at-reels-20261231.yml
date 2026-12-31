@@ -1,0 +1,31 @@
+name: Publish Temp Astro Tobby Profile FB Reels (2026-12-31)
+on:
+  push:
+    branches:
+      - temp/fb-reels-20261231
+    paths:
+      - ".github/workflows/publish-temp-at-reels-20261231.yml"
+permissions:
+  contents: write
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode and verify 28 Astro Tobby Profile Reels zip
+        run: |
+          cd temp-at-reels-20261231
+          for p in $(ls astro-tobby-reels-28.zip.part*.b64 | sort); do
+            base64 -d "$p"
+          done > /tmp/astro-tobby-reels-28.zip
+          cp sha256sum.txt /tmp/sha256sum.txt
+          cd /tmp
+          sha256sum -c sha256sum.txt
+          ls -l /tmp/astro-tobby-reels-28.zip
+          unzip -l /tmp/astro-tobby-reels-28.zip | tail -1
+      - name: Upload zip to temporary GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload fb-reels-temp-20261231 /tmp/astro-tobby-reels-28.zip --clobber
+          gh release view fb-reels-temp-20261231 --json assets --jq '.assets[] | "\(.name) \(.size)"'
