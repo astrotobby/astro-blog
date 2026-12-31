@@ -54,6 +54,16 @@ def ass_escape(value: str) -> str:
             .replace("\n", r"\N"))
 
 
+def wrap_hook(value: str, width: int = 24) -> str:
+    """Wrap a short hook into safe mobile-width lines before ASS escaping."""
+    clean = " ".join(str(value or "").split())
+    if not clean:
+        return ""
+    return "\\n".join(textwrap.wrap(
+        clean, width=width, break_long_words=False, break_on_hyphens=False
+    ))
+
+
 def video_file_options(video: dict) -> list[dict]:
     files = [
         f for f in (video.get("video_files") or [])
@@ -218,7 +228,7 @@ def render_reel(job: dict, out_dir: Path, cfg: dict, pexels_key: str) -> dict:
         )
         cursor += segment_duration
 
-    hook = ass_escape(str(job.get("hook") or title))
+    hook = ass_escape(wrap_hook(str(job.get("hook") or title)))
     ass_path = work_dir / "captions.ass"
     ass_lines = [
         "[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920",
@@ -226,7 +236,7 @@ def render_reel(job: dict, out_dir: Path, cfg: dict, pexels_key: str) -> dict:
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         "Style: Default,Arial,66,&H00FFFFFF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,72,72,270,1",
-        "Style: Hook,Arial,82,&H0000D7FF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,8,70,70,200,1",
+        "Style: Hook,Arial,70,&H0000D7FF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,8,70,70,150,1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         f"Dialogue: 1,0:00:00.00,0:00:03.00,Hook,,0,0,0,,{hook}",
