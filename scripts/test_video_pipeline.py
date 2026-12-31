@@ -13,6 +13,7 @@ import sys
 import unittest
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
