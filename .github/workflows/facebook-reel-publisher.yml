@@ -1,0 +1,88 @@
+name: Publish verified Facebook Page Reels
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify ready Reel releases without uploading to Facebook"
+        type: boolean
+        required: true
+        default: true
+      limit:
+        description: "Maximum verified Reels to process in one run"
+        type: number
+        required: true
+        default: 2
+
+permissions:
+  contents: write
+
+concurrency:
+  group: facebook-reel-page-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+      FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
+      FACEBOOK_EXPECTED_PAGE_ID: "110065884123054"
+      FACEBOOK_GRAPH_VERSION: "v27.0"
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      RUN_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || 2 }}
+    steps:
+      - name: Checkout social publishing ledger and worker
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install publisher HTTP dependency
+        run: python -m pip install --disable-pip-version-check requests
+
+      - name: Run publisher regression tests
+        run: python scripts/test_facebook_reel_publisher.py -v
+
+      - name: Require Page credentials for live publishing
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          test -n "$FACEBOOK_PAGE_ID" || { echo "::error::FACEBOOK_PAGE_ID is missing"; exit 1; }
+          test -n "$FACEBOOK_PAGE_TOKEN" || { echo "::error::FACEBOOK_PAGE_TOKEN is missing"; exit 1; }
+          test "$FACEBOOK_PAGE_ID" = "$FACEBOOK_EXPECTED_PAGE_ID" || { echo "::error::Configured Page ID is not the AstroSignal Page"; exit 1; }
+
+      - name: Process verified Reel releases
+        run: |
+          set -euo pipefail
+          ARGS=(--limit "$RUN_LIMIT")
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
+          python scripts/facebook_reel_publisher.py "${ARGS[@]}"
+
+      - name: Persist Page Reel idempotency ledger
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f .pipeline/state/facebook_reel_publish_ledger.json ]; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .pipeline/state/facebook_reel_publish_ledger.json
+          if git diff --cached --quiet; then echo "No Reel ledger changes."; exit 0; fi
+          git commit -m "Persist Facebook Page Reel publication ledger [skip ci]"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            git fetch origin main
+            git rebase origin/main
+          done
+          echo "::error::Could not persist Facebook Reel ledger after three attempts."
+          exit 1
