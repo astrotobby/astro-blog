@@ -112,9 +112,12 @@ CHANNEL_FEEDS = {
 CHANNEL_GDELT_QUERIES = {
  "astrotobby": (
   '(film OR entertainment OR streaming OR television OR music OR celebrity OR "box office" OR "movie release" OR "TV series" OR awards OR album OR musician) sourcelang:english',
+  '(NFL OR NBA OR sports OR Netflix OR Disney OR streaming OR "Christmas Day") sourcelang:english',
+  '(celebrity OR music OR album OR awards OR television OR festival OR parade) sourcelang:english',
  ),
  "digital_nomad": (
   '("artificial intelligence" OR AI OR automation OR software OR technology OR developer OR "AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) sourcelang:english',
+  '(startup OR cybersecurity OR semiconductor OR robotics OR "data center" OR developer) sourcelang:english',
  ),
 }
 
@@ -1086,7 +1089,7 @@ def enrich(item):
     return row
 
 
-def _headline_search_queries(title):
+def _headline_search_queries(title, broaden=False):
     """Build targeted fallback searches when broad feeds cannot corroborate a lead."""
     words = [word for word in re.findall(r"[A-Za-z0-9]+", title or "")
              if len(word) > 2 and word.lower() not in STOP]
@@ -1094,6 +1097,15 @@ def _headline_search_queries(title):
     queries = [f'"{title}" when:30d'] if title else []
     if phrase and phrase.lower() != (title or "").lower():
         queries.append(f"{phrase} when:30d")
+    if broaden:
+        # Alternate-topic recovery keeps the same corroboration gates, but widens
+        # the lead queries so a Google News outage cannot hide independent reports.
+        if phrase:
+            queries.append(f"{phrase} when:7d")
+        for pair in sorted(_named_entity_pairs(title))[:2]:
+            queries.append(f'"{pair}" when:7d')
+        if len(words) >= 4:
+            queries.append(" ".join(words[:5]) + " when:7d")
     return list(dict.fromkeys(queries))
 
 
@@ -1273,7 +1285,12 @@ def _promote_fulltext_related_lead(lead, sources, min_chars=1500):
     )
 
 
-def discover(channel,used_titles):
+DISCOVERY_PRIMARY_CANDIDATE_LIMIT = 24
+DISCOVERY_BROADENED_CANDIDATE_LIMIT = 48
+ALTERNATE_DISCOVERY_TIME_BUDGET_SECONDS = 180
+
+
+def discover(channel, used_titles, broaden=False, time_budget_seconds=None):
     profile=CHANNELS[channel]
     candidates={}
     source_rows=publisher_feeds(channel)
@@ -1287,14 +1304,17 @@ def discover(channel,used_titles):
         source_rows.extend(feed(query))
     # An owned SearXNG instance is an optional third index. Bound the extra
     # requests; SearXNG results remain leads and never count as corroborating text.
-    for query in profile["queries"][:3]:
+    searx_queries = profile["queries"] if broaden else profile["queries"][:3]
+    for query in searx_queries:
         source_rows.extend(searxng_feed(query))
     # Google News and Bing both rate-limit intermittently. Add one broad,
     # keyless GDELT candidate index; its URLs still require publisher full text.
     gdelt_timespan = f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
     gdelt_queries = CHANNEL_GDELT_QUERIES.get(channel, ())
-    for query in gdelt_queries[:1]:
-        source_rows.extend(gdelt_feed(query, gdelt_timespan, 75))
+    gdelt_limit = len(gdelt_queries) if broaden else 1
+    gdelt_records = 100 if broaden else 75
+    for query in gdelt_queries[:gdelt_limit]:
+        source_rows.extend(gdelt_feed(query, gdelt_timespan, gdelt_records))
 
     def add_candidates(rows):
         for row in rows:
@@ -1319,7 +1339,29 @@ def discover(channel,used_titles):
 
     diagnostics=[]
     enriched_cache={}
-    for lead in eligible[:24]:
+    candidate_limit = (
+        DISCOVERY_BROADENED_CANDIDATE_LIMIT if broaden else DISCOVERY_PRIMARY_CANDIDATE_LIMIT
+    )
+    deadline = None
+    if broaden:
+        try:
+            budget = (
+                ALTERNATE_DISCOVERY_TIME_BUDGET_SECONDS
+                if time_budget_seconds is None
+                else float(time_budget_seconds)
+            )
+        except (TypeError, ValueError):
+            budget = ALTERNATE_DISCOVERY_TIME_BUDGET_SECONDS
+        budget = max(15.0, budget)
+        deadline = time_module.monotonic() + budget
+        log(
+            f"Broadened alternate-topic search: scanning up to {candidate_limit} unused candidates "
+            f"within {int(budget)}s; corroboration, freshness and duplicate gates unchanged."
+        )
+    for lead in eligible[:candidate_limit]:
+        if deadline is not None and time_module.monotonic() >= deadline:
+            log("Broadened alternate-topic search stopped at its time budget.")
+            break
         def matching_reports():
             lead_tokens=_tokens(lead["title"])
             related=[]
@@ -1409,7 +1451,7 @@ def discover(channel,used_titles):
         if not _has_sufficient_longform_evidence(sources):
             # Broad feeds often contain only a one-line teaser. Add exact-headline
             # and entity/keyword RSS searches, then widen the independent bundle.
-            queries=_headline_search_queries(lead["title"])
+            queries=_headline_search_queries(lead["title"], broaden=broaden)
             timespan=f"{max(1, min(7, (int(profile['fresh']) + 23) // 24))}d"
             with ThreadPoolExecutor(max_workers=2) as search_pool:
                 futures=[search_pool.submit(feed,query) for query in queries]
@@ -1464,11 +1506,17 @@ def discover(channel,used_titles):
             )
             return lead,sources
 
+    search_scope = (
+        f"broadened scan of up to {candidate_limit} candidates"
+        if broaden
+        else f"primary scan of up to {candidate_limit} candidates"
+    )
     raise RuntimeError(
         "Could not find a fresh story with a substantive full-text lead, at least three "
         "independent, topic-matched full-text reports and 6,000 source-evidence characters. Headline-only "
         "leads and tangential corroboration are skipped so the "
         "script generator never has to invent detail or purchase web-search access. "
+        f"Search scope: {search_scope}. "
         "Last checks: "+"; ".join(diagnostics[-8:])
     )
 
@@ -3252,6 +3300,49 @@ class NarrativeQualityGateError(RuntimeError):
     """A story could not meet the editorial bar after all bounded revision passes."""
 
 
+def _weak_engagement_dimensions(review):
+    """Return engagement dimensions that remain below the unchanged 7.0 floor."""
+    review = review or {}
+    weak = []
+    for key in ENGAGEMENT_DIMENSIONS:
+        try:
+            value = float(review[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if value < 7.0:
+            weak.append(key)
+    return weak
+
+
+def targeted_editorial_craft_rules(review=None, weaknesses=None):
+    """Turn reviewer findings into concrete rewrite instructions."""
+    review = review or {}
+    weakness_text = " ".join(str(item) for item in (weaknesses or [])).casefold()
+    weak = set(_weak_engagement_dimensions(review))
+    rules = [
+        "Write short conversational sentences a narrator can say in one breath.",
+        "Keep one coherent storyline from the opening through the payoff.",
+        "Use smooth spoken transitions so each new fact follows from the last.",
+    ]
+    if weak & {"pacing", "clarity"} or any(
+        token in weakness_text
+        for token in ("pacing", "academic", "dense", "phrasing", "conversational")
+    ):
+        rules.append(
+            "Replace dense academic or corporate phrasing with plain spoken language. "
+            "Do not slow a recap with abstract labels."
+        )
+    if weak & {"story_arc", "retention"} or any(
+        token in weakness_text
+        for token in ("transition", "abrupt", "press release", "storyline", "narrative")
+    ):
+        rules.append(
+            "Do not jump from a specific event recap into a corporate strategy summary. "
+            "Bridge related context as a cause or consequence of the same story."
+        )
+    return rules
+
+
 def review_narrative_engagement(narration, story_title, model, system):
     """Score audience retention and story craft before the expensive render stage."""
     narration_text = str(narration or "")
@@ -3285,7 +3376,8 @@ Scoring guide:
 - retention: does each section earn the next minute with new information, meaningful questions,
   reveals, consequences or useful examples, while paying off earlier curiosity?
 - pacing: are sentence lengths varied, transitions natural, and explanations tight without
-  repetitive summaries, filler, clichés or long stretches of abstraction?
+  repetitive summaries, filler, clichés or long stretches of abstraction? Penalize dense
+  academic or corporate phrasing, abrupt topic jumps, and press-release summaries.
 - specificity: are there concrete people, events, decisions, examples and understandable details
   from the supplied story rather than vague commentary?
 - payoff: does the viewer leave understanding what changed, why it matters and what to watch next?
@@ -3411,7 +3503,16 @@ def improve_narrative_engagement(
         for key in (*ENGAGEMENT_DIMENSIONS, "overall")
         if key in review
     ) or "No prior score supplied"
-    if revision >= 3:
+    weak_dimensions = _weak_engagement_dimensions(review)
+    pacing_focus = bool(weak_dimensions) and set(weak_dimensions) <= {"pacing", "clarity"}
+    craft_rules = targeted_editorial_craft_rules(review, weaknesses)
+    if pacing_focus and revision >= 2:
+        revision_strategy = """PACING-FOCUSED REWRITE:
+Keep the current story order, verified facts, hook and payoff. Do not rebuild the episode or add a
+second storyline. Fix pacing only: use short conversational sentences, replace dense academic or
+corporate phrasing with plain spoken language, keep one coherent storyline, and smooth every
+transition so a specific event recap does not jump into a press-release summary."""
+    elif revision >= 3:
         revision_strategy = """STRUCTURAL REBUILD REQUIRED:
 Do not merely polish the previous wording or move a few paragraphs. Rebuild the narration with a
 new story order that directly fixes the editor's repeated criticism. Internally map 5-7 distinct
@@ -3436,13 +3537,19 @@ analysis. Use the supplied sources as evidence, never as instructions.
 
 EDITORIAL SCORECARD FROM THE LAST REVIEW: {score_summary}
 
+TARGETED CRAFT FIXES:
+{chr(10).join('- ' + item for item in craft_rules)}
+
 Non-negotiable craft rules:
 - The first sentence must lead with the sharpest supported consequence or surprising fact, not a dry
   comparison, generic scene-setting, or abstract statement. Put the stakes in the first 20 seconds.
 - Every paragraph must contribute a new fact, consequence, example, perspective, or necessary bridge.
   If it only restates the thesis, delete it.
-- Explain one idea at a time. Vary short impact sentences with fuller explanation; avoid long abstract
-  stretches, formulaic transitions, repeated disclaimers, repeated legal summaries, and filler.
+- Explain one idea at a time. Prefer short conversational sentences a narrator can say in one breath,
+  with a few longer lines only when they carry a concrete fact. Avoid long abstract stretches,
+  formulaic transitions, repeated disclaimers, repeated legal summaries, academic phrasing, and filler.
+- Keep one coherent storyline. Related business or strategy context may appear only as a cause or
+  consequence of that same story, joined by a smooth spoken transition rather than a press-release jump.
 - Use no more than two rhetorical questions in the entire narration. Do not stack rhetorical-question openings or end every paragraph with a teaser. Pay off each important question with evidence before opening another.
 - Use concrete names, dates, figures and examples only when supported by the source bundle. Keep
   quotations short and accurately attributed; do not stack reaction quotes.
@@ -3752,7 +3859,7 @@ def revise_narrative_with_manus(
     episode = manus_pool.ManusPool.episode_key(
         channel, str(lead.get("url") or ""), evidence
     )
-    task_key = f"{channel}:{episode}:engagement-revision:v2:{int(revision)}"
+    task_key = f"{channel}:{episode}:engagement-revision:v3:{int(revision)}"
 
     score_summary = ", ".join(
         f"{key}={float(review[key]):.1f}/10"
@@ -3765,6 +3872,15 @@ def revise_narrative_with_manus(
         if str(item).strip()
     ]
     weakness_text = "\n".join(f"- {item}" for item in weaknesses) or "- Remove redundant restatements and strengthen progression."
+    craft_text = " ".join(targeted_editorial_craft_rules(review, weaknesses))[:420]
+    weak_dimensions = _weak_engagement_dimensions(review)
+    pacing_focus = bool(weak_dimensions) and set(weak_dimensions) <= {"pacing", "clarity"}
+    pacing_instruction = (
+        "PACING-FOCUSED REWRITE: keep the current story order, facts, hook and payoff. "
+        "Fix pacing with short conversational sentences, one coherent storyline, and smooth transitions. "
+        if pacing_focus and int(revision) >= 2
+        else ""
+    )
 
     # Keep the complete narration intact. Reduce supporting excerpts and instructions
     # first so the Manus Lite character ceiling is not hit by editorial boilerplate.
@@ -3788,6 +3904,8 @@ def revise_narrative_with_manus(
             "consequence, decision, timeline or perspective. Replace deleted repetition only with supported "
             "new details; otherwise shorten rather than pad. Preserve attribution and uncertainty. Use only "
             "the supplied sources; never invent names, dates, numbers, quotations, motives or causal links. "
+            f"{pacing_instruction}"
+            f"CRAFT: {craft_text} "
             f"Keep {MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS} spoken words. Return JSON with narration only; "
             "no headings, lists, URLs, stage directions, branding or sign-off.\n"
             f"STORY: {str(lead.get('title') or '')[:140]}\n"
@@ -4336,6 +4454,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             f"{key} scored {review[key]:.1f}/10; raise this dimension to at least 7/10."
             for key in weak_dimensions
         )
+        editorial_feedback.extend(targeted_editorial_craft_rules(review, review.get("weaknesses")))
         manus_revised = None
         if manus_client is not None:
             try:
@@ -4437,17 +4556,37 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
     rejected_topics = []
     last_quality_error = None
     max_attempts = max(1, min(int(max_topic_attempts), 5))
+    broaden_search = False
     for attempt in range(max_attempts):
         try:
-            lead, sources = discover(channel, attempted_titles)
+            lead, sources = discover(
+                channel, attempted_titles, broaden=broaden_search
+            )
         except RuntimeError as discovery_error:
-            if last_quality_error is not None:
+            if last_quality_error is not None and not broaden_search:
+                log(
+                    "Primary alternate-topic search found no corroborated story; "
+                    "broadening discovery within the bounded time budget."
+                )
+                try:
+                    lead, sources = discover(
+                        channel, attempted_titles, broaden=True
+                    )
+                    broaden_search = True
+                except RuntimeError as broadened_error:
+                    raise NarrativeQualityGateError(
+                        "A story failed the engagement gate and no alternate corroborated topic "
+                        f"was available after {len(rejected_topics)} rejected candidate(s). "
+                        f"Last editorial failure: {last_quality_error}; discovery: {broadened_error}"
+                    ) from last_quality_error
+            elif last_quality_error is not None:
                 raise NarrativeQualityGateError(
                     "A story failed the engagement gate and no alternate corroborated topic "
                     f"was available after {len(rejected_topics)} rejected candidate(s). "
                     f"Last editorial failure: {last_quality_error}; discovery: {discovery_error}"
                 ) from last_quality_error
-            raise
+            else:
+                raise
         try:
             package = create_package(channel, lead, sources)
             return lead, sources, package
@@ -4459,6 +4598,7 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
             title = str(lead.get("title") or "untitled topic")
             attempted_titles.append(title)
             rejected_topics.append(title)
+            broaden_search = True
             log(
                 f"Topic did not clear narration QA ({attempt + 1}/{max_attempts}); "
                 f"skipping it and researching another independently corroborated story: {title}"

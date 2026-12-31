@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -303,6 +304,171 @@ class LongformResearchQualityTests(unittest.TestCase):
                 [previous],
             )
         )
+
+    def _discovery_row(self, index, title=None, publisher=None, hours_ago=0):
+        published = (
+            longform_pipeline.datetime.now(longform_pipeline.timezone.utc)
+            - longform_pipeline.timedelta(hours=hours_ago)
+        ).isoformat()
+        return {
+            "title": title or (
+                f"Storysig{index:02d}alpha Storysig{index:02d}beta "
+                f"Storysig{index:02d}gamma wins overnight"
+            ),
+            "url": f"https://publisher-{index}.example/story",
+            "summary": "A" * 400,
+            "publisher": publisher or f"Publisher {index}",
+            "published_at": published,
+        }
+
+    def _discovery_rows(self):
+        fresh = [self._discovery_row(index) for index in range(1, 25)]
+        later = [self._discovery_row(index, hours_ago=48) for index in range(25, 31)]
+        return fresh + later
+
+    def _article_for(self, row):
+        title = str(row.get("title") or "Harborlight premiere")
+        return (
+            f"{title}. {title} was confirmed by independent reporters. "
+            + self._substantive_report(row.get("publisher") or "Publisher")
+        )
+
+    def test_primary_discovery_stops_after_twenty_four_uncorroborated_candidates(self):
+        rows = self._discovery_rows()
+        recovered = rows[24]
+        corroborating = [
+            {
+                **recovered,
+                "url": "https://second.example/recovered",
+                "publisher": "Second Independent Publisher",
+                "title": recovered["title"] + " confirmed",
+            },
+            {
+                **recovered,
+                "url": "https://third.example/recovered",
+                "publisher": "Third Independent Publisher",
+                "title": recovered["title"] + " report",
+            },
+        ]
+
+        def fake_feed(query):
+            if recovered["title"] in query or "Storysig25alpha" in query:
+                return [dict(recovered), *[dict(row) for row in corroborating]]
+            if "entertainment OR film" in query:
+                return [dict(row) for row in rows]
+            return []
+
+        def fake_enrich(row):
+            result = dict(row)
+            result["article_text"] = self._article_for(row)
+            return result
+
+        with patch.object(longform_pipeline, "publisher_feeds", return_value=[]), patch.object(
+            longform_pipeline, "valuetainment_uploads_feed", return_value=[]
+        ), patch.object(
+            longform_pipeline, "youtube_channel_uploads_feed", return_value=[]
+        ), patch.object(longform_pipeline, "feed", side_effect=fake_feed), patch.object(
+            longform_pipeline, "enrich", side_effect=fake_enrich
+        ), patch.object(longform_pipeline, "gdelt_feed", return_value=[]), patch.object(
+            longform_pipeline, "searxng_feed", return_value=[]
+        ):
+            with self.assertRaisesRegex(RuntimeError, "primary scan of up to 24 candidates"):
+                longform_pipeline.discover("astrotobby", [])
+
+    def test_broadened_discovery_can_select_a_later_corroborated_topic(self):
+        rows = self._discovery_rows()
+        recovered = rows[24]
+        corroborating = [
+            {
+                **recovered,
+                "url": "https://second.example/recovered",
+                "publisher": "Second Independent Publisher",
+                "title": recovered["title"] + " confirmed",
+            },
+            {
+                **recovered,
+                "url": "https://third.example/recovered",
+                "publisher": "Third Independent Publisher",
+                "title": recovered["title"] + " report",
+            },
+        ]
+
+        def fake_feed(query):
+            if recovered["title"] in query or "Storysig25alpha" in query:
+                return [dict(recovered), *[dict(row) for row in corroborating]]
+            if "entertainment OR film" in query:
+                return [dict(row) for row in rows]
+            return []
+
+        def fake_enrich(row):
+            result = dict(row)
+            result["article_text"] = self._article_for(row)
+            return result
+
+        with patch.object(longform_pipeline, "publisher_feeds", return_value=[]), patch.object(
+            longform_pipeline, "valuetainment_uploads_feed", return_value=[]
+        ), patch.object(
+            longform_pipeline, "youtube_channel_uploads_feed", return_value=[]
+        ), patch.object(longform_pipeline, "feed", side_effect=fake_feed), patch.object(
+            longform_pipeline, "enrich", side_effect=fake_enrich
+        ), patch.object(longform_pipeline, "gdelt_feed", return_value=[]), patch.object(
+            longform_pipeline, "searxng_feed", return_value=[]
+        ):
+            lead, sources = longform_pipeline.discover("astrotobby", [], broaden=True)
+
+        self.assertEqual(lead["title"], recovered["title"])
+        self.assertGreaterEqual(len(sources), 3)
+        self.assertTrue(longform_pipeline._has_sufficient_longform_evidence(
+            sources, lead_title=lead["title"], min_publishers=3
+        ))
+
+    def test_broadened_discovery_honors_time_budget_and_duplicate_safeguards(self):
+        rows = self._discovery_rows()
+        used = [rows[24]["title"]]
+        clock = {"now": 1000.0}
+
+        def fake_monotonic():
+            current = clock["now"]
+            clock["now"] += 20.0
+            return current
+
+        def fake_feed(query):
+            if "entertainment OR film" in query:
+                return [dict(row) for row in rows]
+            return []
+
+        def fake_enrich(row):
+            result = dict(row)
+            result["article_text"] = self._article_for(row)
+            return result
+
+        with patch.object(longform_pipeline, "publisher_feeds", return_value=[]), patch.object(
+            longform_pipeline, "valuetainment_uploads_feed", return_value=[]
+        ), patch.object(
+            longform_pipeline, "youtube_channel_uploads_feed", return_value=[]
+        ), patch.object(longform_pipeline, "feed", side_effect=fake_feed), patch.object(
+            longform_pipeline, "enrich", side_effect=fake_enrich
+        ), patch.object(longform_pipeline, "gdelt_feed", return_value=[]), patch.object(
+            longform_pipeline, "searxng_feed", return_value=[]
+        ), patch.object(longform_pipeline.time_module, "monotonic", side_effect=fake_monotonic):
+            with self.assertRaisesRegex(RuntimeError, "broadened scan of up to 48 candidates"):
+                longform_pipeline.discover(
+                    "astrotobby", used, broaden=True, time_budget_seconds=15
+                )
+        self.assertTrue(longform_pipeline._matches_used_topic(rows[24]["title"], used))
+        self.assertEqual(longform_pipeline.DISCOVERY_PRIMARY_CANDIDATE_LIMIT, 24)
+        self.assertGreater(
+            longform_pipeline.DISCOVERY_BROADENED_CANDIDATE_LIMIT,
+            longform_pipeline.DISCOVERY_PRIMARY_CANDIDATE_LIMIT,
+        )
+
+    def test_broadened_headline_queries_keep_exact_title_search(self):
+        title = "Netflix Bills-Broncos Christmas Day Game Scores Record Viewers"
+        primary = longform_pipeline._headline_search_queries(title)
+        broadened = longform_pipeline._headline_search_queries(title, broaden=True)
+        self.assertTrue(any(title in query for query in primary))
+        self.assertTrue(any(title in query for query in broadened))
+        self.assertGreater(len(broadened), len(primary))
 
 
 if __name__ == "__main__":
