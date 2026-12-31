@@ -24,6 +24,7 @@ import build_script  # noqa: E402
 import generate_video  # noqa: E402
 import motion_cards  # noqa: E402
 import repair_longform_visuals  # noqa: E402
+import create_longform_social_release  # noqa: E402
 import influencer  # noqa: E402
 import longform_pipeline as longform_pipeline  # noqa: E402
 import seed_footage_history  # noqa: E402
@@ -53,6 +54,50 @@ class StrictVoiceRepairTests(unittest.TestCase):
             repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
             "edge-tts",
         )
+
+
+class RepairSourceArchiveTests(unittest.TestCase):
+    def test_repair_archives_the_replacement_video_under_the_canonical_shorts_tag(self):
+        source_job = {
+            "video_id": "old-video",
+            "url": "https://youtu.be/old-video",
+            "package": {"title": "Saved story"},
+        }
+        replacement = {
+            "video_id": "new-video",
+            "url": "https://youtu.be/new-video",
+        }
+        video_path = Path("/tmp/repaired-source.mp4")
+        expected = {"tag": "longform-source-job123", "manifest": {"video_id": "new-video"}}
+        with patch.dict(
+            os.environ,
+            {"GITHUB_REPOSITORY": "astrotobby/AI-GEMS", "GH_TOKEN": "test-token"},
+            clear=False,
+        ), patch.object(
+            create_longform_social_release,
+            "create_permanent_source_release",
+            return_value=expected,
+        ) as create_release:
+            result = repair_longform_visuals.create_repair_source_archive(
+                "job123", source_job, video_path, "digital_nomad", replacement
+            )
+        self.assertEqual(result, expected)
+        args = create_release.call_args.args
+        self.assertEqual(args[0], "astrotobby/AI-GEMS")
+        self.assertEqual(args[1], "job123")
+        self.assertEqual(args[2], video_path)
+        self.assertEqual(args[3]["video_id"], "new-video")
+        self.assertEqual(args[3]["url"], "https://youtu.be/new-video")
+        self.assertEqual(args[4], "digital_nomad")
+        self.assertEqual(args[5]["GH_TOKEN"], "test-token")
+
+    def test_repair_refuses_to_create_archive_without_github_token(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "GitHub token is required"):
+                repair_longform_visuals.create_repair_source_archive(
+                    "job123", {"package": {}}, Path("/tmp/repaired-source.mp4"),
+                    "digital_nomad", {"video_id": "new-video", "url": "https://youtu.be/new-video"},
+                )
 
 
 class ManusEngagementReviewTests(unittest.TestCase):
