@@ -28,6 +28,12 @@ class NarratorModeResolutionTests(unittest.TestCase):
             "VOICE_CLONE_REF_B64": "",
             "VOICE_CLONE_REF_B64_1": "",
             "VOICE_CLONE_REF_B64_2": "",
+            "VOICE_CLONE_REF_B64_3": "",
+            "VOICE_CLONE_REF_B64_4": "",
+            "VOICE_CLONE_REF_B64_5": "",
+            "VOICE_CLONE_REF_B64_6": "",
+            "VOICE_CLONE_REF_B64_7": "",
+            "VOICE_CLONE_REF_B64_8": "",
             "VOICE_CLONE_REF_B64_ASTROTOBBY": "",
             "VOICE_CLONE_REF_B64_DIGITAL_NOMAD": "",
             "VOICE_CLONE_REFERENCE_PATH": "",
@@ -51,7 +57,7 @@ class NarratorModeResolutionTests(unittest.TestCase):
         env_map = self._clean_env()
         env_map["REQUIRE_CLONED_VOICE"] = "true"
         env_map["NARRATOR_ASTROTOBBY"] = "edge"
-        env_map["VOICE_CLONE_REF_B64_ASTROTOBBY_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
         with patch.dict(os.environ, env_map, clear=False):
             with self.assertRaisesRegex(RuntimeError, "non-cloned provider"):
                 voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
@@ -61,12 +67,46 @@ class NarratorModeResolutionTests(unittest.TestCase):
 
         payload = b"private cloned voice reference audio" * 80
         env_map = self._clean_env()
-        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(payload).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_1"] = base64.b64encode(payload).decode("ascii")
         with patch.dict(os.environ, env_map, clear=False):
             fingerprint = voice_clone.voice_reference_fingerprint({}, "digital_nomad")
         self.assertEqual(fingerprint, hashlib.sha256(payload).hexdigest()[:20])
         self.assertEqual(len(fingerprint), 20)
         self.assertNotIn(base64.b64encode(payload).decode("ascii"), fingerprint)
+
+    def test_all_channels_use_one_shared_reference_even_with_legacy_channel_secrets(self):
+        import hashlib
+
+        shared = b"the one approved owner voice reference" * 80
+        astro_legacy = b"old astro channel reference" * 80
+        nomad_legacy = b"old nomad channel reference" * 80
+        env_map = self._clean_env()
+        env_map["VOICE_CLONE_REF_B64_1"] = base64.b64encode(shared).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_ASTROTOBBY_1"] = base64.b64encode(astro_legacy).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(nomad_legacy).decode("ascii")
+        env_map["REQUIRE_CLONED_VOICE"] = "true"
+        with patch.dict(os.environ, env_map, clear=False):
+            astro_ref = voice_clone._get_b64_secret("astrotobby")
+            nomad_ref = voice_clone._get_b64_secret("digital_nomad")
+            astro_fp = voice_clone.voice_reference_fingerprint({}, "astrotobby")
+            nomad_fp = voice_clone.voice_reference_fingerprint({}, "digital_nomad")
+        self.assertEqual(astro_ref, nomad_ref)
+        self.assertEqual(astro_ref, base64.b64encode(shared).decode("ascii"))
+        self.assertEqual(astro_fp, nomad_fp)
+        self.assertEqual(astro_fp, hashlib.sha256(shared).hexdigest()[:20])
+
+    def test_channel_specific_voice_secret_cannot_satisfy_clone_only_requirement(self):
+        env_map = self._clean_env()
+        env_map["REQUIRE_CLONED_VOICE"] = "true"
+        env_map["VOICE_CLONE_REF_B64_ASTROTOBBY_1"] = base64.b64encode(b"astro" * 600).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(b"nomad" * 600).decode("ascii")
+        with patch.dict(os.environ, env_map, clear=False):
+            self.assertFalse(voice_clone.has_voice_reference({}, "astrotobby"))
+            self.assertFalse(voice_clone.has_voice_reference({}, "digital_nomad"))
+            with self.assertRaisesRegex(RuntimeError, "no owner voice reference"):
+                voice_clone.resolve_narrator_mode("astrotobby", {"voice": {}})
+            with self.assertRaisesRegex(RuntimeError, "no owner voice reference"):
+                voice_clone.resolve_narrator_mode("digital_nomad", {"voice": {}})
 
     def test_auto_activates_voice_clone_when_b64_secret_present(self):
         env_map = self._clean_env()
@@ -103,7 +143,7 @@ class NarratorModeResolutionTests(unittest.TestCase):
     def test_configure_reliable_longform_render_requires_clone_when_enabled(self):
         env_map = self._clean_env()
         env_map["REQUIRE_CLONED_VOICE"] = "true"
-        env_map["VOICE_CLONE_REF_B64_DIGITAL_NOMAD_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
+        env_map["VOICE_CLONE_REF_B64_1"] = base64.b64encode(b"x" * 2048).decode("ascii")
         cfg = {"voice": {}, "video": {}, "influencer": {}}
         with patch.dict(os.environ, env_map, clear=False):
             out = longform_pipeline.configure_reliable_longform_render(cfg, channel="digital_nomad")
@@ -423,7 +463,8 @@ class StandardChatterboxSettingsTests(unittest.TestCase):
         env_map = {f"VOICE_CLONE_REF_B64_DIGITAL_NOMAD_{i}": p for i, p in enumerate(parts, 1)}
         env_map.update({"VOICE_CLONE_REF_B64": "", "VOICE_CLONE_REF_B64_1": "", "VOICE_CLONE_REF_B64_2": "", "VOICE_CLONE_REF_B64_3": ""})
         with patch.dict(os.environ, env_map, clear=False):
-            self.assertEqual(voice_clone._get_b64_secret("digital_nomad"), payload)
+            self.assertEqual(voice_clone._get_b64_secret("digital_nomad"), "")
+            self.assertFalse(voice_clone.has_voice_reference({}, "digital_nomad"))
 
 
 class StandardChatterboxCliTests(unittest.TestCase):
