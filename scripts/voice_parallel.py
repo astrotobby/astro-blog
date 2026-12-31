@@ -30,8 +30,13 @@ import chatterbox_cli
 WORKFLOW = "parallel-voice-clone.yml"
 PREFIX = "voice-cache-"
 CHUNK_RE = re.compile(r"^chunk-[0-9a-f]{64}\.wav$")
+# Match the Daily long-form YouTube job timeout and keep a render/upload reserve.
+JOB_TIMEOUT_MINUTES = 350
+RENDER_RESERVE_MINUTES = 45
+MIN_FALLBACK_SECONDS = 180
 _TASKS: dict[str, "_Task"] = {}
 _LOCK = threading.Lock()
+_STARTED = time.time()
 
 
 def log(message: str) -> None:
@@ -90,6 +95,59 @@ def missing_chunks(manifest: dict, directory: Path) -> list[str]:
         name for name in dict.fromkeys(manifest["chunks"])
         if not chatterbox_cli.valid_cached_chunk(directory / name)
     ]
+
+
+def job_started() -> float:
+    """Find the GitHub runner worker's start time, including workflow setup."""
+    try:
+        pid = os.getpid()
+        ticks = os.sysconf("SC_CLK_TCK")
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        for _ in range(30):
+            if pid <= 1:
+                break
+            data = Path(f"/proc/{pid}/stat").read_text()
+            end = data.rfind(")")
+            name = data[data.find("(") + 1:end]
+            fields = data[end + 2:].split()
+            if name.startswith("Runner.Worker"):
+                return time.time() - (uptime - int(fields[19]) / ticks)
+            pid = int(fields[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return _STARTED - 10 * 60
+
+
+def fallback_timeout_seconds() -> int:
+    """Seconds remaining for in-process clone synthesis before render/upload."""
+    timeout_minutes = int(os.environ.get("CHATTERBOX_JOB_TIMEOUT_MINUTES", str(JOB_TIMEOUT_MINUTES)))
+    reserve_minutes = int(os.environ.get("CHATTERBOX_RENDER_RESERVE_MINUTES", str(RENDER_RESERVE_MINUTES)))
+    deadline = job_started() + max(1, timeout_minutes - reserve_minutes) * 60
+    remaining = int(deadline - time.time())
+    explicit = os.environ.get("CHATTERBOX_FALLBACK_TIMEOUT", "").strip()
+    if explicit:
+        remaining = min(remaining, int(explicit))
+    chatterbox_timeout = os.environ.get("CHATTERBOX_TIMEOUT", "").strip()
+    if chatterbox_timeout:
+        remaining = min(remaining, int(chatterbox_timeout))
+    return remaining
+
+
+def restore_available_cache(manifest: dict, store: Store | None = None) -> None:
+    """Best-effort restore of any chunks already uploaded by parallel workers."""
+    directory = cache_dir()
+    if not missing_chunks(manifest, directory):
+        return
+    try:
+        store = store or Store()
+        releases = store.releases()
+        tag = PREFIX + manifest["id"]
+        for release in releases:
+            if release.get("tag_name") == tag and release.get("draft"):
+                store.restore(int(release["id"]), manifest, directory)
+                return
+    except Exception as exc:
+        log(f"Could not restore parallel voice cache for local clone fallback ({type(exc).__name__})")
 
 
 class Store:
