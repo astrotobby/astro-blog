@@ -111,12 +111,12 @@ voice:
   name: "en-US-AndrewNeural"
   rate: "+0%"
   pitch: "+0Hz"
-  # ---- Authorized cloned voice (Chatterbox 0.5B, Resemble AI, MIT) ----
-  # Auto-enabled when VOICE_CLONE_REF_B64 or VOICE_CLONE_REFERENCE_PATH is set
-  # (or NARRATOR=voice_clone). Falls back to Edge TTS en-US-AndrewNeural if
-  # missing or synthesis fails. Never commit raw voice samples to public repos.
-  clone: false
-  clone_required: false
+  # ---- One shared owner voice for every channel (Chatterbox 0.5B, MIT) ----
+  # Production must use the shared VOICE_CLONE_REF_B64 / VOICE_CLONE_REFERENCE_PATH.
+  # Per-channel clone secrets/paths are ignored. Missing or failed clone synthesis
+  # is a hard error; no Edge TTS or generic narrator fallback is permitted.
+  clone: true
+  clone_required: true
   reference_url: ""
   reference_path: ""
   # model: standard = full-size Chatterbox 0.5B (ResembleAI/chatterbox); turbo = Chatterbox-Turbo.
