@@ -22,6 +22,7 @@ Edit:
 """
 import argparse
 import asyncio
+import base64
 import datetime as dt
 import hashlib
 import io
@@ -29,6 +30,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -1521,6 +1523,16 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         used_clips.add(clip_id)
                         destination.unlink(missing_ok=True)
                         continue
+                visual_match = _verify_scene_visual_match(destination, meta, query, context_title)
+                if not visual_match.get("passed"):
+                    log(
+                        f"scene {index} [{variant}] rejected footage {clip_id}: "
+                        f"visual subject mismatch (score={visual_match.get('score')}, "
+                        f"observed={visual_match.get('observed_subject')!r}); trying another candidate"
+                    )
+                    used_clips.add(clip_id)
+                    destination.unlink(missing_ok=True)
+                    continue
                 used_clips.add(clip_id)
                 if candidate.get("creator"):
                     used_creators.add(candidate["creator"])
@@ -1537,6 +1549,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 provenance["media_type"] = "video"
                 if motion_score is not None:
                     provenance["motion_score"] = motion_score
+                if visual_match.get("status") != "not_required":
+                    provenance["visual_match"] = visual_match
                 _remember_accepted_footage(candidate, destination, provenance)
                 log(f"scene {index} [{variant}] -> {candidate['provider']} footage for {query!r}")
                 # A second angle on the same idea lets long scenes cut between shots
@@ -1568,6 +1582,17 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                                 )
                                 alt_destination.unlink(missing_ok=True)
                                 continue
+                        alt_visual_match = _verify_scene_visual_match(
+                            alt_destination, meta, query, context_title
+                        )
+                        if not alt_visual_match.get("passed"):
+                            log(
+                                f"alternate footage {alt['id']} rejected: visual subject mismatch "
+                                f"(score={alt_visual_match.get('score')}, "
+                                f"observed={alt_visual_match.get('observed_subject')!r})"
+                            )
+                            alt_destination.unlink(missing_ok=True)
+                            continue
                         alt_prov = {
                             key: alt.get(key)
                             for key in (
@@ -1582,6 +1607,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         if alt_motion_score is not None:
                             alt_prov["motion_score"] = alt_motion_score
                             meta["alt_motion_score"] = alt_motion_score
+                        if alt_visual_match.get("status") != "not_required":
+                            alt_prov["visual_match"] = alt_visual_match
                         meta["alt"], meta["alt_source"] = alt_destination, alt_prov
                         break
                 return destination, provenance
@@ -1631,6 +1658,18 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                     destination.unlink(missing_ok=True)
                     continue
 
+            visual_match = _verify_scene_visual_match(
+                destination, meta, commons_query, context_title
+            )
+            if not visual_match.get("passed"):
+                log(
+                    f"scene {index} [{variant}] rejected Commons footage {clip_id}: "
+                    f"visual subject mismatch (score={visual_match.get('score')}, "
+                    f"observed={visual_match.get('observed_subject')!r})"
+                )
+                used_clips.add(clip_id)
+                destination.unlink(missing_ok=True)
+                continue
             used_clips.add(clip_id)
             creator = candidate.get("creator")
             if creator:
@@ -1648,6 +1687,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             provenance["media_type"] = "video"
             if motion_score is not None:
                 provenance["motion_score"] = motion_score
+            if visual_match.get("status") != "not_required":
+                provenance["visual_match"] = visual_match
             _remember_accepted_footage(candidate, destination, provenance)
             log(
                 f"scene {index} [{variant}] -> licensed Wikimedia Commons Video "
@@ -1705,6 +1746,16 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                     used_clips.add(clip_id)
                     destination.unlink(missing_ok=True)
                     continue
+            visual_match = _verify_scene_visual_match(destination, meta, nasa_query, context_title)
+            if not visual_match.get("passed"):
+                log(
+                    f"scene {index} [{variant}] rejected NASA footage {clip_id}: "
+                    f"visual subject mismatch (score={visual_match.get('score')}, "
+                    f"observed={visual_match.get('observed_subject')!r})"
+                )
+                used_clips.add(clip_id)
+                destination.unlink(missing_ok=True)
+                continue
             used_clips.add(clip_id)
             if candidate.get("creator"):
                 used_creators.add(candidate["creator"])
@@ -1721,6 +1772,8 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             provenance["media_type"] = "video"
             if motion_score is not None:
                 provenance["motion_score"] = motion_score
+            if visual_match.get("status") != "not_required":
+                provenance["visual_match"] = visual_match
             _remember_accepted_footage(candidate, destination, provenance)
             log(
                 f"scene {index} [{variant}] -> licensed NASA Images Video "
@@ -2458,6 +2511,152 @@ def _candidate_matches_footage_query(candidate, query):
     if not blob.strip():
         blob = str((candidate or {}).get("query") or "").casefold()
     return bool(terms & set(re.findall(r"[a-z0-9]+", blob)))
+
+
+def _scene_visual_match_required() -> bool:
+    return str(env("AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH") or "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def _scene_visual_sample_frames(path: Path, fractions=(0.18, 0.5, 0.82)) -> list[bytes]:
+    """Extract representative real frames for semantic verification, never thumbnails/metadata."""
+    path = Path(path)
+    if not path.is_file():
+        raise RuntimeError(f"Scene visual verification input is missing: {path}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is required for scene visual verification.")
+    duration = ffprobe_duration(path)
+    frames: list[bytes] = []
+    for fraction in fractions:
+        timestamp = max(0.0, min(duration - 0.05, duration * float(fraction)))
+        proc = subprocess.run(
+            [
+                ffmpeg, "-v", "error", "-ss", f"{timestamp:.3f}", "-i", str(path),
+                "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            ],
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        if proc.returncode != 0 or len(proc.stdout or b"") < 512:
+            raise RuntimeError(
+                f"Could not extract a representative scene frame at {timestamp:.2f}s."
+            )
+        frames.append(proc.stdout)
+    return frames
+
+
+def _parse_visual_match_json(value: str) -> dict:
+    raw = str(value or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", raw, flags=re.S)
+        if not match:
+            raise RuntimeError("Gemini visual verifier returned no JSON match result.")
+        parsed = json.loads(match.group(0))
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Gemini visual verifier returned an invalid result object.")
+    return parsed
+
+
+def _verify_scene_visual_match(
+    path: Path,
+    meta: dict,
+    query: str,
+    context_title: str = "",
+) -> dict:
+    """Verify actual sampled frames against the exact narration beat using Gemini Vision.
+
+    This is a fail-closed production gate. Search-query relevance alone is not enough:
+    the frames themselves must show the subject/action described by the narration.
+    """
+    if not _scene_visual_match_required():
+        return {"passed": True, "status": "not_required"}
+    api_key = str(env("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "Scene-to-visual verification is required, but GEMINI_API_KEY is not configured."
+        )
+    beat = " ".join(str((meta or {}).get("beat") or "").split()).strip()
+    broll = " ".join(str(query or (meta or {}).get("broll") or "").split()).strip()
+    title = " ".join(str(context_title or "").split()).strip()
+    expected = beat or broll
+    if not expected:
+        raise RuntimeError("Scene-to-visual verification has no narration beat or B-roll brief.")
+    frames = _scene_visual_sample_frames(Path(path))
+    parts = [{
+        "text": (
+            "You are a strict documentary footage relevance reviewer. Inspect the attached "
+            "three frames sampled from one candidate video clip. Decide whether the visible "
+            "objects, people, and actions actually match the narration beat. Do not trust "
+            "the search query, filename, title, or presumed metadata; judge only what is "
+            "visibly present in the frames. A phone-repair beat must show a phone/device "
+            "being repaired, opened, inspected, or worked on; a person swimming, generic "
+            "typing, or unrelated scenery is a mismatch. Broad thematic similarity is not "
+            "enough when the narration names a concrete action or object. If the frames are "
+            "ambiguous, score below threshold and reject.\n"
+            f"Story context: {title or 'not supplied'}\n"
+            f"Exact narration beat: {beat or 'not supplied'}\n"
+            f"Intended B-roll query: {broll or 'not supplied'}\n"
+            "Return JSON only with keys: match (boolean), score (0-1), observed_subject "
+            "(short literal description of what is visible), and reason (short explanation)."
+        )
+    }]
+    for index, frame in enumerate(frames, 1):
+        parts.append({"text": f"Sampled video frame {index}:"})
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(frame).decode("ascii"),
+            }
+        })
+    model = str(
+        env("GEMINI_VISUAL_MODEL") or env("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+    ).strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    response = requests.post(
+        url,
+        params={"key": api_key},
+        json={
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+        },
+        timeout=45,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    response_parts = (
+        (payload.get("candidates") or [{}])[0]
+        .get("content", {})
+        .get("parts", [])
+    )
+    response_text = "\n".join(
+        str(item.get("text") or "") for item in response_parts if isinstance(item, dict)
+    )
+    result = _parse_visual_match_json(response_text)
+    match_value = result.get("match")
+    score = float(result.get("score") or 0.0)
+    observed = " ".join(str(result.get("observed_subject") or "").split())[:240]
+    reason = " ".join(str(result.get("reason") or "").split())[:300]
+    threshold = float(env("GEMINI_VISUAL_MATCH_MIN_SCORE") or "0.78")
+    if threshold < 0.0 or threshold > 1.0:
+        raise RuntimeError("GEMINI_VISUAL_MATCH_MIN_SCORE must be between 0 and 1.")
+    passed = match_value is True and score >= threshold
+    return {
+        "passed": passed,
+        "status": "matched" if passed else "rejected",
+        "score": round(score, 3),
+        "threshold": threshold,
+        "observed_subject": observed,
+        "reason": reason,
+        "model": model,
+    }
 
 
 def _remember_accepted_footage(candidate, path, provenance):
