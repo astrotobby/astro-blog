@@ -125,10 +125,7 @@ class VoiceParallelTests(unittest.TestCase):
                 archive.writestr(name, wav_bytes(1200 + index, frames=24000))
 
         store = object.__new__(voice_parallel.Store)
-        with patch.object(store, "assets", side_effect=[
-            {"checkpoint-old.zip": old_asset},
-            {"checkpoint-new.zip": new_asset},
-        ]) as refresh, patch.object(
+        with patch.object(store, "assets", return_value={"checkpoint-new.zip": new_asset}) as refresh, patch.object(
             store, "download",
             side_effect=[
                 RuntimeError("GitHub GET https://api.github.com/repos/example/release/assets/10 returned HTTP 404"),
