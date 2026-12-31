@@ -4758,17 +4758,17 @@ def check_media(path):
 
 
 GOOGLE_API_KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{35}")
-OAUTH_BEARER_PATTERN = re.compile(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]{20,}")
-GOOGLE_ACCESS_TOKEN_PATTERN = re.compile(r"\\bya29\\.[A-Za-z0-9_-]{20,}")
+OAUTH_BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{20,}")
+GOOGLE_ACCESS_TOKEN_PATTERN = re.compile(r"\bya29\.[A-Za-z0-9_-]{20,}")
 PRIVATE_KEY_BLOCK_PATTERN = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
     re.DOTALL,
 )
 SENSITIVE_QUERY_PARAMETER_PATTERN = re.compile(
-    r"(?i)([?&](?:key|api_key|apikey|access_token|refresh_token|client_secret|authorization)=)[^&#\\s\\\"'<>]+"
+    r"(?i)([?&](?:key|api_key|apikey|access_token|refresh_token|client_secret|authorization)=)[^&#\s\"'<>]+"
 )
 SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)\\b(api[_-]?key|google[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\\s*[:=]\\s*([\\\"']?)([A-Za-z0-9._~+/-]{16,})\\2"
+    r"(?i)\b(api[_-]?key|google[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*([\"']?)([A-Za-z0-9._~+/-]{16,})\2"
 )
 SENSITIVE_LEDGER_FIELD = re.compile(
     r"(?i)^(?:api[_-]?key|google[_-]?api[_-]?key|pexels[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization)$"
@@ -4796,8 +4796,8 @@ def sanitize_ledger_payload(value):
     text = GOOGLE_ACCESS_TOKEN_PATTERN.sub("[REDACTED_GOOGLE_ACCESS_TOKEN]", text)
     text = OAUTH_BEARER_PATTERN.sub("Bearer [REDACTED_TOKEN]", text)
     text = PRIVATE_KEY_BLOCK_PATTERN.sub("[REDACTED_PRIVATE_KEY]", text)
-    text = SENSITIVE_QUERY_PARAMETER_PATTERN.sub(r"\\1[REDACTED_SECRET]", text)
-    text = SENSITIVE_ASSIGNMENT_PATTERN.sub(r"\\1= [REDACTED_SECRET]", text)
+    text = SENSITIVE_QUERY_PARAMETER_PATTERN.sub(r"\1[REDACTED_SECRET]", text)
+    text = SENSITIVE_ASSIGNMENT_PATTERN.sub(r"\1= [REDACTED_SECRET]", text)
     return text
 
 
