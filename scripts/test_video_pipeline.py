@@ -2600,6 +2600,93 @@ class VoiceAndEditTimingTests(unittest.TestCase):
                          ["THIS IS BIG.", "AGENTS NOW RUN", "REAL WORK"])
 
 
+
+class SceneVisualMatchTests(unittest.TestCase):
+    def _response(self, payload):
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": json.dumps(payload)}]}
+                }]
+            },
+        )
+
+    def test_relevant_phone_repair_frames_pass_against_narration_beat(self):
+        env_map = {
+            "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
+            "GEMINI_API_KEY": "unit-test-key",
+            "GEMINI_VISUAL_MATCH_MIN_SCORE": "0.78",
+        }
+        with (
+            patch.dict(os.environ, env_map, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.requests, "post", return_value=self._response({
+                "match": True,
+                "score": 0.94,
+                "observed_subject": "Technician opens a smartphone and replaces its screen.",
+                "reason": "The sampled frames visibly show phone repair tools and screen work.",
+            })) as post,
+        ):
+            result = generate_video._verify_scene_visual_match(
+                Path("phone-repair.mp4"),
+                {"beat": "A technician carefully opens the phone and replaces the damaged screen."},
+                "smartphone screen repair technician",
+                "How a cracked phone screen is repaired",
+            )
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["status"], "matched")
+        sent = post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("replaces the damaged screen", sent)
+        self.assertIn("judge only what is visibly present", sent)
+
+    def test_unrelated_swimming_frames_are_rejected_for_phone_repair_beat(self):
+        env_map = {
+            "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
+            "GEMINI_API_KEY": "unit-test-key",
+        }
+        with (
+            patch.dict(os.environ, env_map, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.requests, "post", return_value=self._response({
+                "match": False,
+                "score": 0.03,
+                "observed_subject": "A person swimming in a pool.",
+                "reason": "No phone, repair tool, or device appears in the frames.",
+            })),
+        ):
+            result = generate_video._verify_scene_visual_match(
+                Path("swimming.mp4"),
+                {"beat": "A technician carefully opens the phone and replaces the damaged screen."},
+                "smartphone screen repair technician",
+                "How a cracked phone screen is repaired",
+            )
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["status"], "rejected")
+        self.assertIn("swimming", result["observed_subject"])
+
+    def test_production_fails_closed_when_visual_verification_key_is_missing(self):
+        with patch.dict(os.environ, {
+            "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
+            "GEMINI_API_KEY": "",
+        }, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY is not configured"):
+                generate_video._verify_scene_visual_match(
+                    Path("phone-repair.mp4"),
+                    {"beat": "A technician repairs a phone."},
+                    "phone repair technician",
+                    "Phone repair",
+                )
+
+    def test_visual_verification_is_explicitly_marked_when_not_required(self):
+        with patch.dict(os.environ, {"AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "false"}, clear=False):
+            result = generate_video._verify_scene_visual_match(
+                Path("unused.mp4"), {"beat": "A phone is repaired."}, "phone repair", "Phone repair"
+            )
+        self.assertEqual(result["status"], "not_required")
+        self.assertTrue(result["passed"])
+
+
 class VisualDuplicateGuardTests(unittest.TestCase):
     def setUp(self):
         self._footage_patches = [
