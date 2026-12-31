@@ -59,7 +59,7 @@ def wrap_hook(value: str, width: int = 24) -> str:
     clean = " ".join(str(value or "").split())
     if not clean:
         return ""
-    return "\\n".join(textwrap.wrap(
+    return chr(10).join(textwrap.wrap(
         clean, width=width, break_long_words=False, break_on_hyphens=False
     ))
 
