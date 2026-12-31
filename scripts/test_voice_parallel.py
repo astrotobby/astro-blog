@@ -115,6 +115,30 @@ class VoiceParallelTests(unittest.TestCase):
             self.assertNotEqual(original, voice_parallel.manifest_for(self.text, self.cfg, "digital_nomad")["id"])
         self.assertNotIn(os.environ["VOICE_CLONE_REF_B64"], json.dumps(self.manifest))
 
+    def test_restore_refreshes_checkpoint_list_when_worker_replaced_asset(self):
+        count = len(dict.fromkeys(self.manifest["chunks"]))
+        old_asset = {"id": 10, "name": "checkpoint-old.zip"}
+        new_asset = {"id": 11, "name": "checkpoint-new.zip"}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for index, name in enumerate(dict.fromkeys(self.manifest["chunks"])):
+                archive.writestr(name, wav_bytes(1200 + index))
+
+        store = object.__new__(voice_parallel.Store)
+        with patch.object(store, "assets", side_effect=[
+            {"checkpoint-old.zip": old_asset},
+            {"checkpoint-new.zip": new_asset},
+        ]) as refresh, patch.object(
+            store, "download",
+            side_effect=[
+                RuntimeError("GitHub GET https://api.github.com/repos/example/release/assets/10 returned HTTP 404"),
+                buf.getvalue(),
+            ],
+        ):
+            store.restore(1, self.manifest, self.cache, {"checkpoint-old.zip": old_asset})
+        self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(voice_parallel.missing_chunks(self.manifest, self.cache), [])
+
     def test_retry_dispatches_only_missing_shards(self):
         count = len(dict.fromkeys(self.manifest["chunks"]))
         first = [i for i in range(count) if (i % 4) != 3]
