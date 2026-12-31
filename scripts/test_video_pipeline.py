@@ -56,6 +56,32 @@ class StrictVoiceRepairTests(unittest.TestCase):
         )
 
 
+    def test_clone_repair_writes_auditable_shared_reference_provenance(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with patch("voice_clone.clone_only_required", return_value=True), patch(
+            "voice_clone.voice_reference_fingerprint", return_value="223fdd9eb7d8c7c942f3"
+        ), patch(
+            "voice_clone.resolve_chatterbox_settings", return_value={"model": "standard"}
+        ):
+            provenance = repair_longform_visuals.build_repair_voice_provenance(
+                cfg, "digital_nomad", "chatterbox"
+            )
+        self.assertEqual(provenance["provider"], "chatterbox")
+        self.assertEqual(provenance["channel"], "digital_nomad")
+        self.assertEqual(provenance["model"], "standard")
+        self.assertEqual(provenance["reference_fingerprint"], "sha256:223fdd9eb7d8c7c942f3")
+        self.assertIn("verified_at", provenance)
+
+    def test_clone_repair_refuses_to_record_missing_reference_fingerprint(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with patch("voice_clone.clone_only_required", return_value=True), patch(
+            "voice_clone.voice_reference_fingerprint", return_value=""
+        ):
+            with self.assertRaisesRegex(RuntimeError, "fingerprint is unavailable"):
+                repair_longform_visuals.build_repair_voice_provenance(
+                    cfg, "digital_nomad", "chatterbox"
+                )
+
 class RepairSourceArchiveTests(unittest.TestCase):
     def test_repair_archives_the_replacement_video_under_the_canonical_shorts_tag(self):
         source_job = {
