@@ -4658,6 +4658,8 @@ def add_coverr_attribution(package, stock_sources):
     # description under YouTube's hard 5,000-character limit.
     grouped: dict[tuple[str, str], list[str]] = {}
     seen_source_urls: set[str] = set()
+    source_page_prefix = "https://commons.wikimedia.org/wiki/"
+    compact_source_refs: list[str] = []
     for source in sources:
         provider = str(source.get("provider") or "").strip().casefold()
         license_id = str(source.get("license") or "").strip().casefold()
@@ -4678,8 +4680,13 @@ def add_coverr_attribution(package, stock_sources):
         license_label = re.sub(
             r"\s+", " ", str(source.get("license_version") or "CC BY")
         ).strip()
+        if source_url.startswith(source_page_prefix):
+            source_ref = source_url[len(source_page_prefix):]
+            compact_source_refs.append(source_ref)
+        else:
+            source_ref = source_url
         grouped.setdefault((license_label, license_url), []).append(
-            f"- {title} — {creator}: {source_url}"
+            f"- {title} — {creator}: {source_ref}"
         )
 
     if grouped:
@@ -4689,6 +4696,7 @@ def add_coverr_attribution(package, stock_sources):
         credit_lines = [
             marker,
             "Changes: trimmed and converted for this video.",
+            "Commons source pages: " + source_page_prefix,
         ]
         for (license_label, license_url), entries in sorted(grouped.items()):
             credit_lines.append(f"{license_label}: {license_url}")
