@@ -13,6 +13,14 @@ class FacebookReelRendererTests(unittest.TestCase):
         actual = reels.ass_escape("A {hook}" + chr(10) + "with a slash " + chr(92))
         self.assertEqual(actual, expected)
 
+    def test_hook_overlay_wraps_to_mobile_safe_lines(self):
+        hook = "Deploying AI agents without guardrails is a massive security risk for small teams."
+        wrapped = reels.wrap_hook(hook)
+        lines = wrapped.splitlines()
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(len(line) <= 24 for line in lines))
+        self.assertEqual(" ".join(lines), hook)
+
     def test_video_file_options_reject_non_mp4_and_rank_portrait(self):
         video = {
             "video_files": [
