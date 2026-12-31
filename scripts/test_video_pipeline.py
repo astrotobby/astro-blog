@@ -23,10 +23,36 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_script  # noqa: E402
 import generate_video  # noqa: E402
 import motion_cards  # noqa: E402
+import repair_longform_visuals  # noqa: E402
 import influencer  # noqa: E402
 import longform_pipeline as longform_pipeline  # noqa: E402
 import seed_footage_history  # noqa: E402
 from common import load_config  # noqa: E402
+
+
+class StrictVoiceRepairTests(unittest.TestCase):
+    def test_clone_required_repair_rejects_edge_tts(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+            repair_longform_visuals.validate_repair_voice_provider(cfg, "edge-tts")
+
+    def test_clone_required_repair_accepts_chatterbox(self):
+        cfg = {"voice": {"clone": True, "clone_required": True}}
+        self.assertEqual(
+            repair_longform_visuals.validate_repair_voice_provider(cfg, "chatterbox"),
+            "chatterbox",
+        )
+
+    def test_environment_clone_only_switch_overrides_legacy_voice_config(self):
+        with patch.dict(os.environ, {"REQUIRE_CLONED_VOICE": "true"}, clear=False):
+            with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+                repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts")
+
+    def test_non_clone_repair_keeps_the_legacy_edge_route_available(self):
+        self.assertEqual(
+            repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
+            "edge-tts",
+        )
 
 
 class ManusEngagementReviewTests(unittest.TestCase):
