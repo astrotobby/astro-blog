@@ -25,6 +25,31 @@ from voice_clone import synthesize, voice_reference_fingerprint
 from generate_video import _verify_scene_visual_match
 
 
+def _sanitize_diagnostic(value):
+    """Redact credential material before provider errors enter public Actions logs."""
+    if isinstance(value, dict):
+        return {key: _sanitize_diagnostic(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_diagnostic(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    safe = re.sub(
+        r"""(?i)([?&](?:key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret|sig|signature)=)[^&#\s"'<>]+""",
+        r"\1[REDACTED]",
+        value,
+    )
+    safe = re.sub(
+        r"""(?i)((?:x-goog-api-key|x-api-key|authorization|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[REDACTED]",
+        safe,
+    )
+    safe = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", safe)
+    safe = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[REDACTED_GCP_API_KEY]", safe)
+    safe = re.sub(r"\bAQ\.[A-Za-z0-9._-]{16,}\b", "[REDACTED_GCP_API_KEY]", safe)
+    safe = re.sub(r"\bya29\.[0-9A-Za-z_-]{20,}\b", "[REDACTED_OAUTH_TOKEN]", safe)
+    return safe
+
+
 def run(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
@@ -149,14 +174,17 @@ def select_matching_clip(scene: dict, title: str, api_key: str, work_dir: Path, 
                         "beat": beat,
                         "visual_match": verdict,
                     }
-                failures.append({
+                failures.append(_sanitize_diagnostic({
                     "video_id": video_id,
                     "score": verdict.get("score"),
                     "observed_subject": verdict.get("observed_subject"),
                     "reason": verdict.get("reason"),
-                })
+                }))
             except Exception as exc:
-                failures.append({"video_id": video_id, "error": f"{type(exc).__name__}: {str(exc)[:180]}"})
+                failures.append(_sanitize_diagnostic({
+                    "video_id": video_id,
+                    "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+                }))
             clip_path.unlink(missing_ok=True)
             break
     raise RuntimeError(
