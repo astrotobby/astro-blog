@@ -2534,6 +2534,7 @@ def _scene_visual_sample_frames(path: Path, fractions=(0.18, 0.5, 0.82)) -> list
 
 
 def _parse_visual_match_json(value: str) -> dict:
+    """Parse and validate the complete visual-verdict contract before it can pass."""
     raw = str(value or "").strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
@@ -2545,8 +2546,27 @@ def _parse_visual_match_json(value: str) -> dict:
             raise RuntimeError("Gemini visual verifier returned no JSON match result.")
         parsed = json.loads(match.group(0))
     if not isinstance(parsed, dict):
-        raise RuntimeError("Gemini visual verifier returned an invalid result object.")
-    return parsed
+        raise RuntimeError("Gemini visual verifier returned an invalid result object; a JSON object is required.")
+
+    match_value = parsed.get("match")
+    if not isinstance(match_value, bool):
+        raise RuntimeError("Gemini visual verifier result has an invalid 'match' field; a boolean is required.")
+    score_value = parsed.get("score")
+    if isinstance(score_value, bool) or not isinstance(score_value, (int, float)):
+        raise RuntimeError("Gemini visual verifier result has an invalid 'score' field; a number is required.")
+    score = float(score_value)
+    if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+        raise RuntimeError("Gemini visual verifier result has an invalid 'score' value; expected a finite number from 0 to 1.")
+    observed = parsed.get("observed_subject")
+    reason = parsed.get("reason")
+    if not isinstance(observed, str) or not isinstance(reason, str):
+        raise RuntimeError("Gemini visual verifier result is missing its observed_subject or reason text fields.")
+    return {
+        "match": match_value,
+        "score": score,
+        "observed_subject": observed,
+        "reason": reason,
+    }
 
 
 _VISUAL_MATCH_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -2566,21 +2586,47 @@ def _scene_visual_match_models(primary: str) -> list[str]:
 
 
 def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) -> tuple[dict, str]:
-    """Call Gemini Vision, retrying transient provider failures before failing closed.
+    """Call Gemini Vision and validate each response before trying fallback models.
 
-    A single HTTP 503 from Gemini previously aborted the whole long-form render or
-    repair. Transient statuses (429/500/502/503/504) and network errors are retried
-    with bounded backoff, then the configured fallback model is tried. The gate
-    still fails closed: if no model returns a verdict, the error is raised and no
-    unverified footage is accepted.
+    JSON mode alone is only a formatting hint. Use a response schema, then validate
+    the returned fields locally as well. Malformed/empty/incorrectly typed successful
+    responses are treated like a failed model attempt and routed to the configured
+    fallback model. No unverified footage is ever accepted.
     """
     try:
         attempts = max(1, int(env("GEMINI_VISUAL_MATCH_ATTEMPTS") or "3"))
     except ValueError:
         attempts = 3
+    response_schema = {
+        "type": "OBJECT",
+        "properties": {
+            "match": {
+                "type": "BOOLEAN",
+                "description": "True only when the visible frames actually match the narration beat.",
+            },
+            "score": {
+                "type": "NUMBER",
+                "description": "Confidence from 0.0 to 1.0 that the visible frames match the narration beat.",
+            },
+            "observed_subject": {
+                "type": "STRING",
+                "description": "A short literal description of what is visible in the sampled frames.",
+            },
+            "reason": {
+                "type": "STRING",
+                "description": "A short explanation grounded only in the visible frames.",
+            },
+        },
+        "required": ["match", "score", "observed_subject", "reason"],
+        "propertyOrdering": ["match", "score", "observed_subject", "reason"],
+    }
     body = {
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+            "responseSchema": response_schema,
+        },
     }
     last_error: Exception | None = None
     for model in _scene_visual_match_models(primary):
@@ -2602,7 +2648,28 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
                     timeout=45,
                 )
                 response.raise_for_status()
-                return response.json(), model
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise RuntimeError("Gemini visual verifier returned a non-object API response.")
+                candidates = payload.get("candidates")
+                if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+                    feedback = payload.get("promptFeedback") if isinstance(payload.get("promptFeedback"), dict) else {}
+                    block_reason = str(feedback.get("blockReason") or "").strip()
+                    detail = f" (prompt blocked: {block_reason})" if block_reason else ""
+                    raise RuntimeError("Gemini visual verifier returned no candidate verdict" + detail + ".")
+                content = candidates[0].get("content")
+                response_parts = content.get("parts") if isinstance(content, dict) else None
+                if not isinstance(response_parts, list):
+                    raise RuntimeError("Gemini visual verifier returned no text parts in its candidate.")
+                response_text = "\n".join(
+                    str(item.get("text") or "")
+                    for item in response_parts
+                    if isinstance(item, dict) and item.get("text")
+                )
+                if not response_text.strip():
+                    finish_reason = str(candidates[0].get("finishReason") or "no text").strip()
+                    raise RuntimeError(f"Gemini visual verifier returned an empty verdict ({finish_reason}).")
+                return _parse_visual_match_json(response_text), model
             except requests.RequestException as exc:
                 last_error = exc
                 status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -2619,9 +2686,23 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
                         f"in {delay:.0f}s"
                     )
                     time.sleep(delay)
-        log(f"Gemini visual verifier {model} stayed unavailable after {attempts} attempt(s)")
-    assert last_error is not None
-    raise last_error
+            except (ValueError, TypeError, RuntimeError) as exc:
+                # A 200 response can still contain an empty candidate, a JSON list,
+                # or wrong field types. Do not abort before trying the next model.
+                last_error = exc
+                log(
+                    f"Gemini visual verifier {model} returned an invalid structured verdict "
+                    f"({type(exc).__name__}); trying the next configured model."
+                )
+                break
+        else:
+            log(f"Gemini visual verifier {model} stayed unavailable after {attempts} attempt(s)")
+    if last_error is None:
+        raise RuntimeError("No Gemini visual-verification model was configured.")
+    raise RuntimeError(
+        "All configured Gemini visual-verification models failed to return a valid verdict: "
+        f"{type(last_error).__name__}: {str(last_error)[:240]}"
+    ) from last_error
 
 
 def _verify_scene_visual_match(
@@ -2663,8 +2744,8 @@ def _verify_scene_visual_match(
             f"Story context: {title or 'not supplied'}\n"
             f"Exact narration beat: {beat or 'not supplied'}\n"
             f"Intended B-roll query: {broll or 'not supplied'}\n"
-            "Return JSON only with keys: match (boolean), score (0-1), observed_subject "
-            "(short literal description of what is visible), and reason (short explanation)."
+            "Use the provided response schema. Return a concise verdict grounded only in "
+            "what is visibly present in the sampled frames."
         )
     }]
     for index, frame in enumerate(frames, 1):
@@ -2678,16 +2759,7 @@ def _verify_scene_visual_match(
     model = str(
         env("GEMINI_VISUAL_MODEL") or env("GEMINI_MODEL") or "gemini-3.5-flash-lite"
     ).strip()
-    payload, model = _post_scene_visual_match_request(api_key, model, parts)
-    response_parts = (
-        (payload.get("candidates") or [{}])[0]
-        .get("content", {})
-        .get("parts", [])
-    )
-    response_text = "\n".join(
-        str(item.get("text") or "") for item in response_parts if isinstance(item, dict)
-    )
-    result = _parse_visual_match_json(response_text)
+    result, model = _post_scene_visual_match_request(api_key, model, parts)
     match_value = result.get("match")
     score = float(result.get("score") or 0.0)
     observed = " ".join(str(result.get("observed_subject") or "").split())[:240]
