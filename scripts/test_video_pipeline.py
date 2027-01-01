@@ -1858,7 +1858,19 @@ class FootageBriefTests(unittest.TestCase):
             "title": "A detailed documentary",
             "description": "A " + ("long but useful opening description. " * 120),
         }
-        result = longform_pipeline.add_coverr_attribution(package, sources)
+        def fake_shorten(url, data, headers, timeout):
+            page_id = re.search(r"curid=(\d+)", str(data.get("url") or "")).group(1)
+            class Response:
+                @staticmethod
+                def raise_for_status():
+                    return None
+                @staticmethod
+                def json():
+                    return {"shortenurl": {"shorturl": f"https://w.wiki/a{page_id}"}}
+            return Response()
+
+        with patch.object(longform_pipeline.requests, "post", side_effect=fake_shorten):
+            result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
         self.assertLessEqual(len(description), 4900)
         self.assertLessEqual(len(description.encode("utf-8")), 4900)
@@ -1970,9 +1982,16 @@ class FootageBriefTests(unittest.TestCase):
                 "license_version": "CC BY 4.0",
                 "license_url": "https://creativecommons.org/licenses/by/4.0/",
             }
-            for index in range(150)
+            for index in range(500)
         ]
-        with self.assertRaisesRegex(RuntimeError, "No work was omitted"):
+        with patch.object(
+            longform_pipeline.requests,
+            "post",
+            side_effect=lambda url, data, headers, timeout: type("Response", (), {
+                "raise_for_status": staticmethod(lambda: None),
+                "json": staticmethod(lambda: {"shortenurl": {"shorturl": "https://w.wiki/xxxxxxxxxx"}}),
+            })(),
+        ), self.assertRaisesRegex(RuntimeError, "No work was omitted"):
             longform_pipeline.add_coverr_attribution(
                 {"title": "Too many sources", "description": "Description."},
                 sources,
@@ -2028,6 +2047,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Pexels", description)
         self.assertIn("Wikimedia Commons", description)
         self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertEqual(len(re.findall(r"https://w\.wiki/a\d+", description)), 82)
         self.assertEqual(
             longform_pipeline.add_coverr_attribution(result, sources)["description"],
             description,
