@@ -22,21 +22,25 @@ CACHE_TTL_SECONDS = 6 * 60 * 60
 PRODUCTS = {
     "campaign-starter-clips": {
         "url": "https://whop.com/campaign-starter-clips/",
+        "product_id": "prod_Cv8Oy0qTgpZwD",
         "channels": ["astrotobby"],
         "keywords": ["creator", "clips", "clipping", "shorts", "short-form", "content", "campaign", "social", "distribution", "marketing"],
     },
     "faceless-youtube-automation-blueprint-2-0": {
         "url": "https://whop.com/faceless-youtube-automation-blueprint-2-0/",
+        "product_id": "prod_YL4ckgarVnqZn",
         "channels": ["astrotobby", "digital_nomad"],
         "keywords": ["faceless", "youtube", "channel", "creator", "video", "automation", "publishing", "monetization"],
     },
     "ai-video-pro-course": {
         "url": "https://whop.com/ai-video-pro-course/",
+        "product_id": "prod_ej5Fj35WpsMn9",
         "channels": ["digital_nomad"],
         "keywords": ["ai video", "video generation", "avatar", "voiceover", "editing", "video creation", "creator", "generative video"],
     },
     "ai-agent-mastery-kit-for-developers": {
         "url": "https://whop.com/ai-agent-mastery-kit-for-developers/",
+        "product_id": "prod_3jbUzf6GbOynV",
         "channels": ["digital_nomad"],
         "keywords": ["agent", "agents", "developer", "coding", "software", "automation", "workflow", "llm", "programming", "engineering"],
     },
@@ -54,9 +58,43 @@ def _meta(page: str, key: str) -> str:
     return html.unescape(match.group(1)).strip() if match else ""
 
 
-def _product_id(page: str) -> str:
-    match = re.search(r"prod_[A-Za-z0-9_-]{8,}", page or "")
-    return match.group(0) if match else ""
+def _product_id(page: str, slug: str = "", expected_id: str = "") -> str:
+    """Resolve the prod_ id that belongs to this product slug.
+
+    The short product URLs (https://whop.com/<slug>/) render the seller's store
+    page, which lists every product of the company. Taking the first prod_ id on
+    the page therefore returns whichever product happens to be listed first
+    (prod_Cv8Oy0qTgpZwD) for every slug. Match the id that is paired with this
+    slug's route instead, and fall back to the configured id only when the page
+    does not contradict it.
+    """
+    page = page or ""
+    if slug:
+        route = re.escape(slug)
+        patterns = [
+            r'id:"(prod_[A-Za-z0-9_-]{8,})"[^{}]{0,400}?route:"' + route + r'"',
+            r'"(?:id|product_id)":"(prod_[A-Za-z0-9_-]{8,})"[^{}]{0,400}?"route":"' + route + r'"',
+            r'route:"' + route + r'"[^{}]{0,400}?id:"(prod_[A-Za-z0-9_-]{8,})"',
+            r'"route":"' + route + r'"[^{}]{0,400}?"(?:id|product_id)":"(prod_[A-Za-z0-9_-]{8,})"',
+        ]
+        found = []
+        for pattern in patterns:
+            for match in re.finditer(pattern, page):
+                if match.group(1) not in found:
+                    found.append(match.group(1))
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            # Ambiguous page: only trust it if it agrees with the configured id.
+            return expected_id if expected_id in found else ""
+    ids = list(dict.fromkeys(re.findall(r"prod_[A-Za-z0-9_-]{8,}", page)))
+    if expected_id:
+        # Configured id is authoritative unless the page lists products and omits it.
+        return expected_id if (not ids or expected_id in ids) else ""
+    if len(ids) == 1:
+        return ids[0]
+    # Several products and no way to tell which one is this slug: do not guess.
+    return ""
 
 
 def _safe_url(url: str, channel: str, slug: str) -> str:
@@ -101,18 +139,27 @@ class WhopProductClient:
         cache = self._cache()
         cached = cache.get(slug) or {}
         now = int(time.time())
+        expected_id = str(spec.get("product_id") or "")
         if cached.get("fetched_at", 0) + CACHE_TTL_SECONDS > now and cached.get("title"):
-            return cached
+            # Ignore cache entries written by the old first-prod_-on-page lookup.
+            if not expected_id or cached.get("product_id") == expected_id:
+                return cached
 
         page = self.session.get(spec["url"], timeout=self.timeout)
         page.raise_for_status()
         page_text = page.text
-        pid = _product_id(page_text)
+        pid = _product_id(page_text, slug, expected_id)
         api_data = {}
         if pid:
             response = self.session.get(f"{API_BASE}/products/{pid}", timeout=self.timeout)
             response.raise_for_status()
             api_data = response.json()
+            api_route = str(api_data.get("route") or "")
+            api_id = str(api_data.get("id") or pid)
+            if (api_route and api_route != slug) or (expected_id and api_id != expected_id):
+                raise ValueError(
+                    f"Whop lookup for {slug} resolved {api_id} (route {api_route or 'unknown'}), not this product"
+                )
 
         title = str(api_data.get("title") or _meta(page_text, "og:title") or slug.replace("-", " ").title()).strip()
         headline = str(api_data.get("headline") or "").strip()
