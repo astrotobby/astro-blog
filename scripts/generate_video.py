@@ -6299,12 +6299,13 @@ def write_ass_captions(words, size, out_path, cfg=None, hook_text=None,
 
 
 def master_voice(voice_path, tag=""):
-    """Broadcast-style voice chain: rumble cut, de-ess, glue compression, -16 LUFS."""
+    """Loudness-normalize the approved F5-TTS master voice without identity filters.
+
+    Pitch, EQ, de-ess, compression, and other voice-identity processing are
+    forbidden. Silence compression already happened in tts_f5.py.
+    """
     out = OUT / f"voice_master{tag}.wav"
-    chain = ("highpass=f=80,deesser=i=0.35,"
-             "acompressor=threshold=-18dB:ratio=3:attack=8:release=160:makeup=2,"
-             "equalizer=f=3200:t=q:w=1.2:g=2,"
-             "loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000")
+    chain = "loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000"
     try:
         run(["ffmpeg", "-y", "-v", "error", "-i", str(voice_path), "-af", chain,
              "-ac", "1", str(out)])

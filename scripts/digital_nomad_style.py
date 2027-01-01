@@ -42,9 +42,10 @@ def editorial_directive() -> str:
     title_patterns = "\n".join(f"- {item}" for item in fmt["title_patterns"])
     return f"""
 DIJITOL NOMAD EDITORIAL FORMAT — animated technology explainer:
-Use a narrative-first, curiosity-led explainer approach. The subject remains AI,
-software, coding, AI tools, agents and practical automation. Do not drift into
-dating, relationships or generic self-improvement.
+Use a narrative-first, curiosity-led explainer approach. The subject remains AI
+tools, AI agents, automation workflows, consumer and developer tech breakthroughs,
+and digital business. Do not drift into dating, relationships or generic
+self-improvement. Avoid consecutive cybersecurity-breach episodes.
 
 Build one specific, source-supported scenario around a real tool, capability,
 developer, organisation, user workflow or documented event. Start with the
@@ -59,11 +60,15 @@ Never invent an expert, job title, experiment, quote, testimonial, benchmark,
 capability, product feature, price or outcome. An expert/role-led framing is
 allowed only when that person and their relevant statements are present in the
 verified source bundle. Keep the hook powerful but accurate.
+Do not reuse a "What Happens When..." title template on back-to-back videos.
+Use zero hashtags.
 
-Use accessible analogies and concrete demonstrations. Explain the input, process,
-decision and output. Every 45–60 seconds, introduce a meaningful new reveal,
-example, comparison, practical consequence or mini-payoff. Include the strongest
-counterpoint and the real limitations. Finish with a useful takeaway.
+Open with a sharp 15-second curiosity loop and pay it off mid-video. Use
+accessible analogies and concrete demonstrations. Explain the input, process,
+decision and output. About every 90 seconds, place a natural mid-roll re-hook
+with a meaningful new reveal, example, comparison, practical consequence or
+mini-payoff. Include the strongest counterpoint and the real limitations. Finish
+with a useful takeaway.
 
 Target {fmt["target_duration_seconds"] // 60} minutes (hard limits
 {fmt["minimum_duration_seconds"] // 60}–{fmt["maximum_duration_seconds"] // 60}
@@ -76,14 +81,16 @@ unbranded production contract.
 def manus_editorial_directive() -> str:
     """Compact style instruction that fits the Manus API's bounded prompt budget."""
     return (
-        "DIJITOL NOMAD STYLE: create a curiosity-led animated technology explainer about AI, "
-        "software, coding, agents or workflow automation. Anchor it in one specific, verified "
-        "real-world scenario; explain the mechanism with plain-English analogies and concrete "
-        "steps; build escalating examples, trade-offs and a satisfying practical payoff. Add a "
-        "meaningful reveal or mini-payoff every 45–60 seconds. Use a conversational male-narrator "
+        "DIJITOL NOMAD STYLE: create a curiosity-led animated technology explainer about AI tools, "
+        "AI agents, automation workflows, consumer/developer tech breakthroughs or digital business. "
+        "Anchor it in one specific, verified real-world scenario; explain the mechanism with "
+        "plain-English analogies and concrete steps; build escalating examples, trade-offs and a "
+        "satisfying practical payoff. Open with a 15-second curiosity loop, pay it off mid-video, "
+        "and add a natural mid-roll re-hook about every 90 seconds. Use a conversational male-narrator "
         "voice, precise curiosity-led titles and clear cause/effect. No hype, fake experts, invented "
-        "demos, quotes, benchmarks, features or outcomes. Do not copy another channel's wording, "
-        "characters or artwork; do not drift into dating or self-improvement."
+        "demos, quotes, benchmarks, features, outcomes or hashtags. Do not repeat a What Happens When "
+        "title on back-to-back videos. Do not copy another channel's wording, characters or artwork; "
+        "do not drift into dating or self-improvement."
     )
 
 

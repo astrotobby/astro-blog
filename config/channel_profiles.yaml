@@ -29,10 +29,12 @@ channels:
       - "15:00"
       - "20:00"
     editorial_focus:
-      - news
       - entertainment
-      - trending_stories
-      - explainers
+      - pop_culture
+      - film
+      - television
+      - music
+      - creator_and_celebrity_stories
     source_pool:
       primary_news:
         - CNN reporting via live site-specific news search
@@ -67,12 +69,12 @@ channels:
       - "12:00"
       - "18:00"
     editorial_focus:
-      - artificial_intelligence
-      - technology
       - ai_tools
+      - ai_agents
+      - automation_workflows
+      - consumer_and_developer_tech
+      - digital_business
       - coding
-      - workflow_automation
-      - practical_tutorials
     freshness_policy:
       current_developments_max_age_days: 14
       evergreen_allowed: true

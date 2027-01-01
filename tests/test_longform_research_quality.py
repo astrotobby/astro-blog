@@ -313,7 +313,7 @@ class LongformResearchQualityTests(unittest.TestCase):
         return {
             "title": title or (
                 f"Storysig{index:02d}alpha Storysig{index:02d}beta "
-                f"Storysig{index:02d}gamma wins overnight"
+                f"Storysig{index:02d}gamma film wins overnight"
             ),
             "url": f"https://publisher-{index}.example/story",
             "summary": "A" * 400,

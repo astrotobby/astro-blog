@@ -1,8 +1,9 @@
 """YouTube narration with the approved F5-TTS v1 Base master voice.
 
 Uses the committed reference slice assets/voice_reference/ref_66.70_76.95.wav
-exactly as recorded: no pitch shift, EQ, cleanup, or other filters. Long-form
-scripts are split on sentence boundaries and joined with a short crossfade.
+exactly as recorded: no pitch shift, EQ, cleanup, or other voice-identity
+filters. Long-form scripts are split on sentence boundaries, joined with a
+15ms crossfade, and internal dead-air pauses are compressed to 0.16s or less.
 If F5-TTS fails, this module raises; it never falls back to Edge TTS,
 Microsoft David, Chatterbox, or any other substitute voice.
 """
@@ -26,11 +27,11 @@ APPROVED_REF_TEXT = (
     "This voice is so confident and so charismatic. So I want you to use this voice."
 )
 APPROVED_PARAMS = {
-    "speed": 1.10,
+    "speed": 1.12,
     "nfe_step": 48,
     "cfg_strength": 2.5,
     "seed": 42,
-    "remove_silence": False,
+    "remove_silence": True,
 }
 APPROVED_MODEL = "F5TTS_v1_Base"
 APPROVED_ENGINE = "f5-tts"
@@ -38,8 +39,23 @@ REF_AUDIO_RELATIVE = Path("assets/voice_reference/ref_66.70_76.95.wav")
 MASTER_CONFIG_RELATIVE = Path("assets/voice_reference/master_voice_config.json")
 REF_AUDIO_SHA256 = "f9c2d900665dcbad114bea777d391c89433a5d9bfbf975d78cdecbd8c0b5c828"
 SOURCE_SHA256 = "5a4024b20aeecf3f7b46c183b27b38d927f9fd7f9594c52b732224e669f2710c"
-DEFAULT_MAX_CHARS = 220
-CROSSFADE_SECONDS = 0.15
+# Larger sentence-aligned chunks cut CPU-only runner wall-clock without changing
+# the locked F5TTS_v1_Base identity, nfe_step, or cfg_strength.
+DEFAULT_MAX_CHARS = 280
+CROSSFADE_SECONDS = 0.015
+MAX_INTERNAL_PAUSE_SECONDS = 0.16
+SILENCE_RMS_THRESHOLD = 280
+FORBIDDEN_VOICE_FILTERS = (
+    "equalizer",
+    "highpass",
+    "lowpass",
+    "asetrate",
+    "rubberband",
+    "atempo",
+    "pitch",
+    "deesser",
+    "acompressor",
+)
 FORBIDDEN_FALLBACKS = (
     "edge-tts",
     "edge",
@@ -101,8 +117,8 @@ def approved_settings() -> dict:
     for key, expected in APPROVED_PARAMS.items():
         actual = params.get(key)
         if key == "remove_silence":
-            if bool(actual) is not False:
-                raise F5TTSNarrationError("Master voice requires remove_silence=False")
+            if bool(actual) is not True:
+                raise F5TTSNarrationError("Master voice requires remove_silence=True")
         elif key in {"nfe_step", "seed"}:
             if int(actual) != int(expected):
                 raise F5TTSNarrationError(f"Master voice {key} must be {expected}, got {actual!r}")
@@ -111,6 +127,18 @@ def approved_settings() -> dict:
                 raise F5TTSNarrationError(f"Master voice {key} must be {expected}, got {actual!r}")
     if str(cfg.get("audio_filters") or "").strip().lower() != "none":
         raise F5TTSNarrationError("Master voice reference must use audio_filters=none")
+    pacing = dict(cfg.get("pacing") or {})
+    crossfade = pacing.get("crossfade_seconds", CROSSFADE_SECONDS)
+    max_pause = pacing.get("max_internal_pause_seconds", MAX_INTERNAL_PAUSE_SECONDS)
+    if abs(float(crossfade) - CROSSFADE_SECONDS) > 1e-9:
+        raise F5TTSNarrationError(
+            f"Master voice crossfade_seconds must be {CROSSFADE_SECONDS}, got {crossfade!r}"
+        )
+    if abs(float(max_pause) - MAX_INTERNAL_PAUSE_SECONDS) > 1e-9:
+        raise F5TTSNarrationError(
+            "Master voice max_internal_pause_seconds must be "
+            f"{MAX_INTERNAL_PAUSE_SECONDS}, got {max_pause!r}"
+        )
     ref_path = reference_audio_path()
     if not ref_path.is_file():
         raise F5TTSNarrationError(f"Approved reference audio is missing: {ref_path}")
@@ -132,9 +160,11 @@ def approved_settings() -> dict:
         "nfe_step": int(APPROVED_PARAMS["nfe_step"]),
         "cfg_strength": float(APPROVED_PARAMS["cfg_strength"]),
         "seed": int(APPROVED_PARAMS["seed"]),
-        "remove_silence": False,
+        "remove_silence": True,
         "max_chars": DEFAULT_MAX_CHARS,
         "crossfade_seconds": CROSSFADE_SECONDS,
+        "max_internal_pause_seconds": MAX_INTERNAL_PAUSE_SECONDS,
+        "audio_filters": "none",
     }
 
 
@@ -276,6 +306,108 @@ def crossfade_wavs(paths: list[Path], out_path: Path, fade_seconds: float = CROS
     return out_path
 
 
+def _window_rms(samples: array, start: int, end: int) -> float:
+    if end <= start:
+        return 0.0
+    total = 0.0
+    for index in range(start, end):
+        value = float(samples[index])
+        total += value * value
+    return (total / (end - start)) ** 0.5
+
+
+def _silent_spans(samples: array, rate: int, threshold: float = SILENCE_RMS_THRESHOLD) -> list[tuple[int, int]]:
+    window = max(1, int(round(0.01 * rate)))
+    spans: list[tuple[int, int]] = []
+    silent_start = None
+    for start in range(0, len(samples), window):
+        end = min(len(samples), start + window)
+        silent = _window_rms(samples, start, end) < threshold
+        if silent and silent_start is None:
+            silent_start = start
+        elif not silent and silent_start is not None:
+            spans.append((silent_start, start))
+            silent_start = None
+    if silent_start is not None:
+        spans.append((silent_start, len(samples)))
+    return spans
+
+
+def _crossfade_join(left: array, right: array, fade_samples: int) -> array:
+    overlap = min(max(0, fade_samples), len(left), len(right))
+    if overlap <= 0:
+        joined = array("h")
+        joined.extend(left)
+        joined.extend(right)
+        return joined
+    mixed = array("h")
+    for i in range(overlap):
+        fade_out = 1.0 - (i / overlap)
+        fade_in = i / overlap
+        value = int(round(left[-overlap + i] * fade_out + right[i] * fade_in))
+        mixed.append(max(-32768, min(32767, value)))
+    joined = array("h")
+    joined.extend(left[:-overlap])
+    joined.extend(mixed)
+    joined.extend(right[overlap:])
+    return joined
+
+
+def cap_internal_pauses(
+    samples: array,
+    rate: int,
+    *,
+    max_pause_seconds: float = MAX_INTERNAL_PAUSE_SECONDS,
+    fade_seconds: float = CROSSFADE_SECONDS,
+) -> array:
+    """Compress internal dead-air pauses to max_pause_seconds with 15ms joins.
+
+    This is silence compression only. It never applies pitch, EQ, loudness,
+    or other voice-identity filters, and it never drops spoken samples.
+    """
+    if not samples:
+        return samples
+    max_pause = max(1, int(round(float(max_pause_seconds) * rate)))
+    fade_samples = max(0, int(round(float(fade_seconds) * rate)))
+    spans = [
+        (start, end)
+        for start, end in _silent_spans(samples, rate)
+        if start > 0 and end < len(samples) and (end - start) > max_pause
+    ]
+    if not spans:
+        return samples
+    assembled = array("h")
+    cursor = 0
+    for start, end in spans:
+        assembled.extend(samples[cursor:start])
+        keep_head = max_pause // 2
+        keep_tail = max_pause - keep_head
+        pause = array("h")
+        pause.extend(samples[start:start + keep_head])
+        pause.extend(samples[end - keep_tail:end])
+        assembled = _crossfade_join(assembled, pause, fade_samples)
+        cursor = end
+    assembled.extend(samples[cursor:])
+    return assembled
+
+
+def cap_internal_pauses_wav(
+    path: Path,
+    *,
+    max_pause_seconds: float = MAX_INTERNAL_PAUSE_SECONDS,
+    fade_seconds: float = CROSSFADE_SECONDS,
+) -> Path:
+    samples, rate = _read_wav_mono(path)
+    compressed = cap_internal_pauses(
+        samples,
+        rate,
+        max_pause_seconds=max_pause_seconds,
+        fade_seconds=fade_seconds,
+    )
+    _write_wav_mono(path, compressed, rate)
+    return path
+
+
 def _f5_python() -> Path | None:
     custom = (env("F5_TTS_PYTHON") or "").strip()
     candidates: list[Path] = [Path(custom)] if custom else []
@@ -328,6 +460,10 @@ def _run_cli(chunks: list[str], settings: dict, work_dir: Path) -> list[Path]:
         "--seed",
         str(settings["seed"]),
     ]
+    if settings.get("remove_silence"):
+        cmd.append("--remove-silence")
+    else:
+        cmd.append("--no-remove-silence")
     timeout = int((env("F5_TTS_TIMEOUT") or "7200").strip() or "7200")
     _log(
         f"synthesizing chunks={len(chunks)} model={settings['model']} "
@@ -384,6 +520,11 @@ def synthesize(
         if not chunk_paths:
             raise F5TTSNarrationError("F5-TTS returned no chunk audio")
         crossfade_wavs(chunk_paths, out_wav, fade_seconds=float(settings["crossfade_seconds"]))
+        cap_internal_pauses_wav(
+            out_wav,
+            max_pause_seconds=float(settings["max_internal_pause_seconds"]),
+            fade_seconds=float(settings["crossfade_seconds"]),
+        )
         if not out_wav.is_file() or out_wav.stat().st_size < 2048:
             raise F5TTSNarrationError("F5-TTS assembled narration is missing or too small")
         _log(

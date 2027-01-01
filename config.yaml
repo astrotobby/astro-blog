@@ -79,11 +79,13 @@ voice:
   f5:
     ref_audio: "assets/voice_reference/ref_66.70_76.95.wav"
     ref_text: "I want it to be as charismatic as I am right now, as the way you can hear it. This voice is so confident and so charismatic. So I want you to use this voice."
-    speed: 1.10
+    speed: 1.12
     nfe_step: 48
     cfg_strength: 2.5
     seed: 42
-    remove_silence: false
+    remove_silence: true
+    crossfade_seconds: 0.015
+    max_internal_pause_seconds: 0.16
   elevenlabs:
     # Young-adult male narrators (20s). Swap voice_id to change; the
     # ELEVENLABS_VOICE_ID repo secret overrides this without a commit.
