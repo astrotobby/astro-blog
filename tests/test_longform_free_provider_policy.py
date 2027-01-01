@@ -36,6 +36,11 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
             "MANUS_API_KEY_3": "",
             "MANUS_API_KEY_4": "",
             "OPENROUTER_API_KEY": "",
+            # The workflow may enable paid Groq for production generation.
+            # These tests model the zero-cost policy and must opt out explicitly.
+            "GROQ_API_KEY": "",
+            "ALLOW_GROQ_API": "false",
+            "GROQ_MAX_RUN_USD": "0",
         })
         self.provider_env.start()
         self.addCleanup(self.provider_env.stop)
