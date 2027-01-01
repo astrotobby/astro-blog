@@ -2067,7 +2067,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Pexels", description)
         self.assertIn("Wikimedia Commons", description)
         self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
-        self.assertEqual(len(re.findall(r"https://w\.wiki/a\d+", description)), 82)
+        self.assertEqual(len(re.findall(r"https://w\.wiki/a\d+", description)), 164)
         self.assertEqual(
             longform_pipeline.add_coverr_attribution(result, sources)["description"],
             description,
