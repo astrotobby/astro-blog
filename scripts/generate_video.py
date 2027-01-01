@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -2571,6 +2572,34 @@ def _parse_visual_match_json(value: str) -> dict:
 
 
 _VISUAL_MATCH_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+# A single production video can require dozens of scene verdicts. Keep calls
+# below common free-tier RPM ceilings by default, while allowing project-specific
+# tuning from the workflow environment.
+GEMINI_VISUAL_MIN_INTERVAL_SECONDS = 6.0
+_GEMINI_VISUAL_REQUEST_LOCK = threading.Lock()
+_GEMINI_VISUAL_LAST_REQUEST_AT = 0.0
+
+
+def _wait_for_gemini_visual_request_slot() -> None:
+    """Serialize scene-verifier requests with a configurable minimum spacing."""
+    global _GEMINI_VISUAL_LAST_REQUEST_AT
+    try:
+        interval = float(
+            env("GEMINI_VISUAL_MIN_INTERVAL_SECONDS")
+            or GEMINI_VISUAL_MIN_INTERVAL_SECONDS
+        )
+    except (TypeError, ValueError):
+        interval = GEMINI_VISUAL_MIN_INTERVAL_SECONDS
+    interval = min(60.0, max(0.0, interval))
+    if interval <= 0:
+        return
+    with _GEMINI_VISUAL_REQUEST_LOCK:
+        now = time.monotonic()
+        remaining = (_GEMINI_VISUAL_LAST_REQUEST_AT + interval) - now
+        if remaining > 0:
+            time.sleep(remaining)
+            now = time.monotonic()
+        _GEMINI_VISUAL_LAST_REQUEST_AT = now
 
 
 def _scene_visual_match_models(primary: str) -> list[str]:
@@ -2642,6 +2671,7 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
         }
         for attempt in range(attempts):
             try:
+                _wait_for_gemini_visual_request_slot()
                 response = requests.post(
                     url,
                     headers=headers,
