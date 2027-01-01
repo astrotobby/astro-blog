@@ -3006,7 +3006,7 @@ class SceneVisualMatchTests(unittest.TestCase):
             patch.object(generate_video.time, "sleep"),
             patch.object(generate_video.requests, "post", side_effect=[self._http_error(503)] * 6) as post,
         ):
-            with self.assertRaises(requests.HTTPError):
+            with self.assertRaisesRegex(RuntimeError, "All configured Gemini visual-verification models failed"):
                 self._verify_phone()
         self.assertEqual(post.call_count, 6)
 
