@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_video  # noqa: E402
 from longform_pipeline import (  # noqa: E402
+    GEMINI_KEY_ALIASES,
     _free_opencode_model_ids,
     _free_gemini_model_ids,
     _generate_text,
@@ -22,6 +23,38 @@ from longform_pipeline import (  # noqa: E402
     _structured_article_body,
 )
 
+# Every credential, alias, and opt-in that _has_text_provider_configured() reads.
+# GitHub Actions jobs export live values such as GEMINI_API_KEYS and
+# ALLOW_GEMINI_API=true; tests must blank them so inherited workflow env cannot
+# make a provider look ready.
+CLEARED_TEXT_PROVIDER_ENV = {
+    **{name: "" for name in GEMINI_KEY_ALIASES},
+    "ALLOW_GEMINI_API": "false",
+    "GEMINI_MODEL": "",
+    "OPENROUTER_API_KEY": "",
+    "XKIRO_API_KEY": "",
+    "EXPLABS_API_KEY": "",
+    "EXPERIENTIAL_API_KEY": "",
+    "EXPERIENTIAL_API": "",
+    "FREELLMAPI_API_KEY": "",
+    "OPENCODE_API_KEY": "",
+    "CONTENTSTUDIO_AI_TEXT_ENABLED": "false",
+    "CONTENTSTUDIO_API_KEY": "",
+    "CONTENTSTUDIO_MCP_API_KEY": "",
+    "ALLOW_CLAUDE_SUBSCRIPTION_FALLBACK": "false",
+    "CLAUDE_CODE_OAUTH_TOKEN": "",
+    "ALLOW_PAID_ANTHROPIC_FALLBACK": "false",
+    "ANTHROPIC_API_KEY": "",
+    "GROQ_API_KEY": "",
+    "ALLOW_GROQ_API": "false",
+    "GROQ_MAX_RUN_USD": "0",
+    "MANUS_API_KEY": "",
+    "MANUS_API_KEY_1": "",
+    "MANUS_API_KEY_2": "",
+    "MANUS_API_KEY_3": "",
+    "MANUS_API_KEY_4": "",
+}
+
 
 class ZeroCostProviderPolicyTests(unittest.TestCase):
 
@@ -29,19 +62,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         # Provider-policy tests must never inherit live workflow credentials.
         # Keep Manus/OpenRouter disabled here; their fallback order is covered
         # by dedicated tests with mocked provider responses.
-        self.provider_env = patch.dict(os.environ, {
-            "MANUS_API_KEY": "",
-            "MANUS_API_KEY_1": "",
-            "MANUS_API_KEY_2": "",
-            "MANUS_API_KEY_3": "",
-            "MANUS_API_KEY_4": "",
-            "OPENROUTER_API_KEY": "",
-            # The workflow may enable paid Groq for production generation.
-            # These tests model the zero-cost policy and must opt out explicitly.
-            "GROQ_API_KEY": "",
-            "ALLOW_GROQ_API": "false",
-            "GROQ_MAX_RUN_USD": "0",
-        })
+        self.provider_env = patch.dict(os.environ, CLEARED_TEXT_PROVIDER_ENV)
         self.provider_env.start()
         self.addCleanup(self.provider_env.stop)
         self.manus_configured = patch(
@@ -53,13 +74,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
 
     def test_groq_key_without_paid_opt_in_does_not_count_as_ready_provider(self):
         with patch.dict(os.environ, {
-            "GEMINI_API_KEY": "",
-            "OPENROUTER_API_KEY": "",
-            "XKIRO_API_KEY": "",
-            "FREELLMAPI_API_KEY": "",
-            "OPENCODE_API_KEY": "",
-            "CLAUDE_CODE_OAUTH_TOKEN": "",
-            "ANTHROPIC_API_KEY": "",
+            **CLEARED_TEXT_PROVIDER_ENV,
             "GROQ_API_KEY": "configured-test-key",
             "ALLOW_GROQ_API": "false",
             "GROQ_MAX_RUN_USD": "0.25",
@@ -68,13 +83,7 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
 
     def test_groq_requires_explicit_opt_in_and_positive_budget(self):
         base = {
-            "GEMINI_API_KEY": "",
-            "OPENROUTER_API_KEY": "",
-            "XKIRO_API_KEY": "",
-            "FREELLMAPI_API_KEY": "",
-            "OPENCODE_API_KEY": "",
-            "CLAUDE_CODE_OAUTH_TOKEN": "",
-            "ANTHROPIC_API_KEY": "",
+            **CLEARED_TEXT_PROVIDER_ENV,
             "GROQ_API_KEY": "configured-test-key",
         }
         with patch.dict(os.environ, {**base, "ALLOW_GROQ_API": "true", "GROQ_MAX_RUN_USD": "0"}):
