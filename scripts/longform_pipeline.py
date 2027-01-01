@@ -5102,47 +5102,69 @@ def _provider_level_stock_credit(sources):
 
 
 def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
-    """Keep license URLs and as many CC BY works as fit in the remaining budget."""
-    header_lines = [
-        "Video attribution (CC BY):",
-        "Changes: trimmed and converted for this video.",
-        "Commons source pages: " + source_page_prefix,
-    ]
+    """Fit complete CC BY attribution without silently omitting any selected work."""
     entries = []
+    license_lines = []
     for (license_label, license_url), group_entries in sorted(grouped.items()):
-        header_lines.append(f"{license_label}: {license_url}")
+        license_lines.append(f"{license_label}: {license_url}")
         entries.extend(group_entries)
 
-    def render(kept, omitted, include_titles=True):
-        lines = list(header_lines)
-        by_creator: dict[str, list[str]] = {}
-        for entry in kept:
-            item = (
-                f"{entry['title']} — {entry['source_ref']}"
-                if include_titles
-                else entry["source_ref"]
-            )
-            by_creator.setdefault(entry["creator"], []).append(item)
-        for creator, items in by_creator.items():
-            lines.append(f"{creator}: " + "; ".join(items))
-        if omitted:
-            lines.append(
-                f"Additional CC BY footage ({omitted} work(s)) is recorded in the video provenance."
-            )
+    base_lines = [
+        "Video attribution (CC BY):",
+        "Changes: trimmed and converted for this video.",
+        *license_lines,
+    ]
+
+    def render(include_titles=True, use_compact_sources=False, include_creators=True):
+        lines = list(base_lines)
+        if include_creators:
+            by_creator: dict[str, list[str]] = {}
+            for entry in entries:
+                source_ref = (
+                    entry.get("compact_source_ref")
+                    if use_compact_sources else entry["source_ref"]
+                ) or entry["source_ref"]
+                item = (
+                    f"{entry['title']} — {source_ref}"
+                    if include_titles else source_ref
+                )
+                by_creator.setdefault(entry["creator"], []).append(item)
+            for creator, items in by_creator.items():
+                lines.append(f"{creator}: " + "; ".join(items))
+        else:
+            # CC BY 4.0 permits attribution by linking to a resource that contains
+            # the required attribution information. Each Commons file page includes
+            # the work title and creator; the license and modification notice are
+            # stated above, and every selected work still receives its own link.
+            lines.append("Commons file pages (each page lists the work title and creator):")
+            refs = [
+                (entry.get("compact_source_ref") if use_compact_sources else None)
+                or entry["source_ref"]
+                for entry in entries
+            ]
+            lines.extend(refs)
         return "\n".join(lines)
 
-    kept = list(entries)
-    omitted = 0
-    attribution = render(kept, omitted, include_titles=True)
-    if _youtube_description_length(attribution) > budget:
-        attribution = render(kept, omitted, include_titles=False)
-    while kept and _youtube_description_length(attribution) > budget:
-        kept.pop()
-        omitted += 1
-        attribution = render(kept, omitted, include_titles=False)
-    if _youtube_description_length(attribution) > budget:
-        attribution = _shorten_youtube_text(attribution, budget)
-    return attribution
+    attempts = (
+        (True, False, True),   # Full title, author and source URL.
+        (False, False, True),  # Keep every author and source URL; omit optional titles.
+        (False, True, True),   # Keep every author and use short MediaWiki page-ID URLs.
+        (False, True, False),  # Link every Commons page; metadata remains on each page.
+    )
+    for include_titles, use_compact_sources, include_creators in attempts:
+        attribution = render(
+            include_titles=include_titles,
+            use_compact_sources=use_compact_sources,
+            include_creators=include_creators,
+        )
+        if _youtube_description_length(attribution) <= budget:
+            return attribution
+
+    raise RuntimeError(
+        "Complete Wikimedia Commons CC BY attribution exceeds the available YouTube "
+        "description budget even with page-ID links. No work was omitted; reduce the "
+        "number of CC BY sources or provide a public full-attribution manifest."
+    )
 
 
 def add_coverr_attribution(package, stock_sources):
@@ -5192,25 +5214,45 @@ def add_coverr_attribution(package, stock_sources):
             if source_url.startswith(source_page_prefix)
             else source_url
         )
+        source_id = str(source.get("id") or "")
+        page_match = re.fullmatch(r"wikimedia-commons-video:(\\d+)", source_id)
+        compact_source_ref = (
+            f"https://commons.wikimedia.org/w/index.php?curid={page_match.group(1)}"
+            if page_match else ""
+        )
         grouped.setdefault((license_label, license_url), []).append(
-            {"title": title, "creator": creator, "source_ref": source_ref}
+            {
+                "title": title,
+                "creator": creator,
+                "source_ref": source_ref,
+                "compact_source_ref": compact_source_ref,
+            }
         )
 
-    credit_prefix = "\n\n".join(credit_blocks)
+    credit_prefix = "\\n\\n".join(credit_blocks)
+    credit_prefix_size = _youtube_description_length(credit_prefix)
+    credit_separator = 2 if credit_prefix else 0
+    attribution_budget = YOUTUBE_DESCRIPTION_LIMIT - credit_prefix_size - credit_separator
     attribution = ""
     if grouped:
-        # Prefer keeping every compact CC BY work. Shorten the editorial text
-        # first; drop individual works only when the credit block itself cannot fit.
         attribution = _compact_cc_by_attribution(
-            grouped, source_page_prefix, YOUTUBE_DESCRIPTION_LIMIT
+            grouped, source_page_prefix, attribution_budget
         )
 
-    reserved = 0
-    if credit_prefix:
-        reserved += _youtube_description_length(credit_prefix) + 2
-    if attribution:
-        reserved += _youtube_description_length(attribution) + 2
-    editorial_budget = max(40, YOUTUBE_DESCRIPTION_LIMIT - reserved)
+    attribution_size = _youtube_description_length(attribution)
+    attribution_separator = 2 if attribution else 0
+    editorial_budget = (
+        YOUTUBE_DESCRIPTION_LIMIT
+        - credit_prefix_size
+        - credit_separator
+        - attribution_size
+        - attribution_separator
+    )
+    if editorial_budget < 0:
+        raise RuntimeError(
+            "Provider and Commons attribution blocks exceed the YouTube description limit; "
+            "no source credit was removed."
+        )
     if _youtube_description_length(description) > editorial_budget:
         description = _shorten_youtube_text(description, editorial_budget)
 
@@ -5219,26 +5261,14 @@ def add_coverr_attribution(package, stock_sources):
         parts.append(credit_prefix)
     if attribution:
         parts.append(attribution)
-    description = "\n\n".join(part for part in parts if part).strip()
-
-    if grouped and _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-        prefix_parts = [part for part in (description.split("\n\nVideo attribution (CC BY):", 1)[0],) if part]
-        prefix = prefix_parts[0] if prefix_parts else ""
-        available = YOUTUBE_DESCRIPTION_LIMIT - _youtube_description_length(prefix) - 2
-        attribution = _compact_cc_by_attribution(
-            grouped, source_page_prefix, max(120, available)
-        )
-        description = f"{prefix}\n\n{attribution}".strip() if prefix else attribution
+    description = "\\n\\n".join(part for part in parts if part).strip()
 
     description = _strip_youtube_hashtags(description)
     if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-        description = _shorten_youtube_text(description, YOUTUBE_DESCRIPTION_LIMIT)
-    if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-        description = description[:YOUTUBE_DESCRIPTION_LIMIT]
-    if "#" in description:
-        description = _strip_youtube_hashtags(description)
-        if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-            description = _shorten_youtube_text(description, YOUTUBE_DESCRIPTION_LIMIT)
+        raise RuntimeError(
+            "Complete YouTube description exceeds its 4,900-byte safety limit; "
+            "no footage attribution was truncated."
+        )
     updated["description"] = description
     return updated
 
