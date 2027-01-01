@@ -369,6 +369,97 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["headers"]["x-goog-api-key"], "test-gemini-key")
 
 
+    def test_gemini_retries_once_when_schema_valid_package_fails_integrity(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        invalid_package = _valid_package_payload(
+            narration=_package_narration()
+            + " The final sentence is incomplete because."
+        )
+        rejected = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": json.dumps(invalid_package)}]}
+                }]
+            },
+        )
+        repaired_package = _valid_package_payload()
+        repaired = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": json.dumps(repaired_package)}]}
+                }]
+            },
+        )
+
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[rejected, repaired]) as post:
+                output = pipeline._generate_text(
+                    "original task and source evidence",
+                    "use only supplied evidence",
+                    "unused-model",
+                    validator=pipeline.valid_package_candidate,
+                    diagnoser=pipeline.package_candidate_contract_issues,
+                    response_schema=pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                )
+
+        self.assertTrue(pipeline.valid_package_candidate(output))
+        self.assertEqual(json.loads(output)["narration"], repaired_package["narration"])
+        self.assertEqual(post.call_count, 2)
+        self.assertIn(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            post.call_args_list[0].args[0],
+        )
+        self.assertEqual(post.call_args_list[1].args[0], post.call_args_list[0].args[0])
+        retry_prompt = post.call_args_list[1].kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("REPAIR THE PREVIOUS LONG-FORM PACKAGE RESPONSE", retry_prompt)
+        self.assertIn("ORIGINAL TASK AND SOURCE EVIDENCE", retry_prompt)
+        self.assertIn("REJECTED RESPONSE", retry_prompt)
+        self.assertIn("incomplete sentence endings", retry_prompt)
+        self.assertEqual(
+            post.call_args_list[1].kwargs["json"]["generationConfig"]["responseJsonSchema"],
+            pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+        )
+
+    def test_gemini_contract_repair_remains_fail_closed_after_one_retry(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        invalid = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": "This is not valid JSON."}]}
+                }]
+            },
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=invalid) as post:
+                with patch.object(pipeline, "_generate_with_configured_fallbacks", return_value=""):
+                    with self.assertRaises(RuntimeError) as raised:
+                        pipeline._generate_text(
+                            "original task and source evidence",
+                            "use only supplied evidence",
+                            "unused-model",
+                            validator=pipeline.valid_package_candidate,
+                            diagnoser=pipeline.package_candidate_contract_issues,
+                            response_schema=pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                        )
+        self.assertIn("failed the requested stage contract", str(raised.exception))
+        self.assertEqual(post.call_count, 2)
+
+
     def test_gemini_retries_503_then_falls_back_to_supported_model(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
