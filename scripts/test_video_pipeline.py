@@ -2801,6 +2801,16 @@ class SceneVisualMatchTests(unittest.TestCase):
             },
         )
 
+    def _response_text(self, text):
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": text}]}
+                }]
+            },
+        )
+
     def test_relevant_phone_repair_frames_pass_against_narration_beat(self):
         env_map = {
             "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
@@ -2831,6 +2841,15 @@ class SceneVisualMatchTests(unittest.TestCase):
         )
         self.assertEqual(post.call_args.kwargs["headers"]["Content-Type"], "application/json")
         self.assertNotIn("params", post.call_args.kwargs)
+        generation_config = post.call_args.kwargs["json"]["generationConfig"]
+        self.assertEqual(generation_config["responseMimeType"], "application/json")
+        schema = generation_config["responseSchema"]
+        self.assertEqual(schema["type"], "OBJECT")
+        self.assertEqual(
+            set(schema["required"]),
+            {"match", "score", "observed_subject", "reason"},
+        )
+        self.assertEqual(schema["properties"]["match"]["type"], "BOOLEAN")
         sent = post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
         self.assertIn("replaces the damaged screen", sent)
         self.assertIn("judge only what is visibly present", sent)
@@ -2912,6 +2931,46 @@ class SceneVisualMatchTests(unittest.TestCase):
         "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
         "GEMINI_FALLBACK_MODEL": "",
     }
+
+    def test_invalid_json_array_falls_back_to_configured_visual_model(self):
+        responses = [self._response_text("[]"), self._response(self._MATCH)]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(post.call_count, 2)
+        self.assertIn("gemini-3.1-flash-lite", post.call_args.args[0])
+
+    def test_wrongly_typed_visual_verdict_falls_back_to_configured_model(self):
+        malformed = dict(self._MATCH, match="true")
+        responses = [self._response(malformed), self._response(self._MATCH)]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(post.call_count, 2)
+
+    def test_invalid_visual_verdicts_from_all_models_fail_closed(self):
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(
+                generate_video.requests,
+                "post",
+                side_effect=[self._response_text("[]"), self._response({"match": "yes"})],
+            ) as post,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "All configured Gemini visual-verification models failed"):
+                self._verify_phone()
+        self.assertEqual(post.call_count, 2)
 
     def test_transient_503_is_retried_and_verification_still_passes(self):
         responses = [self._http_error(503), self._response(self._MATCH)]
