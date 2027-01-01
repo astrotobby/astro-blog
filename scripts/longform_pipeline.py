@@ -250,8 +250,8 @@ def make_job_id(channel,slot,target,quality_check_only=False,run_id=""):
     return f"qa_{token}_{base}"
 
 def configure_reliable_longform_render(cfg, channel=None):
-    """Select the deterministic long-form renderer and enforce the owner's clone."""
-    from voice_clone import clone_only_required, resolve_narrator_mode
+    """Select the deterministic long-form renderer and lock the F5-TTS master voice."""
+    from tts_f5 import approved_settings
 
     cfg.setdefault("avatar", {})["enabled"] = False
     influencer = cfg.setdefault("influencer", {})
@@ -260,31 +260,21 @@ def configure_reliable_longform_render(cfg, channel=None):
     influencer["lipsync_backend"] = "disabled"
     influencer["ltx"] = False
     voice = cfg.setdefault("voice", {})
-    required = clone_only_required(cfg)
-    mode, reason = resolve_narrator_mode(channel=channel, cfg=cfg)
-    if required and mode != "voice_clone":
-        raise RuntimeError("Owner cloned voice is mandatory; refusing a non-cloned narrator.")
-    if mode == "voice_clone":
-        voice["provider"] = "chatterbox"
-        voice["clone"] = True
-        voice["clone_required"] = required
-        if channel:
-            voice["channel"] = channel
-        if required:
-            log(f"Narrator mode: required owner Chatterbox clone ({reason}); stock TTS fallbacks disabled")
-        else:
-            log(f"Narrator mode: owner voice_clone ({reason}); optional fallback policy retained")
-    else:
-        voice["provider"] = "edge"
-        voice["clone"] = False
-        voice["clone_required"] = False
-    if required:
-        voice["clone_required"] = True
-        voice["provider"] = "chatterbox"
-        voice["clone"] = True
-    # Chatterbox ignores this Edge compatibility label when voice.clone is true;
-    # the configured clone reference remains the only production speaker identity.
-    voice["name"] = "en-US-AndrewNeural"
+    settings = approved_settings()
+    voice["provider"] = "f5-tts"
+    voice["clone"] = True
+    voice["clone_required"] = True
+    voice["engine"] = settings["engine"]
+    voice["model"] = settings["model"]
+    if channel:
+        voice["channel"] = channel
+    log(
+        "Narrator mode: approved F5-TTS master voice "
+        f"model={settings['model']} speed={settings['speed']} "
+        f"nfe_step={settings['nfe_step']} cfg_strength={settings['cfg_strength']} "
+        f"seed={settings['seed']}; stock TTS fallbacks disabled"
+    )
+    voice["name"] = "f5-tts-master"
     voice.setdefault("kokoro", {})["enabled"] = False
     voice.setdefault("voicestudio", {})["enabled"] = False
     cfg.setdefault("video", {})["require_male_voice"] = True
@@ -6144,10 +6134,10 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         job["package"] = package
         save_ledger(ledger, dry_run)
     cfg["influencer"]["enabled"]=False; cfg["influencer"]["require_lipsync"]=False; cfg["influencer"]["ltx"]=False
-    # Voice selection (Chatterbox voice clone when configured, else Edge
-    # en-US-AndrewNeural fallback) is managed by configure_reliable_longform_render().
+    # Voice selection is managed by configure_reliable_longform_render():
+    # approved F5-TTS master voice only, with no Edge/Chatterbox fallback.
     cfg["video"]["require_male_voice"]=True
-    cfg["voice"]["name"]="en-US-AndrewNeural"
+    cfg["voice"]["name"]="f5-tts-master"
     cfg["voice"].setdefault("kokoro", {})["enabled"]=False
     cfg["voice"].setdefault("voicestudio", {})["enabled"]=False
     # Only real, actively moving footage is acceptable. Never substitute stills,
@@ -6158,19 +6148,12 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["motion_cards"]["key_points"]=False
     os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"]="true"
     os.environ["AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS"]="true"
-    # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
+    # YouTube narration uses the approved F5-TTS master voice; Kokoro stays disabled.
     cfg.get("voice",{}).get("kokoro",{})["enabled"] = False
     if cfg.get("voice",{}).get("elevenlabs"): cfg["voice"]["elevenlabs"]["speed"]=0.98
     script=build_render_script(key,lead,sources,package,cfg,channel=channel)
     write_json(f"out/longform_{key}.json",script)
     job["status"]="rendering"; save_ledger(ledger,dry_run)
-    if os.environ.get("CHATTERBOX_PARALLEL_ENABLED", "").strip().lower() == "true":
-        from voice_parallel import prefetch
-        prefetch(script["narration"], cfg, channel)
-    else:
-        import voice_resume
-        if voice_resume.production():
-            voice_resume.prefetch(script["narration"], cfg, channel, dry_run=dry_run)
     assets,stock_sources=renderer.fetch_scene_assets(script,cfg,"horizontal")
     assets,stock_sources=apply_longform_motion_graphics(
         script,cfg,assets,stock_sources,channel,key
@@ -6223,35 +6206,27 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     if last_duration_error is not None or not video:
         raise last_duration_error or RuntimeError("Long-form render did not produce a video")
 
-    from voice_clone import clone_only_required, resolve_chatterbox_settings, voice_reference_fingerprint
-    require_owner_clone = clone_only_required(cfg)
+    from tts_f5 import approved_settings, assert_no_fallback_provider, reference_fingerprint
     job["voice_provider"] = str(voice or "").strip().lower()
-    if require_owner_clone:
-        if job["voice_provider"] != "chatterbox":
-            raise RuntimeError(
-                f"Clone-only production expected Chatterbox but renderer reported {job['voice_provider']!r}; "
-                "refusing to validate, upload, schedule, or publish this video."
-            )
-        fingerprint = voice_reference_fingerprint(cfg, channel)
-        if not fingerprint:
-            raise RuntimeError(
-                "Chatterbox rendered audio but the owner reference fingerprint is unavailable; "
-                "refusing to publish without auditable voice provenance."
-            )
-        chatterbox_settings = resolve_chatterbox_settings(cfg)
-        job["voice_clone"] = {
-            "provider": "chatterbox",
-            "channel": channel,
-            "model": str(chatterbox_settings.get("model") or "standard"),
-            "reference_fingerprint": f"sha256:{fingerprint}",
-            "verified_at": datetime.now(timezone.utc).isoformat(),
-        }
-        log(
-            f"VOICE_PROVENANCE verified provider=chatterbox channel={channel} "
-            f"model={chatterbox_settings.get('model')} fingerprint=sha256:{fingerprint}"
+    assert_no_fallback_provider(job["voice_provider"])
+    fingerprint = reference_fingerprint()
+    if not fingerprint:
+        raise RuntimeError(
+            "F5-TTS rendered audio but the approved reference fingerprint is unavailable; "
+            "refusing to publish without auditable voice provenance."
         )
-    else:
-        job.pop("voice_clone", None)
+    settings = approved_settings()
+    job["voice_clone"] = {
+        "provider": "f5-tts",
+        "channel": channel,
+        "model": settings["model"],
+        "reference_fingerprint": f"sha256:{fingerprint}",
+        "verified_at": datetime.now(timezone.utc).isoformat(),
+    }
+    log(
+        f"VOICE_PROVENANCE verified provider=f5-tts channel={channel} "
+        f"model={settings['model']} fingerprint=sha256:{fingerprint}"
+    )
 
     if renderer._coverage_source_records(assets):
         stock_sources=renderer._merge_coverage_sources(stock_sources,assets)

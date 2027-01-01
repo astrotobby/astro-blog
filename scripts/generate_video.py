@@ -1,7 +1,7 @@
 """Render footage-driven social and YouTube videos from a generated blog script.
 
 Pipeline:
-  ElevenLabs           -> voiceover + exact word timings (edge-tts / clone fallback)
+  F5-TTS F5TTS_v1_Base -> approved master-voice narration (no substitute voices)
   Coverr + Pexels + Pixabay -> semantically matched real-action scene clips (two angles per scene)
   faster-whisper       -> word timings only when the voice provider gives none
   FFmpeg               -> finished vertical and horizontal masters
@@ -727,95 +727,41 @@ def _voicestudio_voice(narration, voice_cfg, tag=""):
 
 
 def make_voice(narration, cfg, tag=""):
-    """Return narration audio and timings, enforcing the owner clone when required."""
+    """Return YouTube narration audio from the approved F5-TTS master voice.
+
+    Edge TTS, Chatterbox, Kokoro, gTTS, and every other substitute are refused.
+    """
     voice_cfg = cfg["voice"]
-    from voice_clone import clone_only_required
-
-    clone_required = clone_only_required(cfg) or bool(voice_cfg.get("clone_required"))
-    if clone_required:
-        voice_cfg["provider"] = "chatterbox"
-        voice_cfg["clone"] = True
-        voice_cfg["clone_required"] = True
-    male_voice_required = bool(cfg.get("video", {}).get("require_male_voice"))
-    clone_enabled = bool(voice_cfg.get("clone"))
-    if male_voice_required:
-        if not clone_enabled:
-            voice_cfg["provider"] = "edge"
-        voice_cfg["name"] = "en-US-AndrewNeural"
-        voice_cfg.setdefault("kokoro", {})["enabled"] = False
-        voice_cfg.setdefault("voicestudio", {})["enabled"] = False
-    if (
-        not male_voice_required
-        and voice_cfg.get("provider", "elevenlabs") == "elevenlabs"
-        and os.environ.get("ALLOW_PAID_ELEVENLABS_TTS", "false").strip().lower() == "true"
-        and os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    ):
-        eleven_out = OUT / f"voiceover{tag}_11labs.mp3"
-        eleven_out.unlink(missing_ok=True)
-        try:
-            from tts_elevenlabs import synthesize as eleven_synthesize
-            result = eleven_synthesize(narration, str(eleven_out), cfg)
-        except Exception as exc:  # noqa
-            log(f"ElevenLabs voice failed ({type(exc).__name__}: {str(exc)[:180]})")
-            result = None
-        if result:
-            duration = ffprobe_duration(eleven_out)
-            if duration > 0.25:
-                timings = result[1] or None
-                log(f"ElevenLabs voiceover {duration:.1f}s -> {eleven_out.name}")
-                if timings:
-                    log(f"ElevenLabs supplied {len(timings)} native word timings")
-                return eleven_out, duration, timings, "elevenlabs"
-        log("ElevenLabs unavailable; trying NVIDIA Magpie and configured voice fallbacks")
-
-    # NVIDIA Magpie returns PCM audio and per-word offsets together over Riva gRPC.
-    # It is optional: without NVIDIA_API_KEY the helper exits immediately and the
-    # existing voice providers continue unchanged.
-    nvidia_result = None
-    if (
-        not clone_required
-        and not male_voice_required
-        and os.environ.get("ALLOW_PAID_NVIDIA_TTS", "false").strip().lower() == "true"
-        and os.environ.get("NVIDIA_API_KEY", "").strip()
-    ):
-        try:
-            from tts_nvidia_riva import synthesize as nvidia_synthesize
-            nvidia_result = nvidia_synthesize(
-                narration, OUT / f"voiceover{tag}_nvidia_magpie.wav", cfg
-            )
-        except Exception as exc:  # noqa
-            log(f"NVIDIA Magpie voice fallback failed ({type(exc).__name__}: {str(exc)[:180]})")
-    if nvidia_result:
-        nvidia_path, nvidia_words = nvidia_result
-        duration = ffprobe_duration(nvidia_path)
-        if duration > 0.25:
-            log(f"NVIDIA Magpie voiceover {duration:.1f}s -> {nvidia_path.name}")
-            if nvidia_words:
-                log(f"NVIDIA Magpie supplied {len(nvidia_words)} native word timings")
-            return nvidia_path, duration, nvidia_words or None, "nvidia-magpie"
-
-    # VoiceStudio is intentionally behind cloud providers. It is loopback-only by
-    # default, so it is useful for a local desktop render but not reachable from
-    # a standard GitHub-hosted runner.
-    local_voice = None if (male_voice_required or clone_required) else _voicestudio_voice(narration, voice_cfg, tag)
-    if local_voice:
-        return local_voice[0], local_voice[1], None, "voicestudio"
-
-    if not clone_required and not male_voice_required and (voice_cfg.get("kokoro") or {}).get("enabled"):
-        # Free, no-quota neural voice; captions are aligned from the actual audio.
-        try:
-            from tts_kokoro import synthesize as kokoro_synthesize
-            kokoro_out = kokoro_synthesize(narration, OUT / f"voiceover{tag}_kokoro.wav", cfg)
-        except Exception as exc:  # noqa
-            log(f"Kokoro voice failed ({exc})")
-            kokoro_out = None
-        if kokoro_out:
-            duration = ffprobe_duration(kokoro_out)
-            if duration > 0.25:
-                log(f"Kokoro voiceover {duration:.1f}s -> {kokoro_out.name}")
-                return kokoro_out, duration, None, "kokoro"
-        log("Kokoro unavailable; falling back to edge-tts")
-    return _make_voice_fallback(narration, cfg, tag)
+    voice_cfg["provider"] = "f5-tts"
+    voice_cfg["clone"] = True
+    voice_cfg["clone_required"] = True
+    out = OUT / f"voiceover{tag}.wav"
+    out.unlink(missing_ok=True)
+    try:
+        from tts_f5 import synthesize as f5_synthesize
+        result = f5_synthesize(
+            narration, str(out), cfg, channel=voice_cfg.get("channel")
+        )
+    except Exception as exc:
+        out.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"F5-TTS master-voice synthesis failed; refusing every substitute voice: {exc}"
+        ) from exc
+    if not result or not Path(result).is_file() or Path(result).stat().st_size < 1024:
+        out.unlink(missing_ok=True)
+        raise RuntimeError(
+            "F5-TTS master-voice synthesis produced no usable audio; "
+            "refusing every substitute voice"
+        )
+    duration = ffprobe_duration(result)
+    if duration <= 0.25:
+        Path(result).unlink(missing_ok=True)
+        raise RuntimeError(
+            "F5-TTS master-voice synthesis produced invalid audio; "
+            "refusing every substitute voice"
+        )
+    log(f"F5-TTS master voiceover {duration:.1f}s -> {Path(result).name}")
+    return Path(result), duration, None, "f5-tts"
 
 
 def _make_voice_fallback(narration, cfg, tag=""):

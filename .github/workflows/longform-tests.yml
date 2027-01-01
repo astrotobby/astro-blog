@@ -13,6 +13,10 @@ on:
       - "scripts/test_manus_pool.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
+      - "scripts/tts_f5.py"
+      - "scripts/f5_tts_cli.py"
+      - "scripts/test_f5_tts.py"
+      - "assets/voice_reference/**"
       - "scripts/repair_longform_visuals.py"
       - "scripts/test_video_pipeline.py"
       - "scripts/motion_cards.py"
@@ -40,6 +44,10 @@ on:
       - "scripts/manus_pool.py"
       - "tests/test_longform_research_quality.py"
       - "scripts/generate_video.py"
+      - "scripts/tts_f5.py"
+      - "scripts/f5_tts_cli.py"
+      - "scripts/test_f5_tts.py"
+      - "assets/voice_reference/**"
       - "scripts/test_nvidia_riva_tts.py"
       - "scripts/tts_nvidia_riva.py"
       - "scripts/build_script.py"
@@ -87,6 +95,8 @@ jobs:
             scripts/longform_pipeline.py \
             scripts/build_script.py \
             scripts/generate_video.py \
+            scripts/tts_f5.py \
+            scripts/f5_tts_cli.py \
             scripts/repair_longform_visuals.py \
             scripts/test_video_pipeline.py \
             scripts/motion_cards.py \
@@ -125,6 +135,8 @@ jobs:
       - name: YouTube channel routing tests
         run: python scripts/test_youtube_channel_routing.py
 
+      - name: F5-TTS master voice, chunking, and no-fallback tests
+        run: python scripts/test_f5_tts.py -v
       - name: Strict voice-clone repair regression tests
         run: python scripts/test_video_pipeline.py StrictVoiceRepairTests
       - name: Repair source archive and Shorts eligibility tests

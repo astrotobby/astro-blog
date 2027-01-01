@@ -264,7 +264,8 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
         http_post.assert_not_called()
 
     def test_metered_tts_credentials_are_ignored_without_explicit_opt_in(self):
-        fake_path = Path("voiceover-free-policy-test.mp3")
+        from tempfile import TemporaryDirectory
+
         cfg = {
             "voice": {
                 "provider": "elevenlabs",
@@ -277,19 +278,22 @@ class ZeroCostProviderPolicyTests(unittest.TestCase):
                 "pitch": "+0Hz",
             }
         }
-        expected = (fake_path, 12.0, [{"word": "test", "start": 0.0, "end": 0.5}], "edge-tts")
-        with patch.dict(os.environ, {
-            "ALLOW_PAID_ELEVENLABS_TTS": "false",
-            "ALLOW_PAID_NVIDIA_TTS": "false",
-            "ELEVENLABS_API_KEY": "test-key-must-not-be-used",
-            "NVIDIA_API_KEY": "test-key-must-not-be-used",
-        }):
-            with patch.object(generate_video, "_voicestudio_voice", return_value=None):
-                with patch.object(generate_video, "_make_voice_fallback", return_value=expected) as free_voice:
-                    result = generate_video.make_voice("test narration", cfg)
+        with TemporaryDirectory() as tmp:
+            fake_path = Path(tmp) / "voiceover-free-policy-test.wav"
+            fake_path.write_bytes(b"RIFF" + b"0" * 4096)
+            with patch.dict(os.environ, {
+                "ALLOW_PAID_ELEVENLABS_TTS": "false",
+                "ALLOW_PAID_NVIDIA_TTS": "false",
+                "ELEVENLABS_API_KEY": "test-key-must-not-be-used",
+                "NVIDIA_API_KEY": "test-key-must-not-be-used",
+            }):
+                with patch.object(generate_video, "OUT", Path(tmp)):
+                    with patch("tts_f5.synthesize", return_value=fake_path) as f5_voice:
+                        with patch.object(generate_video, "ffprobe_duration", return_value=12.0):
+                            result = generate_video.make_voice("test narration", cfg)
 
-        self.assertEqual(result, expected)
-        free_voice.assert_called_once()
+        self.assertEqual(result[3], "f5-tts")
+        f5_voice.assert_called_once()
 
     def test_paid_tts_requires_both_explicit_flag_and_credential(self):
         # The test ensures the default remains closed even if a credential happens

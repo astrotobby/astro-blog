@@ -94,6 +94,10 @@ jobs:
       - name: Install Python deps
         run:  pip install -r requirements-blog2video.txt
 
+      - name: Set up F5-TTS master-voice runtime
+        timeout-minutes: 20
+        run: bash scripts/setup_f5_tts.sh
+
       # WhisperX is optional and remains disabled unless the repository variable is true.
       # faster-whisper stays installed as the default/fallback caption aligner.
       - name: Install optional WhisperX alignment backend

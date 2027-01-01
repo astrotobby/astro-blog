@@ -41,4 +41,5 @@ Wav2Lip/
 # Rumble saved-session export (scripts/rumble_session.py) - never commit
 scripts/rumble_session.b64
 /.venv-wav2lip/
+/.venv-f5tts/
 /Wav2Lip/

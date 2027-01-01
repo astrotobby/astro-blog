@@ -231,43 +231,32 @@ def create_social_handoff(video: Path, job: dict, replacement: dict, channel: st
 
 
 def validate_repair_voice_provider(cfg: dict, provider: str) -> str:
-    """Enforce the shared owner clone whenever production clone-only mode is active."""
-    voice_cfg = (cfg or {}).get("voice") or {}
-    strict_clone = (
-        str(os.environ.get("REQUIRE_CLONED_VOICE") or "").strip().lower() in {"1", "true", "yes", "on"}
-        or bool(voice_cfg.get("clone_required"))
-    )
+    """Enforce the approved F5-TTS master voice on YouTube long-form repairs."""
     selected = str(provider or "").strip().casefold()
-    if strict_clone and selected not in {"chatterbox", "clone"}:
+    if selected != "f5-tts":
         raise RuntimeError(
-            f"Clone-only repair is required, but the renderer selected {selected or 'no voice provider'}; "
-            "the shared owner Chatterbox voice must be used."
+            f"YouTube repair narration requires the approved F5-TTS master voice, "
+            f"but the renderer selected {selected or 'no voice provider'}."
         )
-    if selected not in {"edge-tts", "chatterbox", "clone"}:
-        raise RuntimeError(f"Unexpected narrator provider in repair render: {selected or 'unset'}.")
     return selected
 
 
 def build_repair_voice_provenance(cfg: dict, channel: str, provider: str) -> dict | None:
-    """Attach the exact owner-clone fingerprint needed by downstream Shorts selection."""
+    """Attach the exact F5-TTS master-voice fingerprint needed by downstream Shorts selection."""
     selected = validate_repair_voice_provider(cfg, provider)
-    from voice_clone import clone_only_required, resolve_chatterbox_settings, voice_reference_fingerprint
+    from tts_f5 import approved_settings, reference_fingerprint
 
-    if not clone_only_required(cfg):
-        return None
-    if selected != "chatterbox":
-        raise RuntimeError("Clone-only repair must finish with the Chatterbox provider")
-    fingerprint = voice_reference_fingerprint(cfg, channel)
+    fingerprint = reference_fingerprint()
     if not fingerprint:
         raise RuntimeError(
-            "The owner voice reference fingerprint is unavailable; refusing to record "
-            "clone provenance or publish this replacement."
+            "The approved F5-TTS reference fingerprint is unavailable; refusing to record "
+            "voice provenance or publish this replacement."
         )
-    settings = resolve_chatterbox_settings(cfg)
+    settings = approved_settings()
     return {
-        "provider": "chatterbox",
+        "provider": selected,
         "channel": channel,
-        "model": str(settings.get("model") or "standard"),
+        "model": str(settings.get("model") or "F5TTS_v1_Base"),
         "reference_fingerprint": f"sha256:{fingerprint}",
         "verified_at": datetime.now(timezone.utc).isoformat(),
     }

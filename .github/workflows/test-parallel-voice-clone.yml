@@ -5,6 +5,10 @@ on:
     paths:
       - scripts/chatterbox_cli.py
       - scripts/voice_clone.py
+      - scripts/tts_f5.py
+      - scripts/f5_tts_cli.py
+      - scripts/test_f5_tts.py
+      - assets/voice_reference/**
       - scripts/voice_parallel.py
       - scripts/voice_resume.py
       - scripts/test_voice_resume.py
@@ -16,6 +20,10 @@ on:
     paths:
       - scripts/chatterbox_cli.py
       - scripts/voice_clone.py
+      - scripts/tts_f5.py
+      - scripts/f5_tts_cli.py
+      - scripts/test_f5_tts.py
+      - assets/voice_reference/**
       - scripts/voice_parallel.py
       - scripts/voice_resume.py
       - scripts/test_voice_resume.py
@@ -45,3 +53,4 @@ jobs:
           python scripts/test_voice_parallel.py -v
           python scripts/test_voice_resume.py -v
           python scripts/test_voice_clone.py -v
+          python scripts/test_f5_tts.py -v

@@ -133,10 +133,10 @@ class NarratorModeResolutionTests(unittest.TestCase):
         cfg = {"voice": {}, "video": {}, "influencer": {}}
         with patch.dict(os.environ, env_map, clear=False):
             out = longform_pipeline.configure_reliable_longform_render(cfg, channel="digital_nomad")
-        self.assertEqual(out["voice"]["provider"], "chatterbox")
+        self.assertEqual(out["voice"]["provider"], "f5-tts")
         self.assertTrue(out["voice"]["clone"])
-        self.assertFalse(out["voice"]["clone_required"])
-        self.assertEqual(out["voice"]["name"], "en-US-AndrewNeural")
+        self.assertTrue(out["voice"]["clone_required"])
+        self.assertEqual(out["voice"]["name"], "f5-tts-master")
         self.assertEqual(out["voice"]["channel"], "digital_nomad")
         self.assertTrue(out["video"]["require_male_voice"])
 
@@ -147,7 +147,7 @@ class NarratorModeResolutionTests(unittest.TestCase):
         cfg = {"voice": {}, "video": {}, "influencer": {}}
         with patch.dict(os.environ, env_map, clear=False):
             out = longform_pipeline.configure_reliable_longform_render(cfg, channel="digital_nomad")
-        self.assertEqual(out["voice"]["provider"], "chatterbox")
+        self.assertEqual(out["voice"]["provider"], "f5-tts")
         self.assertTrue(out["voice"]["clone"])
         self.assertTrue(out["voice"]["clone_required"])
         self.assertEqual(out["voice"]["channel"], "digital_nomad")
@@ -170,7 +170,7 @@ class ChunkingTests(unittest.TestCase):
 
 
 class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
-    def test_make_voice_uses_chatterbox_when_enabled_even_with_require_male_voice(self):
+    def test_make_voice_uses_f5_master_voice_even_with_require_male_voice(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             cfg = {
@@ -188,7 +188,7 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
                 "video": {"require_male_voice": True},
             }
 
-            def fake_synth(_text, out_path, _cfg, channel=None):
+            def fake_synth(_text, out_path, _cfg, channel=None, **_kwargs):
                 self.assertEqual(channel, "astrotobby")
                 p = Path(out_path)
                 p.write_bytes(b"RIFF" + b"0" * 4096)
@@ -196,18 +196,18 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
 
             with (
                 patch.object(generate_video, "OUT", tmp_path),
-                patch.object(voice_clone, "synthesize", side_effect=fake_synth),
+                patch("tts_f5.synthesize", side_effect=fake_synth),
                 patch.object(generate_video, "ffprobe_duration", return_value=14.2),
             ):
                 audio, duration, timings, provider = generate_video.make_voice(
                     "Hello from the cloned narrator.", cfg
                 )
-            self.assertEqual(provider, "chatterbox")
+            self.assertEqual(provider, "f5-tts")
             self.assertEqual(duration, 14.2)
             self.assertIsNone(timings)
             self.assertTrue(Path(audio).is_file())
 
-    def test_environment_requirement_forces_clone_even_when_config_disables_it(self):
+    def test_environment_requirement_forces_f5_even_when_config_disables_clone(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             cfg = {
@@ -234,12 +234,12 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, env_map, clear=False),
                 patch.object(generate_video, "OUT", tmp_path),
-                patch.object(voice_clone, "synthesize", return_value=None),
+                patch("tts_f5.synthesize", side_effect=RuntimeError("f5 missing")),
             ):
-                with self.assertRaisesRegex(RuntimeError, "refusing stock-voice fallback"):
+                with self.assertRaisesRegex(RuntimeError, "refusing every substitute voice"):
                     generate_video.make_voice("Required owner clone test.", cfg)
 
-    def test_make_voice_refuses_edge_when_clone_is_required(self):
+    def test_make_voice_refuses_edge_when_f5_is_required(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             cfg = {
@@ -257,16 +257,16 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
                 "video": {"require_male_voice": True},
             }
             async def forbidden_edge(*_args, **_kwargs):
-                raise AssertionError("Edge TTS must never be called when clone-only mode is enabled")
+                raise AssertionError("Edge TTS must never be called when F5-TTS is required")
             with (
                 patch.object(generate_video, "OUT", tmp_path),
-                patch.object(voice_clone, "synthesize", return_value=None),
+                patch("tts_f5.synthesize", side_effect=RuntimeError("f5 failed")),
                 patch.object(generate_video, "_tts", new=forbidden_edge),
             ):
-                with self.assertRaisesRegex(RuntimeError, "refusing stock-voice fallback"):
+                with self.assertRaisesRegex(RuntimeError, "refusing every substitute voice"):
                     generate_video.make_voice("Clone-only narration test.", cfg)
 
-    def test_make_voice_falls_back_to_edge_when_chatterbox_fails(self):
+    def test_make_voice_does_not_fall_back_to_edge_when_f5_fails(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             cfg = {
@@ -284,23 +284,15 @@ class VoiceCloneSynthesisAndFallbackTests(unittest.TestCase):
             }
 
             async def fake_edge(_text, voice_name, _rate, _pitch, out_path):
-                self.assertEqual(voice_name, "en-US-AndrewNeural")
-                Path(out_path).write_bytes(b"edge-audio" * 300)
-                return [{"text": "Fallback", "start": 0.0, "end": 0.5}]
+                raise AssertionError("Edge TTS must never substitute for F5-TTS")
 
             with (
                 patch.object(generate_video, "OUT", tmp_path),
-                patch.object(voice_clone, "synthesize", return_value=None),
+                patch("tts_f5.synthesize", side_effect=RuntimeError("f5 failed")),
                 patch.object(generate_video, "_tts", new=fake_edge),
-                patch.object(generate_video, "ffprobe_duration", return_value=9.5),
             ):
-                audio, duration, timings, provider = generate_video.make_voice(
-                    "Fallback narration test.", cfg
-                )
-            self.assertEqual(provider, "edge-tts")
-            self.assertEqual(duration, 9.5)
-            self.assertEqual(len(timings), 1)
-            self.assertTrue(Path(audio).is_file())
+                with self.assertRaisesRegex(RuntimeError, "refusing every substitute voice"):
+                    generate_video.make_voice("Fallback narration test.", cfg)
 
     def test_split_b64_secret_decodes_and_cleans_up_temp_dir(self):
         payload = base64.b64encode(b"OggS" + b"A" * 2048).decode("ascii")
