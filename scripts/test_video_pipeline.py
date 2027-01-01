@@ -2930,6 +2930,7 @@ class SceneVisualMatchTests(unittest.TestCase):
         "GEMINI_VISUAL_MODEL": "gemini-3.5-flash-lite",
         "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
         "GEMINI_FALLBACK_MODEL": "",
+        "GEMINI_VISUAL_MIN_INTERVAL_SECONDS": "0",
     }
 
     def test_invalid_json_array_falls_back_to_configured_visual_model(self):
@@ -2937,12 +2938,14 @@ class SceneVisualMatchTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self._ENV, clear=False),
             patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video, "_wait_for_gemini_visual_request_slot") as rate_slot,
             patch.object(generate_video.requests, "post", side_effect=responses) as post,
         ):
             result = self._verify_phone()
         self.assertTrue(result["passed"])
         self.assertEqual(result["model"], "gemini-3.1-flash-lite")
         self.assertEqual(post.call_count, 2)
+        self.assertEqual(rate_slot.call_count, 2)
         self.assertIn("gemini-3.1-flash-lite", post.call_args.args[0])
 
     def test_wrongly_typed_visual_verdict_falls_back_to_configured_model(self):
@@ -2984,6 +2987,17 @@ class SceneVisualMatchTests(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(post.call_count, 2)
         sleep.assert_called_once()
+
+    def test_visual_request_spacing_defaults_to_ten_requests_per_minute(self):
+        with (
+            patch.dict(os.environ, {**self._ENV, "GEMINI_VISUAL_MIN_INTERVAL_SECONDS": "6"}, clear=False),
+            patch.object(generate_video, "_GEMINI_VISUAL_LAST_REQUEST_AT", 100.0),
+            patch.object(generate_video.time, "monotonic", side_effect=[103.0, 106.0]),
+            patch.object(generate_video.time, "sleep") as sleep,
+        ):
+            generate_video._wait_for_gemini_visual_request_slot()
+        sleep.assert_called_once_with(3.0)
+        self.assertEqual(generate_video.GEMINI_VISUAL_MIN_INTERVAL_SECONDS, 6.0)
 
     def test_visual_verifier_honors_numeric_retry_after_header(self):
         responses = [
