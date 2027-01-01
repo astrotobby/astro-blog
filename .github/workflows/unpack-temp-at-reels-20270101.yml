@@ -1,0 +1,29 @@
+name: Unpack Temp Astro Tobby Profile Reels (2027-01-01)
+on:
+  push:
+    branches:
+      - temp/fb-reels-20261231
+    paths:
+      - ".github/workflows/unpack-temp-at-reels-20270101.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and unzip AT reels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/at/mp4
+          gh release download fb-reels-temp-20261231 -R astrotobby/astro-blog -p astro-tobby-reels-28.zip -D /tmp/at
+          unzip -o /tmp/at/astro-tobby-reels-28.zip -d /tmp/at/mp4
+          ls -l /tmp/at/mp4
+          test "$(ls /tmp/at/mp4/*AT-REEL-*.mp4 | wc -l)" -eq 28
+      - name: Upload individual mp4s to temporary GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload fb-reels-temp-20261231 /tmp/at/mp4/*AT-REEL-*.mp4 --clobber -R astrotobby/astro-blog
+          gh release view fb-reels-temp-20261231 -R astrotobby/astro-blog --json assets --jq '.assets[] | "\(.name) \(.size)"'
