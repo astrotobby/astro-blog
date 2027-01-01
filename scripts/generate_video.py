@@ -2603,6 +2603,73 @@ def _parse_visual_match_json(value: str) -> dict:
     return parsed
 
 
+_VISUAL_MATCH_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _scene_visual_match_models(primary: str) -> list[str]:
+    """Primary visual model followed by configured Gemini fallback models."""
+    models = [primary]
+    configured = ",".join(
+        str(env(name) or "") for name in ("GEMINI_FALLBACK_MODELS", "GEMINI_FALLBACK_MODEL")
+    )
+    for candidate in configured.split(","):
+        candidate = candidate.strip()
+        if candidate and candidate not in models:
+            models.append(candidate)
+    return models
+
+
+def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) -> tuple[dict, str]:
+    """Call Gemini Vision, retrying transient provider failures before failing closed.
+
+    A single HTTP 503 from Gemini previously aborted the whole long-form render or
+    repair. Transient statuses (429/500/502/503/504) and network errors are retried
+    with bounded backoff, then the configured fallback model is tried. The gate
+    still fails closed: if no model returns a verdict, the error is raised and no
+    unverified footage is accepted.
+    """
+    try:
+        attempts = max(1, int(env("GEMINI_VISUAL_MATCH_ATTEMPTS") or "3"))
+    except ValueError:
+        attempts = 3
+    body = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+    }
+    last_error: Exception | None = None
+    for model in _scene_visual_match_models(primary):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        for attempt in range(attempts):
+            try:
+                response = requests.post(
+                    url,
+                    params={"key": api_key},
+                    json=body,
+                    timeout=45,
+                )
+                response.raise_for_status()
+                return response.json(), model
+            except requests.RequestException as exc:
+                last_error = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                transient = status in _VISUAL_MATCH_TRANSIENT_STATUSES or (
+                    status is None and isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                )
+                if not transient:
+                    raise
+                if attempt < attempts - 1:
+                    delay = min(8.0, 2.0 * (2 ** attempt))
+                    log(
+                        f"Gemini visual verifier {model} temporarily unavailable "
+                        f"(HTTP {status or type(exc).__name__}); retry {attempt + 1}/{attempts - 1} "
+                        f"in {delay:.0f}s"
+                    )
+                    time.sleep(delay)
+        log(f"Gemini visual verifier {model} stayed unavailable after {attempts} attempt(s)")
+    assert last_error is not None
+    raise last_error
+
+
 def _verify_scene_visual_match(
     path: Path,
     meta: dict,
@@ -2657,18 +2724,7 @@ def _verify_scene_visual_match(
     model = str(
         env("GEMINI_VISUAL_MODEL") or env("GEMINI_MODEL") or "gemini-3.5-flash-lite"
     ).strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    response = requests.post(
-        url,
-        params={"key": api_key},
-        json={
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
-        },
-        timeout=45,
-    )
-    response.raise_for_status()
-    payload = response.json()
+    payload, model = _post_scene_visual_match_request(api_key, model, parts)
     response_parts = (
         (payload.get("candidates") or [{}])[0]
         .get("content", {})
