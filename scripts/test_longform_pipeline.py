@@ -1595,6 +1595,38 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
             ):
                 pipeline.create_quality_checked_package("digital_nomad", [])
 
+    def test_initial_primary_discovery_miss_also_runs_broadened_search(self):
+        recovered = {
+            "title": "Broadened discovery found a corroborated story",
+            "url": "https://news.example/broadened",
+        }
+        sources = [
+            {"publisher": "Publisher A"},
+            {"publisher": "Publisher B"},
+            {"publisher": "Publisher C"},
+        ]
+        package = {"title": "Recovered story", "narration": "Approved narration"}
+
+        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None):
+            if broaden:
+                return recovered, sources
+            raise RuntimeError("Primary scan found no three-publisher evidence bundle")
+
+        with (
+            patch.object(pipeline, "discover", side_effect=fake_discover) as discover,
+            patch.object(pipeline, "create_package", return_value=package),
+        ):
+            lead, selected_sources, result = pipeline.create_quality_checked_package(
+                "digital_nomad", []
+            )
+
+        self.assertEqual(lead, recovered)
+        self.assertEqual(selected_sources, sources)
+        self.assertEqual(result, package)
+        self.assertEqual(discover.call_count, 2)
+        self.assertFalse(discover.call_args_list[0].kwargs.get("broaden", False))
+        self.assertTrue(discover.call_args_list[1].kwargs.get("broaden", False))
+
     def test_rejected_topics_broaden_alternate_search_when_primary_discovery_fails(self):
         first = {"title": "Rejected candidate", "url": "https://news.example/first"}
         recovered = {"title": "Broader corroborated candidate", "url": "https://news.example/broader"}
