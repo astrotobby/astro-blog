@@ -624,18 +624,98 @@ def _named_entity_pairs(title):
     return pairs - ignored
 
 
+CROSS_CHANNEL_DEDUPE_WINDOW_DAYS = 14
+
+_DEDUPE_ENTITY_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "over", "under",
+    "about", "after", "before", "between", "their", "there", "these", "those",
+    "would", "could", "should", "where", "which", "while", "when", "what", "why",
+    "how", "have", "been", "were", "will", "just", "more", "most", "some", "such",
+    "than", "then", "they", "them", "your", "only", "also", "very", "here",
+    "news", "story", "video", "report", "says", "said", "inside", "behind",
+    "first", "after", "against", "during", "breaking", "update", "latest",
+    "watch", "explains", "reveals", "happens", "happened", "actually", "really",
+})
+
+
+def _distinctive_story_tokens(title):
+    return {
+        tok for tok in re.findall(r"[a-z0-9]+", str(title or "").casefold())
+        if len(tok) >= 4 and tok not in _DEDUPE_ENTITY_STOPWORDS
+    }
+
+
+def collect_cross_channel_used_topics(ledger, *, current_job_id="", window_days=CROSS_CHANNEL_DEDUPE_WINDOW_DAYS, now=None):
+    """Collect recent story titles across ALL channels (Astro Tobby + DIJITOL NOMAD).
+
+    Prevents both channels from covering the same lead story or person within the
+    deduplication window.
+    """
+    current_time = now or datetime.now(timezone.utc)
+    cutoff = current_time - timedelta(days=max(1, int(window_days)))
+    collected = []
+    seen = set()
+
+    def _add(value):
+        cleaned = str(value or "").strip()
+        key = cleaned.casefold()
+        if cleaned and key not in seen:
+            seen.add(key)
+            collected.append(cleaned)
+
+    for entry in (ledger or {}).get("recent_topics") or []:
+        if isinstance(entry, dict):
+            if current_job_id and entry.get("job_id") == current_job_id:
+                continue
+            _add(entry.get("title"))
+        elif isinstance(entry, str):
+            _add(entry)
+
+    jobs = (ledger or {}).get("jobs") or {}
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        if current_job_id and job_id == current_job_id:
+            continue
+        ts_raw = job.get("scripted_at") or job.get("updated_at") or job.get("created_at") or job.get("publish_at")
+        if ts_raw:
+            try:
+                ts = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if ts < cutoff:
+                    continue
+            except ValueError:
+                pass
+        _add(job.get("topic_title"))
+        _add(job.get("title"))
+        lead = job.get("lead")
+        if isinstance(lead, dict):
+            _add(lead.get("title"))
+    return collected
+
+
 def _matches_used_topic(title, used_titles, threshold=0.55):
-    """Reject duplicate story clusters, including changed headlines about the same named entity."""
-    candidate=str(title or "").strip()
+    """Reject duplicate story clusters across channels, including changed headlines about the same person/entity."""
+    candidate = str(title or "").strip()
     if not candidate:
         return False
     candidate_entities = _named_entity_pairs(candidate)
+    candidate_tokens = _distinctive_story_tokens(candidate)
     for old in used_titles or []:
-        previous = str(old or "")
+        previous = str(old or "").strip()
+        if not previous:
+            continue
         if similarity(candidate, previous) >= threshold:
             return True
         if candidate_entities & _named_entity_pairs(previous):
             return True
+        prev_tokens = _distinctive_story_tokens(previous)
+        shared = candidate_tokens & prev_tokens
+        if len(shared) >= 2:
+            smaller = max(1, min(len(candidate_tokens), len(prev_tokens)))
+            if len(shared) / smaller >= 0.45:
+                return True
     return False
 
 
@@ -3282,6 +3362,10 @@ ENGAGEMENT_DIMENSIONS = (
     "hook", "story_arc", "retention", "pacing", "specificity", "payoff", "clarity",
 )
 ENGAGEMENT_PASS_SCORE = 7.5
+PACING_MIN_SCORE = 7.5
+ENGAGEMENT_DIMENSION_MIN_SCORES = {
+    "pacing": PACING_MIN_SCORE,
+}
 ENGAGEMENT_MAX_REVISIONS = 5
 ENGAGEMENT_MAX_TOPIC_ATTEMPTS = 5
 MIN_LONGFORM_WORDS = 1000
@@ -3300,8 +3384,12 @@ class NarrativeQualityGateError(RuntimeError):
     """A story could not meet the editorial bar after all bounded revision passes."""
 
 
+def _dimension_min_score(dimension):
+    return float(ENGAGEMENT_DIMENSION_MIN_SCORES.get(dimension, 7.0))
+
+
 def _weak_engagement_dimensions(review):
-    """Return engagement dimensions that remain below the unchanged 7.0 floor."""
+    """Return engagement dimensions below their pass floor (7.5 for pacing, 7.0 otherwise)."""
     review = review or {}
     weak = []
     for key in ENGAGEMENT_DIMENSIONS:
@@ -3309,9 +3397,133 @@ def _weak_engagement_dimensions(review):
             value = float(review[key])
         except (KeyError, TypeError, ValueError):
             continue
-        if value < 7.0:
+        if value < _dimension_min_score(key):
             weak.append(key)
     return weak
+
+
+_HOOK_STAKE_WORDS = frozenset({
+    "lost", "cost", "worth", "million", "billion", "trillion", "banned", "fired",
+    "sued", "hacked", "leaked", "collapsed", "crisis", "risk", "secret", "caught",
+    "changed", "killed", "broke", "record", "lawsuit", "arrested", "charged",
+    "investigated", "shutdown", "replaced", "exposed", "warning", "collapse",
+    "billions", "millions", "percent", "recording", "scandal", "failed", "cut",
+    "dropped", "surged", "slashed", "deleted", "blocked", "threat", "crisis",
+})
+
+_TRAILING_ENDING_PATTERNS = (
+    r"\bonly time will tell\b",
+    r"\bit remains to be seen\b",
+    r"\bwe(?:\s+will|'ll)\s+have to wait and see\b",
+    r"\bleaves us wondering\b",
+    r"\bmakes you think\b",
+    r"\bin the end,\s+everything changes\b",
+    r"\bwhat happens next is anyone(?:'s|s) guess\b",
+)
+
+_RETENTION_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "over", "under",
+    "about", "after", "before", "between", "their", "there", "these", "those",
+    "would", "could", "should", "where", "which", "while", "when", "what", "why",
+    "how", "have", "been", "were", "will", "just", "more", "most", "some", "such",
+    "than", "then", "they", "them", "your", "only", "also", "very", "here",
+    "still", "even", "now", "today", "story", "video", "people", "every", "thing",
+    "things", "going", "actually", "really", "because", "through", "first", "last",
+})
+
+
+def hook_quality_issues(narration):
+    """Verify the first ~25 words carry a concrete fact/stake and an open question."""
+    text = re.sub(r"\s+", " ", str(narration or "")).strip()
+    if not text:
+        return ["Opening hook is empty."]
+    words = text.split()
+    opening_25 = " ".join(words[:28])
+    opening_35 = " ".join(words[:35])
+    issues = []
+
+    has_number = bool(re.search(r"(?:[$€£]\s*\d|\b\d[\d,.]*\s*(?:%|percent|million|billion|thousand|years?|days?|hours?|minutes?)?\b)", opening_25, flags=re.IGNORECASE))
+    has_proper_entity = bool(re.search(r"(?<!^)\b[A-Z][a-zA-Z0-9]{2,}\b", opening_25))
+    opening_tokens = set(re.findall(r"[a-z0-9]+", opening_25.casefold()))
+    has_stake_word = bool(opening_tokens & _HOOK_STAKE_WORDS)
+    if not (has_number or has_proper_entity or has_stake_word):
+        issues.append(
+            "Opening ~25 words lack a concrete fact, named entity, number, or clear stake."
+        )
+
+    has_question_mark = "?" in opening_35
+    has_open_question_phrase = bool(re.search(
+        r"\b(how did|why did|what happens when|what actually happened|what went wrong|"
+        r"here is why|here's why|who actually|could this|how does|why would|what changed)\b",
+        opening_35,
+        flags=re.IGNORECASE,
+    ))
+    if not (has_question_mark or has_open_question_phrase):
+        issues.append(
+            "Opening ~25 words lack an open question or curiosity gap to pull viewers past the hook."
+        )
+    return issues
+
+
+def ending_callback_issues(narration):
+    """Require a callback ending tied to the opening hook and reject trailing reflective endings."""
+    text = re.sub(r"\s+", " ", str(narration or "")).strip()
+    if not text:
+        return ["Ending is empty."]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    closing = " ".join(sentences[-2:]) if len(sentences) >= 2 else text
+    issues = []
+    for pattern in _TRAILING_ENDING_PATTERNS:
+        if re.search(pattern, closing, flags=re.IGNORECASE):
+            issues.append("Ending trails off with a generic reflective cliché instead of a concrete callback payoff.")
+            break
+
+    opening = sentences[0] if sentences else " ".join(text.split()[:30])
+    open_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+", opening.casefold())
+        if len(tok) >= 4 and tok not in _RETENTION_STOPWORDS
+    }
+    close_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+", closing.casefold())
+        if len(tok) >= 4 and tok not in _RETENTION_STOPWORDS
+    }
+    if open_tokens and len(open_tokens & close_tokens) < 2:
+        issues.append(
+            "Ending does not call back to the opening hook's subject, stakes, or unanswered question."
+        )
+    return issues
+
+
+def scene_one_matches_lead_story(scene_prompts, lead_title):
+    """Verify Scene 1 footage brief matches the lead story's concrete entities."""
+    if not scene_prompts or not str(lead_title or "").strip():
+        return True
+    first = str(scene_prompts[0] or "")
+    broll_match = re.search(r"(?:^|\|)broll:([^|]*)", first)
+    broll = broll_match.group(1).strip() if broll_match else first
+    if build_script._is_generic_single_word_query(broll):
+        return False
+    lead_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+", str(lead_title).casefold())
+        if len(tok) >= 4 and tok not in _RETENTION_STOPWORDS
+    }
+    if not lead_tokens:
+        return True
+    scene_tokens = set(re.findall(r"[a-z0-9]+", broll.casefold()))
+    return bool(lead_tokens & scene_tokens)
+
+
+def retention_structure_issues(narration, lead_title="", scene_prompts=None):
+    """Run deterministic retention checks on hook, ending callback, and Scene 1 story match."""
+    issues = []
+    issues.extend(hook_quality_issues(narration))
+    issues.extend(ending_callback_issues(narration))
+    if scene_prompts is not None and lead_title:
+        if not scene_one_matches_lead_story(scene_prompts, lead_title):
+            issues.append(
+                "Scene 1 footage brief does not match the lead story's concrete subject."
+            )
+    return issues
 
 
 def targeted_editorial_craft_rules(review=None, weaknesses=None):
@@ -3388,7 +3600,8 @@ A strong result starts with the most compelling supported fact or consequence, g
 a reason to stay, alternates explanation with concrete developments, uses natural transitions
 and delivers a clear final payoff. It feels like a polished documentary/explainer, not an AI
 essay or a bullet list being read aloud. Do not reward fake cliffhangers or manufactured drama.
-A passing script must score at least 7.5 overall and at least 7.0 in every individual dimension.
+A passing script must score at least 7.5 overall and at least 7.0 in every individual dimension (with pacing at least 7.5).
+Require the opening ~25 words to establish a concrete fact/stake and an open question, and require a callback ending tied back to the opening hook (penalize trailing reflective endings like "only time will tell").
 Do not hide a weak dimension behind a high average. Return up to six specific, non-redundant,
 priority-ordered weaknesses that a writer can directly fix.
 
@@ -3426,6 +3639,18 @@ Narration:
     if isinstance(weaknesses, str):
         weaknesses = [weaknesses]
     scores["weaknesses"] = [str(item).strip() for item in weaknesses if str(item).strip()][:6]
+    if narration_word_count(narration) >= 120:
+        struct_issues = retention_structure_issues(narration, story_title)
+        if struct_issues:
+            scores["structure_issues"] = struct_issues
+            if any("Opening" in item for item in struct_issues):
+                scores["hook"] = min(scores["hook"], 6.5)
+            if any("Ending" in item for item in struct_issues):
+                scores["payoff"] = min(scores["payoff"], 6.5)
+            for item in struct_issues:
+                if item not in scores["weaknesses"]:
+                    scores["weaknesses"].append(item)
+            scores["weaknesses"] = scores["weaknesses"][:6]
     return scores
 
 
@@ -4428,10 +4653,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 review = review_narrative_engagement(
                     narration, lead["title"], model, system
                 )
-        weak_dimensions = [
-            key for key in ENGAGEMENT_DIMENSIONS
-            if review[key] < 7.0
-        ]
+        weak_dimensions = _weak_engagement_dimensions(review)
         if (
             review["overall"] >= ENGAGEMENT_PASS_SCORE
             and not weak_dimensions
@@ -4451,7 +4673,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         )
         editorial_feedback = list(review["weaknesses"])
         editorial_feedback.extend(
-            f"{key} scored {review[key]:.1f}/10; raise this dimension to at least 7/10."
+            f"{key} scored {review[key]:.1f}/10; raise this dimension to at least {_dimension_min_score(key):.1f}/10."
             for key in weak_dimensions
         )
         editorial_feedback.extend(targeted_editorial_craft_rules(review, review.get("weaknesses")))
@@ -4616,16 +4838,29 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
         raise RuntimeError("Saved narration rejected before rendering: " + "; ".join(integrity_issues[:3]))
     promotion=package.get("promotion")
     if promotion:
-        # Spoken promotion is a short post-roll, added only after the story passes editorial QA.
-        narration=(narration.rstrip() + "\n\n" + promotion["voiceover"]).strip()
+        from whop_product_promotions import insert_midroll_and_end_cta
+        promo_topic = f"{lead.get('title', '')} {package.get('title', '')}".strip()
+        narration = insert_midroll_and_end_cta(
+            narration, promotion, channel=channel or "", topic=promo_topic
+        )
     post={"slug":job_id,"title":package["title"],"source_title":lead.get("title",""),
           "description":package["description"],"body":narration,"tags":package["tags"],
           "url":lead["url"],"image_url":"",
           "promotion":promotion,
           "source_urls":[row.get("url","") for row in sources if row.get("url")]}
     category=build_script.detect_topic_category(post)
+    scene_prompts = build_script.make_scenes(post, cfg, narration, aspect="16:9")
+    if scene_prompts and lead.get("title") and not scene_one_matches_lead_story(scene_prompts, lead["title"]):
+        story_terms = build_script._story_visual_terms(post)
+        if story_terms:
+            scene_prompts[0] = re.sub(
+                r"(\|broll:)([^|]*)",
+                lambda m: f"{m.group(1)}{build_script._metadata_value(story_terms + ' ' + m.group(2))}",
+                scene_prompts[0],
+                count=1,
+            )
     result = {"post":post,"hook":narration[:180].split(".")[0],"narration":narration,"narration_yt":narration,
-      "scene_prompts":build_script.make_scenes(post,cfg,narration,aspect="16:9"),"topic_category":category,
+      "scene_prompts":scene_prompts,"topic_category":category,
       "grade":build_script.TOPIC_VISUAL_PROFILES[category]["grade"],
       "platform":{"yt_title":package["title"],"yt_desc":package["description"],"hashtags":package["tags"],
                   "pinned_comment":promotion.get("pinned_comment","") if promotion else ""},
@@ -5298,9 +5533,41 @@ def publish_uploaded_video_now(yt, video_id, channel, contains_synthetic_media=N
 
 
 def apply_longform_motion_graphics(script, cfg, assets, stock_sources, channel, job_id):
-    """Insert animated stat/key-point cards and register their moving MP4 frames."""
-    if not cfg.get("motion_cards", {}).get("enabled"):
+    """Attach narration-driven visual overlays over moving footage (or optional legacy cards)."""
+    mc_cfg = cfg.get("motion_cards", {})
+    if not mc_cfg.get("enabled"):
         return assets, stock_sources
+
+    if mc_cfg.get("mode") == "overlay" or mc_cfg.get("overlay_on_footage"):
+        import motion_cards
+        planned = motion_cards.plan_story_overlays(
+            list(script.get("scene_prompts") or []),
+            channel=channel,
+            max_overlays=int(mc_cfg.get("max_stat_cards") or 6),
+        )
+        script["story_overlays"] = planned
+        updated_assets = list(assets)
+        updated_sources = [dict(item) if isinstance(item, dict) else item for item in (stock_sources or [])]
+        source_by_scene = {
+            int(item.get("scene", -1)): item
+            for item in updated_sources
+            if isinstance(item, dict) and item.get("scene") is not None
+        }
+        for overlay in planned:
+            idx = int(overlay.get("scene_index", -1))
+            if 0 <= idx < len(updated_assets):
+                asset_path, asset_meta = updated_assets[idx]
+                merged_meta = dict(asset_meta or {})
+                merged_meta["story_overlay"] = overlay
+                updated_assets[idx] = (asset_path, merged_meta)
+            if idx in source_by_scene:
+                source_by_scene[idx]["story_overlay"] = {
+                    "kind": overlay["kind"],
+                    "label": overlay["label"],
+                    "overlay_mode": "additive_on_footage",
+                }
+        log(f"Story-matched additive overlays planned for {channel}: {len(planned)} scene(s)")
+        return updated_assets, updated_sources
 
     original_assets = list(assets)
     rendered_assets = renderer._with_motion_cards(script, cfg, assets, "horizontal")
@@ -5874,7 +6141,7 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 f"{len(sources)} independently attributed sources; no LLM generation requested."
             )
         else:
-            previous=[x.get("title","") for x in ledger.get("recent_topics",[])]
+            previous = collect_cross_channel_used_topics(ledger, current_job_id=key)
             lead,sources,package=create_quality_checked_package(channel,previous)
         workflow_run_id = os.environ.get("GITHUB_RUN_ID", "")
         job.update({
@@ -5913,7 +6180,8 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     # Agnes Flash outputs max 12 seconds. More narration-matched scene windows keep
     # generated clips within one scene without looping, freezing, or replaying frames.
     cfg["visuals"]["scenes"]=84; cfg["video"]["fps"]=25; cfg["video"]["shot_seconds"]=2.8
-    cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=False; cfg["video"]["captions"]=True
+    cfg["video"]["tail_seconds"]=0.8; cfg["video"]["music"]=True; cfg["video"]["music_volume"]=0.08
+    cfg["video"]["transition_sfx"]=True; cfg["video"]["transition_sfx_volume"]=0.14; cfg["video"]["captions"]=True
     cfg["video"]["max_duration_seconds"]=MAX_LONGFORM_DURATION_SECONDS
     narration = package.get("narration") or ""
     # Duration fitting only shortens scripts that already cleared the word gate.
@@ -5940,12 +6208,14 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     cfg["voice"]["name"]="en-US-AndrewNeural"
     cfg["voice"].setdefault("kokoro", {})["enabled"]=False
     cfg["voice"].setdefault("voicestudio", {})["enabled"]=False
-    # Only real, actively moving footage is acceptable. Never substitute stills,
-    # generated images, animated cards, or motion-graphic placeholders.
-    cfg["motion_cards"]["enabled"]=False
+    # Keep 100% real moving footage underneath while rendering narration-driven
+    # additive overlays (stats, quotes, timelines, input->process->output diagrams).
+    cfg["motion_cards"]["enabled"]=True
+    cfg["motion_cards"]["mode"]="overlay"
+    cfg["motion_cards"]["overlay_on_footage"]=True
     cfg["motion_cards"]["brand"]=""
-    cfg["motion_cards"]["max_stat_cards"]=0
-    cfg["motion_cards"]["key_points"]=False
+    cfg["motion_cards"]["max_stat_cards"]=6
+    cfg["motion_cards"]["key_points"]=True
     os.environ["AI_GEMS_LONGFORM_REQUIRE_MOTION"]="true"
     os.environ["AI_GEMS_LONGFORM_REQUIRE_REAL_VISUALS"]="true"
     # The hosted workflow installs edge-tts; the local Kokoro virtualenv is not present.
@@ -5979,7 +6249,8 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
     last_duration_error = None
     for duration_attempt in range(1, 4):
         try:
-            video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,None)
+            music = renderer.choose_music(script) if cfg.get("video", {}).get("music") else None
+            video,_duration,_words,voice=renderer.render_variant("horizontal",script["narration"],script,cfg,assets,music)
             last_duration_error = None
             break
         except renderer.NarrationDurationCapError as exc:
