@@ -2902,8 +2902,8 @@ class SceneVisualMatchTests(unittest.TestCase):
 
 
     @staticmethod
-    def _http_error(status):
-        response = SimpleNamespace(status_code=status, headers={})
+    def _http_error(status, headers=None):
+        response = SimpleNamespace(status_code=status, headers=dict(headers or {}))
 
         def _raise():
             raise requests.HTTPError(f"{status} Server Error", response=response)
@@ -2984,6 +2984,38 @@ class SceneVisualMatchTests(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(post.call_count, 2)
         sleep.assert_called_once()
+
+    def test_visual_verifier_honors_numeric_retry_after_header(self):
+        responses = [
+            self._http_error(429, {"Retry-After": "15"}),
+            self._response(self._MATCH),
+        ]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep") as sleep,
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(15.0)
+
+    def test_visual_verifier_caps_unreasonable_retry_after_header(self):
+        responses = [
+            self._http_error(429, {"Retry-After": "900"}),
+            self._response(self._MATCH),
+        ]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep") as sleep,
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(60.0)
 
     def test_persistent_503_falls_back_to_configured_gemini_model(self):
         responses = [self._http_error(503)] * 3 + [self._response(self._MATCH)]
