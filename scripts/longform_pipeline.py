@@ -5215,7 +5215,7 @@ def add_coverr_attribution(package, stock_sources):
             else source_url
         )
         source_id = str(source.get("id") or "")
-        page_match = re.fullmatch(r"wikimedia-commons-video:(\\d+)", source_id)
+        page_match = re.fullmatch(r"wikimedia-commons-video:(\d+)", source_id)
         compact_source_ref = (
             f"https://commons.wikimedia.org/w/index.php?curid={page_match.group(1)}"
             if page_match else ""
