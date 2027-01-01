@@ -2639,11 +2639,19 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
     last_error: Exception | None = None
     for model in _scene_visual_match_models(primary):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        # Current Google AI Studio authorization keys use the AQ. format.
+        # Send the credential in the documented API-key header rather than the
+        # URL query string so AQ keys follow the same transport as text generation
+        # and the secret never appears in request URLs or proxy access logs.
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
         for attempt in range(attempts):
             try:
                 response = requests.post(
                     url,
-                    params={"key": api_key},
+                    headers=headers,
                     json=body,
                     timeout=45,
                 )

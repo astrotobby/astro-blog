@@ -2833,6 +2833,12 @@ class SceneVisualMatchTests(unittest.TestCase):
             )
         self.assertTrue(result["passed"])
         self.assertEqual(result["status"], "matched")
+        self.assertEqual(
+            post.call_args.kwargs["headers"]["x-goog-api-key"],
+            "unit-test-key",
+        )
+        self.assertEqual(post.call_args.kwargs["headers"]["Content-Type"], "application/json")
+        self.assertNotIn("params", post.call_args.kwargs)
         sent = post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
         self.assertIn("replaces the damaged screen", sent)
         self.assertIn("judge only what is visibly present", sent)
