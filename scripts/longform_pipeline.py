@@ -2478,13 +2478,10 @@ ENGAGEMENT_REVIEW_RESPONSE_SCHEMA = {
         "clarity": {"type": "number"},
         "overall": {"type": "number"},
         "weaknesses": {"type": "array", "items": {"type": "string"}},
-        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
-        "repeated_ideas": {"type": "array", "items": {"type": "string"}},
     },
     "required": [
         "hook", "story_arc", "retention", "pacing", "specificity",
-        "payoff", "clarity", "overall", "weaknesses", "unsupported_claims",
-        "repeated_ideas",
+        "payoff", "clarity", "overall", "weaknesses",
     ],
 }
 _PROVIDER_OUTPUT_REPAIR_MAX_CHARS = 250_000
