@@ -332,6 +332,43 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 11000)
         self.assertEqual(post.call_args.kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
 
+    def test_gemini_package_stage_requests_schema_constrained_json(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        package_text = json.dumps(_valid_package_payload())
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": package_text}]}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=response) as post:
+                output = pipeline._generate_text(
+                    "package prompt",
+                    "package system",
+                    "unused-model",
+                    validator=pipeline.valid_package_candidate,
+                    diagnoser=pipeline.package_candidate_contract_issues,
+                    response_schema=pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                )
+        self.assertTrue(pipeline.valid_package_candidate(output))
+        generation = post.call_args.kwargs["json"]["generationConfig"]
+        self.assertEqual(generation["responseMimeType"], "application/json")
+        self.assertEqual(
+            generation["responseJsonSchema"],
+            pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+        )
+        self.assertEqual(
+            set(generation["responseJsonSchema"]["required"]),
+            {"title", "description", "tags", "narration"},
+        )
+        self.assertEqual(post.call_args.kwargs["headers"]["x-goog-api-key"], "test-gemini-key")
+
+
     def test_gemini_retries_503_then_falls_back_to_supported_model(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
