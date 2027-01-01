@@ -92,23 +92,48 @@ def _metadata_value(prompt: str, key: str) -> str:
     return re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
 
 
+FOOTAGE_NOISE_WORDS = frozenset({
+    "board", "racks", "rack", "exterior", "interior", "building", "office",
+    "desk", "screen", "screens", "studio", "shot", "footage", "camera",
+    "person", "people", "hands", "room", "street", "city", "urban",
+    "background", "scene", "video", "clip", "server", "servers", "laptop",
+})
+
+
 def _label_for_scene(prompt: str, index: int) -> str:
+    """Derive a compact narration-grounded label (stat, quote, timeline, or flow).
+
+    Never emits generic footage keywords like 'BOARD' or 'RACKS'.
+    """
     scene_type = _metadata_value(prompt, "scene_type").upper()
     stat = _metadata_value(prompt, "stat")
     beat = _metadata_value(prompt, "beat")
     if stat:
         candidate = stat
     else:
-        words = [
-            word.lower()
-            for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#-]*", beat)
-            if word.lower() not in STOP_WORDS and len(word) > 2
-        ]
-        candidate = " ".join(words[:4])
+        try:
+            import motion_cards
+            planned = motion_cards.plan_story_overlays([prompt], channel="digital_nomad", max_overlays=1)
+        except Exception:
+            planned = []
+        if planned and planned[0].get("kind") in {"diagram", "stat", "quote", "timeline"}:
+            candidate = str(planned[0]["label"])
+        else:
+            words = [
+                word.lower()
+                for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#-]*", beat)
+                if word.lower() not in STOP_WORDS
+                and word.lower() not in FOOTAGE_NOISE_WORDS
+                and len(word) > 2
+            ]
+            candidate = " ".join(words[:4])
     if not candidate:
         return ""
     candidate = candidate.upper().strip(" .,:;!?-")
-    return candidate[:36]
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", candidate.casefold()) if len(tok) >= 2]
+    if not tokens or all(tok in FOOTAGE_NOISE_WORDS or tok in STOP_WORDS for tok in tokens):
+        return ""
+    return candidate[:42]
 
 
 def build_overlay_filters(
