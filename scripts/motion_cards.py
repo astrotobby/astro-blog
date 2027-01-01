@@ -1,3 +1,4 @@
+from pathlib import Path
 """Animated stat and key-point scenes rendered with HyperFrames (HTML -> MP4).
 
 The blog post's own facts become unbranded motion graphics in place of a few generic
@@ -469,6 +470,312 @@ def apply_cards(script, cfg, assets, variant):
         if card:
             out[i] = (card, dict(meta or {}, card=True, motion_graphic_card=True))
     return out
+
+
+FOOTAGE_KEYWORD_NOISE = frozenset({
+    "board", "racks", "rack", "exterior", "interior", "building", "office",
+    "desk", "screen", "screens", "studio", "shot", "shots", "footage", "camera",
+    "person", "people", "hands", "hand", "room", "street", "city", "urban",
+    "wall", "table", "chair", "window", "door", "floor", "background", "scene",
+    "video", "clip", "clips", "broll", "closeup", "wide", "medium", "macro",
+    "action", "movement", "modern", "server", "servers", "computer", "laptop",
+    "monitor", "keyboard", "typing", "walking", "talking", "crowd", "stage",
+})
+
+_OVERLAY_STOP_WORDS = frozenset({
+    "about", "after", "again", "also", "because", "before", "being", "between",
+    "could", "does", "doing", "during", "each", "from", "have", "here", "into",
+    "just", "more", "most", "much", "only", "other", "over", "really", "should",
+    "some", "such", "than", "that", "their", "them", "then", "there", "these",
+    "they", "this", "those", "through", "under", "very", "what", "when", "where",
+    "which", "while", "with", "would", "your", "you", "the", "and", "for", "are",
+    "was", "were", "will", "can", "has", "had", "its", "not", "but", "our", "out",
+})
+
+
+def _prompt_field(prompt: str, key: str) -> str:
+    match = re.search(rf"(?:^|\|){re.escape(key)}:([^|]*)", str(prompt or ""))
+    return re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
+
+
+def _clean_overlay_text(text: str, max_len: int = 44) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip(" .,:;!?-|")
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-") or cleaned[:max_len]
+
+
+def _is_footage_noise_label(label: str) -> bool:
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", str(label or "").casefold()) if len(tok) >= 2]
+    if not tokens:
+        return True
+    meaningful = [tok for tok in tokens if tok not in FOOTAGE_KEYWORD_NOISE and tok not in _OVERLAY_STOP_WORDS]
+    return len(meaningful) == 0
+
+
+def _extract_diagram_steps(beat: str) -> list[str]:
+    """Extract an input -> process -> output 3-step flow from narration text."""
+    text = re.sub(r"\s+", " ", str(beat or "")).strip()
+    if not text:
+        return []
+    # Explicit arrow or sequence pattern: "X -> Y -> Z" or "from X through Y to Z"
+    arrow_parts = [p.strip() for p in re.split(r"\s*(?:->|→)\s*", text) if p.strip()]
+    if len(arrow_parts) >= 3:
+        steps = [_clean_overlay_text(p, 16).upper() for p in arrow_parts[:3]]
+        if all(steps) and not all(_is_footage_noise_label(s) for s in steps):
+            return steps
+
+    # Mechanism verbs: "<input> <verb> <process> ... <output>"
+    flow_verbs = (
+        r"feeds into|connects to|routes to|triggers|transforms|converts|turns|"
+        r"sends|passes|compiles|generates|outputs|produces|builds|runs"
+    )
+    match = re.search(
+        rf"([A-Za-z0-9][A-Za-z0-9\s-]{{2,28}}?)\s+({flow_verbs})\s+([A-Za-z0-9][A-Za-z0-9\s-]{{2,34}})",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        inp_words = [
+            w for w in re.findall(r"[A-Za-z0-9]+", match.group(1))
+            if w.lower() not in _OVERLAY_STOP_WORDS and w.lower() not in FOOTAGE_KEYWORD_NOISE
+        ]
+        verb = match.group(2).strip().split()[0]
+        out_words = [
+            w for w in re.findall(r"[A-Za-z0-9]+", match.group(3))
+            if w.lower() not in _OVERLAY_STOP_WORDS and w.lower() not in FOOTAGE_KEYWORD_NOISE
+        ]
+        if inp_words and out_words:
+            step1 = " ".join(inp_words[-2:]).upper()[:16]
+            step2 = verb.upper()[:14]
+            step3 = " ".join(out_words[:2]).upper()[:16]
+            if step1 and step2 and step3 and step1 != step3:
+                return [step1, step2, step3]
+    return []
+
+
+def _extract_quote_overlay(beat: str) -> str:
+    match = re.search(r'["\u201c]([^"\u201d]{8,52})["\u201d]', str(beat or ""))
+    if not match:
+        return ""
+    quote = _clean_overlay_text(match.group(1), 40)
+    if not quote or _is_footage_noise_label(quote):
+        return ""
+    return f'"{quote.upper()}"'
+
+
+def _extract_timeline_overlay(beat: str) -> str:
+    text = str(beat or "")
+    match = re.search(
+        r"\b((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+20\d{2}|"
+        r"(?:19|20)\d{2}|Day\s+\d+|Step\s+\d+)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    marker = match.group(1).strip().upper()
+    tail = text[match.end():].strip(" ,:;-")
+    tail_words = [
+        w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#-]*", tail)
+        if w.lower() not in _OVERLAY_STOP_WORDS and w.lower() not in FOOTAGE_KEYWORD_NOISE and len(w) > 2
+    ][:3]
+    if not tail_words:
+        head = text[:match.start()].strip(" ,:;-")
+        tail_words = [
+            w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#-]*", head)
+            if w.lower() not in _OVERLAY_STOP_WORDS and w.lower() not in FOOTAGE_KEYWORD_NOISE and len(w) > 2
+        ][-3:]
+    if not tail_words:
+        return ""
+    return _clean_overlay_text(f"{marker}: {' '.join(tail_words).upper()}", 42)
+
+
+def _extract_stat_overlay(stat_field: str, beat: str) -> str:
+    if stat_field:
+        cleaned = _clean_overlay_text(stat_field, 40).upper()
+        if cleaned and not _is_footage_noise_label(cleaned):
+            return cleaned
+    stat = find_stat(beat or "")
+    if not stat:
+        return ""
+    value, unit, claim = stat
+    claim_words = [
+        w for w in re.findall(r"[A-Za-z0-9]+", claim)
+        if w.lower() not in _OVERLAY_STOP_WORDS and w.lower() not in FOOTAGE_KEYWORD_NOISE
+    ][:3]
+    suffix = (" " + " ".join(claim_words).upper()) if claim_words else ""
+    return _clean_overlay_text(f"{value}{unit}{suffix}", 40)
+
+
+def plan_story_overlays(
+    scene_prompts: list[str],
+    scene_windows: list[tuple[float, float]] | None = None,
+    *,
+    channel: str | None = None,
+    max_overlays: int = 8,
+) -> list[dict]:
+    """Plan narration-driven stat, quote, timeline, and diagram overlays over moving footage.
+
+    Every overlay label is derived strictly from spoken narration (beat/stat), never
+    from B-roll/fallback footage keywords (like 'BOARD' or 'RACKS'). Overlays are
+    compact additive panels that preserve full-frame moving footage underneath.
+    """
+    overlays: list[dict] = []
+    seen_labels: set[str] = set()
+    windows = list(scene_windows or [])
+
+    for index, prompt in enumerate(scene_prompts or []):
+        if len(overlays) >= max(1, int(max_overlays)):
+            break
+        beat = _prompt_field(prompt, "beat")
+        stat_field = _prompt_field(prompt, "stat")
+        scene_type = _prompt_field(prompt, "scene_type").upper()
+        if not beat and not stat_field:
+            continue
+
+        start = end = None
+        if index < len(windows):
+            try:
+                w_start, w_end = float(windows[index][0]), float(windows[index][1])
+                if w_end - w_start < 3.5:
+                    continue
+                start = w_start
+                end = min(w_end, w_start + 4.2)
+            except (TypeError, ValueError, IndexError):
+                continue
+
+        kind = ""
+        kicker = ""
+        label = ""
+        steps: list[str] = []
+
+        # 1. Input -> Process -> Output diagram (especially valuable for tech explainers)
+        diagram_steps = _extract_diagram_steps(beat)
+        if diagram_steps and (scene_type in {"EXPLAIN", "PAYOFF", "ESTABLISH"} or channel == "digital_nomad"):
+            kind = "diagram"
+            kicker = "HOW IT WORKS"
+            steps = diagram_steps
+            label = " -> ".join(diagram_steps)
+
+        # 2. Explicit stat metadata or verified spoken quote overlay
+        if not label and stat_field:
+            stat_label = _extract_stat_overlay(stat_field, beat)
+            if stat_label:
+                kind = "stat"
+                kicker = "KEY NUMBER"
+                label = stat_label
+
+        if not label:
+            quote_label = _extract_quote_overlay(beat)
+            if quote_label:
+                kind = "quote"
+                kicker = "QUOTE"
+                label = quote_label
+
+        # 3. Concrete stat extracted from narration beat
+        if not label:
+            stat_label = _extract_stat_overlay("", beat)
+            if stat_label:
+                kind = "stat"
+                kicker = "KEY NUMBER"
+                label = stat_label
+
+        # 4. Dated / sequential timeline overlay
+        if not label:
+            timeline_label = _extract_timeline_overlay(beat)
+            if timeline_label:
+                kind = "timeline"
+                kicker = "TIMELINE"
+                label = timeline_label
+
+        if not label or _is_footage_noise_label(label):
+            continue
+        norm_key = label.casefold()
+        if norm_key in seen_labels:
+            continue
+        seen_labels.add(norm_key)
+
+        item = {
+            "scene_index": index,
+            "kind": kind,
+            "kicker": kicker,
+            "label": label,
+            "steps": steps,
+            "overlay_mode": "additive_on_footage",
+        }
+        if start is not None and end is not None:
+            item["start"] = round(start, 3)
+            item["end"] = round(end, 3)
+        overlays.append(item)
+
+    return overlays
+
+
+def build_story_overlay_filters(
+    overlays: list[dict],
+    width: int,
+    height: int,
+    output_dir: str | Path,
+    *,
+    file_prefix: str = "story_overlay",
+) -> list[str]:
+    """Build compact FFmpeg overlay filters drawn over moving footage (never full-screen cards)."""
+    if not overlays or width < 320 or height < 240:
+        return []
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    x = max(28, int(width * 0.045))
+    y = max(42, int(height * 0.085))
+    box_w = min(int(width * 0.56), width - x * 2)
+    box_h = max(68, min(int(height * 0.12), int(height * 0.16)))
+    font_size = max(20, min(36, int(height * 0.034)))
+    kicker_size = max(14, min(20, int(height * 0.019)))
+    accent_colors = {
+        "stat": "0xF59E0B",
+        "quote": "0xA855F7",
+        "timeline": "0x10B981",
+        "diagram": "0x19B8D2",
+    }
+    filters: list[str] = []
+    for number, item in enumerate(overlays, 1):
+        try:
+            start = float(item["start"])
+            end = float(item["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end <= start + 0.5:
+            continue
+        label = str(item.get("label") or "").strip()
+        if not label or _is_footage_noise_label(label):
+            continue
+        kicker = str(item.get("kicker") or item.get("kind") or "KEY POINT").upper()[:20]
+        accent = accent_colors.get(str(item.get("kind") or ""), "0x19B8D2")
+        label_path = out / f"{file_prefix}_{number:02d}.txt"
+        label_path.write_text(label, encoding="utf-8")
+        kicker_path = out / f"{file_prefix}_{number:02d}_kicker.txt"
+        kicker_path.write_text(kicker, encoding="utf-8")
+        enable = f"between(t,{start:.3f},{end:.3f})"
+        fade = (
+            f"if(lt(t,{start + 0.22:.3f}),max(0,(t-{start:.3f})/0.22),"
+            f"if(gt(t,{end - 0.22:.3f}),max(0,({end:.3f}-t)/0.22),1))"
+        )
+        filters.extend([
+            f"drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=0x0F172A@0.86:t=fill:enable='{enable}'",
+            f"drawbox=x={x}:y={y}:w=8:h={box_h}:color={accent}@1.0:t=fill:enable='{enable}'",
+            (
+                f"drawtext=textfile={kicker_path.name}:reload=0:font='DejaVu Sans':"
+                f"fontcolor={accent}:fontsize={kicker_size}:"
+                f"x={x + 20}:y={y + 10}:alpha='{fade}':enable='{enable}'"
+            ),
+            (
+                f"drawtext=textfile={label_path.name}:reload=0:font='DejaVu Sans':"
+                f"fontcolor=0xF8FAFC:fontsize={font_size}:"
+                f"x={x + 20}:y={y + int(box_h * 0.42)}:alpha='{fade}':enable='{enable}'"
+            ),
+        ])
+    return filters
 
 
 if __name__ == "__main__":
