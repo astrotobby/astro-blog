@@ -41,6 +41,11 @@ UA = "Mozilla/5.0 (compatible; AstroTobbyLongform/1.0)"
 GEMINI_REQUEST_TIMEOUT = (10, 75)  # connect, read seconds
 GEMINI_MAX_ATTEMPTS = 2
 GEMINI_FALLBACK_ATTEMPTS = 1
+# Long-form narration packages routinely run 800-1,500 words plus JSON framing.
+# Keep a ceiling well above the 4,096-8,192 token floor so Flash-Lite cannot
+# close a sentence early when the structured package is still being written.
+GEMINI_LONGFORM_MAX_OUTPUT_TOKENS = 11000
+GEMINI_KEY_ROTATE_STATUSES = frozenset({401, 403, 429})
 LONGFORM_AUTO_RETRY_DELAY = timedelta(minutes=30)
 LONGFORM_MAX_AUTOMATIC_ATTEMPTS = 4
 OPENCODE_REQUEST_TIMEOUT = max(30, min(int(os.environ.get("OPENCODE_REQUEST_TIMEOUT", "240")), 600))
@@ -1813,15 +1818,28 @@ def _available_gemini_keys():
 
 
 def _mark_gemini_key_unavailable(api_key, status):
-    """Rotate away from a 401/429 key without logging the secret value."""
+    """Rotate away from a 401/403/429 key without logging the secret value.
+
+    Contract, parse, and model-format failures must never evict a healthy key.
+    """
     global _GEMINI_KEY_CURSOR
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        status_code = None
+    if status_code not in GEMINI_KEY_ROTATE_STATUSES:
+        log(
+            "Gemini key slot kept available after a non-quota error "
+            f"(HTTP {status or 'none'})."
+        )
+        return
     fingerprint = _gemini_key_fingerprint(api_key)
     _GEMINI_BLOCKED_KEY_FINGERPRINTS.add(fingerprint)
     _GEMINI_KEY_CURSOR += 1
     pool_size = len(_gemini_api_keys())
     remaining = len(_available_gemini_keys())
     log(
-        f"Gemini key slot unavailable (HTTP {status}); "
+        f"Gemini key slot unavailable (HTTP {status_code}); "
         f"{remaining}/{pool_size} configured key(s) remain in this run."
     )
 
@@ -2709,14 +2727,109 @@ def _redact_contract_detail(text):
     )[:240]
 
 
+def _safe_output_preview(text, limit=120):
+    """Return a short credential-safe preview of model output for diagnostics."""
+    preview = re.sub(r"\s+", " ", str(text or "")).strip()
+    preview = re.sub(
+        r"(?i)(?:Bearer\s+|sk-[A-Za-z0-9._-]{8,}|AIza[A-Za-z0-9._-]{8,}|xai-[A-Za-z0-9._-]{8,})",
+        "[REDACTED]",
+        preview,
+    )
+    if len(preview) > limit:
+        return preview[:limit] + "..."
+    return preview
+
+
+def _strip_model_json_wrappers(raw):
+    """Strip BOM, leading whitespace, and markdown fences from model JSON."""
+    value = str(raw or "")
+    if value.startswith("\ufeff"):
+        value = value[1:]
+    value = value.strip()
+    fence = _JSON_FENCE_RE.search(value)
+    if fence:
+        extracted = fence.group(1).strip()
+        if extracted:
+            value = extracted
+    elif value.startswith("```"):
+        value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"\s*```$", "", value).strip()
+    if value.startswith("\ufeff"):
+        value = value[1:]
+    return value.strip()
+
+
+def _extract_balanced_json_value(text, start, opener, closer):
+    """Return one balanced JSON object or array, respecting string escapes."""
+    value = str(text or "")
+    if start < 0 or start >= len(value) or value[start] != opener:
+        return ""
+    in_string = False
+    escaped = False
+    depth = 0
+    for index in range(start, len(value)):
+        char = value[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return value[start:index + 1]
+    return ""
+
+
+def _extract_outermost_json(text):
+    """Extract the outermost balanced JSON object or array from mixed model text."""
+    value = str(text or "")
+    object_start = value.find("{")
+    array_start = value.find("[")
+    candidates = []
+    if object_start >= 0:
+        candidates.append((object_start, "{", "}"))
+    if array_start >= 0:
+        candidates.append((array_start, "[", "]"))
+    if not candidates:
+        return ""
+    start, opener, closer = min(candidates, key=lambda item: item[0])
+    return _extract_balanced_json_value(value, start, opener, closer)
+
+
+def _prepare_model_json_candidate(raw):
+    """Normalize model text to the JSON payload that should be parsed."""
+    stripped = _strip_model_json_wrappers(raw)
+    if stripped.startswith("{") or stripped.startswith("["):
+        extracted = _extract_outermost_json(stripped)
+        return extracted or stripped
+    extracted = _extract_outermost_json(stripped)
+    return extracted or stripped
+
+
 def _json_parse_error_detail(raw):
-    """Return a JSONDecodeError location without echoing the model payload."""
+    """Return a JSONDecodeError location plus a short safe preview."""
+    candidate = _prepare_model_json_candidate(raw)
+    preview = _safe_output_preview(raw)
     try:
-        json.loads(str(raw or "").strip())
+        json.loads(candidate)
     except json.JSONDecodeError as exc:
-        return f"JSON parse error at line {exc.lineno} column {exc.colno}: {exc.msg}"
+        detail = f"JSON parse error at line {exc.lineno} column {exc.colno}: {exc.msg}"
+        if preview:
+            detail += f"; preview={preview!r}"
+        return detail
     except Exception as exc:
-        return f"JSON parse error: {type(exc).__name__}"
+        detail = f"JSON parse error: {type(exc).__name__}"
+        if preview:
+            detail += f"; preview={preview!r}"
+        return detail
     return ""
 
 
@@ -2844,46 +2957,24 @@ def _strip_json_trailing_commas(text):
 
 def _extract_first_json_object(text):
     """Return the first brace-balanced JSON object, ignoring braces inside strings."""
+    extracted = _extract_outermost_json(text)
+    if extracted.startswith("{"):
+        return extracted
     value = str(text or "")
     start = value.find("{")
     if start < 0:
         return ""
-    in_string = False
-    escaped = False
-    depth = 0
-    for index in range(start, len(value)):
-        char = value[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            continue
-        if char == '"':
-            in_string = True
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return value[start:index + 1]
-    return ""
+    return _extract_balanced_json_value(value, start, "{", "}")
 
 
 def repair_provider_output_formatting(raw):
     """Apply one deterministic formatting repair without changing JSON field values."""
     original = str(raw or "")
     text = original[:_PROVIDER_OUTPUT_REPAIR_MAX_CHARS]
-    fence = _JSON_FENCE_RE.search(text)
-    if fence:
-        extracted = fence.group(1).strip()
+    extracted = _prepare_model_json_candidate(text)
+    if extracted.startswith("{"):
         extracted = _extract_first_json_object(extracted) or extracted
-    else:
-        stripped = text.strip()
-        extracted = stripped if stripped.startswith("{") else _extract_first_json_object(stripped)
-    if not extracted:
+    elif not extracted:
         return original
     repaired = _strip_json_trailing_commas(extracted).strip()
     return repaired or original
@@ -2913,10 +3004,13 @@ def _diagnose_stage_contract(candidate, validator=None, diagnoser=None):
     if validator is valid_package_candidate:
         return package_candidate_contract_issues(candidate)
     issues = []
-    try:
-        parse_model_json(candidate)
-    except Exception:
-        issues.append(_json_parse_error_detail(candidate) or "JSON parse failed")
+    prepared = _prepare_model_json_candidate(candidate)
+    looks_like_json = prepared.startswith("{") or prepared.startswith("[")
+    if looks_like_json:
+        try:
+            parse_model_json(candidate)
+        except Exception:
+            issues.append(_json_parse_error_detail(candidate) or "JSON parse failed")
     if not issues:
         issues.append("stage validator rejected the completion")
     return issues
@@ -3087,6 +3181,7 @@ def _generate_text(
     prefer_fallback=False,
     provider_order=None,
     response_schema=None,
+    json_output=False,
 ):
     """Route a script stage through a coordinated pool and validate before accepting it.
 
@@ -3133,25 +3228,27 @@ def _generate_text(
                 "x-goog-api-key": api_key,
                 "Content-Type": "application/json",
             }
-            generation_config = {"maxOutputTokens": 11000}
-            if response_schema:
-                # Structured output makes the requested stage contract explicit.
-                # The post-generation validator remains authoritative.
-                generation_config.update({
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": response_schema,
-                })
+            expect_json = bool(json_output or response_schema)
+            json_mode_enabled = expect_json
             request_body = {
                 "contents": [{
                     "role": "user",
                     "parts": [{"text": prompt if prompt_override is None else prompt_override}],
                 }],
-                "generationConfig": generation_config,
             }
             effective_system = system if system_override is None else system_override
             if effective_system:
                 request_body["systemInstruction"] = {"parts": [{"text": effective_system}]}
             for attempt in range(attempts):
+                generation_config = {"maxOutputTokens": GEMINI_LONGFORM_MAX_OUTPUT_TOKENS}
+                if json_mode_enabled:
+                    # Structured JSON stages must request application/json even when a
+                    # schema is unavailable. The post-generation validator remains
+                    # authoritative if a model ignores the MIME hint.
+                    generation_config["responseMimeType"] = "application/json"
+                    if response_schema:
+                        generation_config["responseJsonSchema"] = response_schema
+                request_body["generationConfig"] = generation_config
                 try:
                     response = requests.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
@@ -3162,13 +3259,29 @@ def _generate_text(
                     response.raise_for_status()
                     payload = response.json()
                     output_parts = []
+                    finish_reasons = []
                     for candidate in payload.get("candidates", []):
+                        finish_reason = str(candidate.get("finishReason") or "").strip()
+                        if finish_reason:
+                            finish_reasons.append(finish_reason)
                         candidate_content = candidate.get("content") or {}
                         for part in candidate_content.get("parts", []):
                             if isinstance(part, dict) and part.get("text"):
                                 output_parts.append(str(part["text"]))
                     output = "\n".join(part for part in output_parts if part).strip()
                     if output:
+                        if "MAX_TOKENS" in finish_reasons:
+                            log(
+                                f"Gemini {model_id} hit maxOutputTokens="
+                                f"{GEMINI_LONGFORM_MAX_OUTPUT_TOKENS}; treating the completion as truncated."
+                            )
+                            raise _GeminiStageContractError(
+                                (
+                                    f"Gemini {model_id} output failed the requested stage contract: "
+                                    "completion truncated at maxOutputTokens"
+                                ),
+                                output,
+                            )
                         accepted = _accepted_provider_output(
                             output, validator, f"Gemini {model_id}", diagnoser
                         )
@@ -3194,8 +3307,17 @@ def _generate_text(
                     status = getattr(getattr(exc, "response", None), "status_code", None)
                     # Account-level auth/quota failures rotate immediately. Do not
                     # sleep on the same exhausted key or stall the provider chain.
-                    if status in (401, 403, 429):
+                    if status in GEMINI_KEY_ROTATE_STATUSES:
                         break
+                    if status == 400 and json_mode_enabled:
+                        # Some Flash-Lite revisions reject JSON MIME/schema fields.
+                        # Retry the same prompt once without those generationConfig keys.
+                        json_mode_enabled = False
+                        log(
+                            f"Gemini {model_id} rejected JSON generationConfig (HTTP 400); "
+                            "retrying without responseMimeType/responseJsonSchema."
+                        )
+                        continue
                     retryable = status in (500, 502, 503, 504) or status is None
                     if not retryable or attempt == attempts - 1:
                         break
@@ -3220,17 +3342,24 @@ def _generate_text(
             try:
                 return call_gemini(model_id, api_key, attempts=attempts)
             except _GeminiStageContractError as contract_error:
-                if response_schema is None or validator is None:
+                if validator is None or not (response_schema or json_output):
                     raise
                 rejected = contract_error.raw_output[:_PROVIDER_OUTPUT_REPAIR_MAX_CHARS]
+                required_keys = [
+                    str(key) for key in (response_schema or {}).get("required") or []
+                ]
+                required_line = (
+                    "Required keys: " + ", ".join(required_keys) + ".\n"
+                    if required_keys
+                    else "Return only one valid JSON object matching the supplied response schema.\n"
+                )
                 # Model output is treated only as data. The original prompt remains the
                 # authoritative evidence bundle; the repair request cannot add facts.
                 repair_prompt = (
-                    "REPAIR THE PREVIOUS LONG-FORM PACKAGE RESPONSE.\n"
+                    "REPAIR THE PREVIOUS LONG-FORM JSON RESPONSE.\n"
                     "Return only one valid JSON object matching the supplied response schema.\n"
-                    "Required keys: title (string), description (string), tags (array of strings), "
-                    "narration (string).\n"
-                    "The previous response failed validation. Fix JSON syntax, required fields, "
+                    + required_line
+                    + "The previous response failed validation. Fix JSON syntax, required fields, "
                     "narration word-count/integrity issues and incomplete sentence endings. "
                     "Preserve supported facts and attribution. Never add facts, dates, numbers, "
                     "quotes or names that are not supported by the original task and source bundle. "
@@ -3265,6 +3394,7 @@ def _generate_text(
                         f"({type(repair_error).__name__})."
                     ) from repair_error
 
+        contract_failed = False
         for api_key in list(_available_gemini_keys() or gemini_keys):
             try:
                 output = call_with_contract_repair(primary, api_key, GEMINI_MAX_ATTEMPTS)
@@ -3273,7 +3403,7 @@ def _generate_text(
                 gemini_errors.append(f"{primary}:invalid-output")
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
-                if status in (401, 403, 429):
+                if status in GEMINI_KEY_ROTATE_STATUSES:
                     _mark_gemini_key_unavailable(api_key, status)
                     gemini_errors.append(f"{primary}:HTTP {status}")
                     continue
@@ -3285,11 +3415,13 @@ def _generate_text(
                         f"Gemini primary {primary} failed the stage contract; "
                         "checking remaining models/providers."
                     )
+                    contract_failed = True
                 else:
                     gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
                     log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
-                if status not in (401, 403, 429):
+                if status not in GEMINI_KEY_ROTATE_STATUSES:
                     rotated = False
+                    fallback_contract_failed = False
                     for fallback_model in fallback_models:
                         try:
                             output = call_with_contract_repair(
@@ -3304,7 +3436,7 @@ def _generate_text(
                             fallback_status = getattr(
                                 getattr(fallback_error, "response", None), "status_code", None
                             )
-                            if fallback_status in (401, 403, 429):
+                            if fallback_status in GEMINI_KEY_ROTATE_STATUSES:
                                 _mark_gemini_key_unavailable(api_key, fallback_status)
                                 gemini_errors.append(f"{fallback_model}:HTTP {fallback_status}")
                                 rotated = True
@@ -3316,6 +3448,7 @@ def _generate_text(
                                 log(
                                     f"Gemini fallback {fallback_model} failed the stage contract; continuing."
                                 )
+                                fallback_contract_failed = True
                             else:
                                 gemini_errors.append(
                                     f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
@@ -3326,8 +3459,24 @@ def _generate_text(
                                 )
                     if rotated:
                         continue
+                    if contract_failed or fallback_contract_failed:
+                        # A formatting/contract miss is a model-output problem, not a
+                        # bad API key. Keep the remaining healthy keys for later stages.
+                        log(
+                            "Gemini contract failure did not exhaust the key pool; "
+                            "continuing to other configured providers."
+                        )
+                        break
         if gemini_errors:
-            log("Gemini key pool exhausted; continuing to Manus, OpenRouter, OpenCode and other configured providers.")
+            remaining_keys = len(_available_gemini_keys())
+            if remaining_keys:
+                log(
+                    "Gemini models did not return a usable completion; "
+                    f"{remaining_keys} healthy key(s) remain. "
+                    "Continuing to Manus, OpenRouter, OpenCode and other configured providers."
+                )
+            else:
+                log("Gemini key pool exhausted; continuing to Manus, OpenRouter, OpenCode and other configured providers.")
         return ""
 
     fallback_attempts = []
@@ -3551,11 +3700,28 @@ Return only the complete corrected narration.
             and not narration_integrity_issues(cleaned)
         )
 
+    def narration_repair_contract_issues(candidate):
+        cleaned = strip_video_brand_names(str(candidate or ""))
+        issues = []
+        count = narration_word_count(cleaned)
+        if not MIN_LONGFORM_WORDS <= count <= MAX_LONGFORM_WORDS:
+            issues.append(
+                f"narration word count {count} is outside "
+                f"{MIN_LONGFORM_WORDS}-{MAX_LONGFORM_WORDS}"
+            )
+        if VIDEO_BRAND_NAME_PATTERN.search(cleaned):
+            issues.append("narration contains channel branding")
+        integrity_names = _narration_integrity_issue_names(cleaned)
+        if integrity_names:
+            issues.append("narration integrity issues: " + ", ".join(integrity_names))
+        return issues
+
     revised = _generate_text(
         prompt,
         system,
         model,
         validator=valid_repair,
+        diagnoser=narration_repair_contract_issues,
         prefer_fallback=True,
         provider_order=SCRIPT_REVISION_PROVIDER_ORDER,
     )
@@ -3575,12 +3741,8 @@ Return only the complete corrected narration.
 
 def parse_model_json(raw):
     """Parse strict model JSON, then repair common LLM formatting errors without losing valid content."""
-    raw = str(raw or "").strip()
-    fence = chr(96) * 3
-    if raw.startswith(fence):
-        raw = raw.split("\n", 1)[-1]
-    if raw.rstrip().endswith(fence):
-        raw = raw.rstrip()[:-3].rstrip()
+    original = str(raw or "")
+    raw = _prepare_model_json_candidate(original)
 
     # Some models place literal line breaks/tabs inside JSON strings. Escape those
     # control characters while preserving valid JSON whitespace outside strings.
@@ -3612,14 +3774,29 @@ def parse_model_json(raw):
             from json_repair import repair_json
             data = repair_json(candidate, return_objects=True)
         except Exception as repair_error:
+            preview = _safe_output_preview(original)
+            log(
+                "JSON parse failed after wrapper extraction; "
+                f"preview={preview!r}; output length {len(original)} chars"
+            )
             raise RuntimeError(
                 f"Model response was invalid JSON and automatic repair failed "
                 f"(strict error at line {strict_error.lineno}, column {strict_error.colno})"
             ) from repair_error
         if not isinstance(data, dict):
+            preview = _safe_output_preview(original)
+            log(
+                "JSON parse failed after wrapper extraction; "
+                f"preview={preview!r}; output length {len(original)} chars"
+            )
             raise RuntimeError("Model response JSON repair did not produce an object")
         log("Repaired malformed JSON in the model response")
     if not isinstance(data, dict):
+        preview = _safe_output_preview(original)
+        log(
+            "JSON parse failed after wrapper extraction; "
+            f"preview={preview!r}; output length {len(original)} chars"
+        )
         raise RuntimeError("Model response must be a JSON object")
     return data
 
@@ -3750,21 +3927,44 @@ Narration:
 {narration_text}
 """
     def valid_scorecard(candidate):
-        data = parse_model_json(candidate)
+        try:
+            data = parse_model_json(candidate)
+            for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
+                value = float(data.get(key))
+                if not 1 <= value <= 10:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def scorecard_contract_issues(candidate):
+        try:
+            data = parse_model_json(candidate)
+        except Exception:
+            return [_json_parse_error_detail(candidate) or "JSON parse failed"]
+        if not isinstance(data, dict):
+            return ["JSON root is not an object"]
+        issues = []
         for key in (*ENGAGEMENT_DIMENSIONS, "overall"):
-            value = float(data.get(key))
+            try:
+                value = float(data.get(key))
+            except (TypeError, ValueError):
+                issues.append(f"missing or invalid {key} score")
+                continue
             if not 1 <= value <= 10:
-                return False
-        return True
+                issues.append(f"{key} score {value} is outside 1-10")
+        return issues
 
     raw = _generate_text(
         prompt,
         system,
         model,
         validator=valid_scorecard,
+        diagnoser=scorecard_contract_issues,
         prefer_fallback=True,
         provider_order=SCRIPT_REVIEW_PROVIDER_ORDER,
         response_schema=ENGAGEMENT_REVIEW_RESPONSE_SCHEMA,
+        json_output=True,
     )
     data = parse_model_json(raw)
     scores = {}
@@ -4703,6 +4903,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 validator=valid_package_candidate,
                 diagnoser=package_candidate_contract_issues,
                 response_schema=LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                json_output=True,
             )
     else:
         raw = _generate_text(
@@ -4712,6 +4913,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             validator=valid_package_candidate,
             diagnoser=package_candidate_contract_issues,
             response_schema=LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+            json_output=True,
         )
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))

@@ -28,6 +28,40 @@ class LLMJsonParsingTests(unittest.TestCase):
         self.assertIn("always listening", data["narration"])
         self.assertEqual(data["tags"], ["AI", "technology"])
 
+    def test_parse_model_json_extracts_fenced_payload_after_prose(self):
+        narration = ("Verified source detail supports this spoken sentence. " * 180).strip() + "."
+        payload = {
+            "title": "Verified technology story",
+            "description": "A sourced long-form report.",
+            "tags": ["technology", "news", "analysis"],
+            "narration": narration,
+        }
+        encoded = json.dumps(payload)
+        wrapped = (
+            "Here is the completed package after reviewing the source bundle.\n"
+            "```json\n"
+            + encoded
+            + "\n```\n"
+            "I kept every supported fact and closed the final sentence."
+        )
+        self.assertGreaterEqual(len(wrapped), 9000)
+        parsed = pipeline.parse_model_json(wrapped)
+        self.assertEqual(parsed["title"], payload["title"])
+        self.assertEqual(parsed["narration"], payload["narration"])
+        self.assertTrue(pipeline.valid_package_candidate(wrapped))
+
+    def test_json_parse_failure_logs_a_short_safe_preview(self):
+        raw = "Scorecard follows after this prose preamble. " + ("detail " * 40)
+        logs = []
+        with patch.object(pipeline, "log", side_effect=logs.append):
+            with self.assertRaises(RuntimeError):
+                pipeline.parse_model_json(raw)
+        joined = "\n".join(logs)
+        self.assertIn("JSON parse failed after wrapper extraction", joined)
+        self.assertIn("preview=", joined)
+        self.assertIn("output length", joined)
+        self.assertLessEqual(len(pipeline._safe_output_preview(raw)), 123)
+
 
 def _package_narration(word="verified", count=210):
     return " ".join([word] * count) + "."
@@ -61,7 +95,8 @@ class PackageContractDiagnosticsTests(unittest.TestCase):
         joined = "\n".join(logs)
         self.assertIn("JSON parse error at line", joined)
         self.assertIn(f"output length {len(raw)} chars", joined)
-        self.assertNotIn(raw, joined)
+        self.assertIn("preview=", joined)
+        self.assertNotIn("AIzaSySecretPreviewToken", joined)
 
     def test_missing_keys_are_named_in_the_contract_rejection(self):
         raw = json.dumps({
@@ -332,7 +367,11 @@ class LLMAuthenticationTests(unittest.TestCase):
             post.call_args.kwargs["json"]["systemInstruction"]["parts"][0]["text"],
             "system",
         )
-        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 11000)
+        self.assertEqual(
+            post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"],
+            pipeline.GEMINI_LONGFORM_MAX_OUTPUT_TOKENS,
+        )
+        self.assertGreaterEqual(pipeline.GEMINI_LONGFORM_MAX_OUTPUT_TOKENS, 8192)
         self.assertEqual(post.call_args.kwargs["timeout"], pipeline.GEMINI_REQUEST_TIMEOUT)
 
     def test_gemini_package_stage_requests_schema_constrained_json(self):
@@ -361,6 +400,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertTrue(pipeline.valid_package_candidate(output))
         generation = post.call_args.kwargs["json"]["generationConfig"]
         self.assertEqual(generation["responseMimeType"], "application/json")
+        self.assertGreaterEqual(generation["maxOutputTokens"], 8192)
         self.assertEqual(
             generation["responseJsonSchema"],
             pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
@@ -422,7 +462,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(post.call_args_list[1].args[0], post.call_args_list[0].args[0])
         retry_prompt = post.call_args_list[1].kwargs["json"]["contents"][0]["parts"][0]["text"]
-        self.assertIn("REPAIR THE PREVIOUS LONG-FORM PACKAGE RESPONSE", retry_prompt)
+        self.assertIn("REPAIR THE PREVIOUS LONG-FORM JSON RESPONSE", retry_prompt)
         self.assertIn("ORIGINAL TASK AND SOURCE EVIDENCE", retry_prompt)
         self.assertIn("REJECTED RESPONSE", retry_prompt)
         self.assertIn("incomplete sentence endings", retry_prompt)
@@ -982,6 +1022,88 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(post.call_count, 2)
         sleep.assert_not_called()
         manus.assert_called_once()
+
+    def test_contract_error_does_not_evict_healthy_gemini_keys(self):
+        values = {
+            "GEMINI_API_KEYS": "healthy-key-one,healthy-key-two,healthy-key-three",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        invalid = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": "This is not valid JSON."}]},
+                    "finishReason": "STOP",
+                }]
+            },
+        )
+        pipeline._reset_gemini_key_pool_state()
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=invalid) as post:
+                with patch.object(pipeline, "_generate_with_configured_fallbacks", return_value="fallback package"):
+                    output = pipeline._generate_text(
+                        "prompt",
+                        "system",
+                        "unused",
+                        validator=pipeline.valid_package_candidate,
+                        diagnoser=pipeline.package_candidate_contract_issues,
+                        response_schema=pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                    )
+            self.assertEqual(output, "fallback package")
+            used_keys = [call.kwargs["headers"]["x-goog-api-key"] for call in post.call_args_list]
+            self.assertTrue(used_keys)
+            self.assertEqual(set(used_keys), {"healthy-key-one"})
+            self.assertEqual(
+                pipeline._available_gemini_keys(),
+                ["healthy-key-one", "healthy-key-two", "healthy-key-three"],
+            )
+            pipeline._mark_gemini_key_unavailable("healthy-key-two", "contract")
+            self.assertEqual(
+                pipeline._available_gemini_keys(),
+                ["healthy-key-one", "healthy-key-two", "healthy-key-three"],
+            )
+
+    def test_gemini_json_stage_retries_without_mime_type_after_http_400(self):
+        values = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        rejected = pipeline.requests.Response()
+        rejected.status_code = 400
+        package_text = json.dumps(_valid_package_payload())
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": package_text}]}}]},
+        )
+        posted_configs = []
+
+        def capture_post(*args, **kwargs):
+            posted_configs.append(dict(kwargs["json"]["generationConfig"]))
+            if len(posted_configs) == 1:
+                return rejected
+            return success
+
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=capture_post):
+                output = pipeline._generate_text(
+                    "package prompt",
+                    "package system",
+                    "unused-model",
+                    validator=pipeline.valid_package_candidate,
+                    diagnoser=pipeline.package_candidate_contract_issues,
+                    response_schema=pipeline.LONGFORM_PACKAGE_RESPONSE_SCHEMA,
+                    json_output=True,
+                )
+        self.assertTrue(pipeline.valid_package_candidate(output))
+        self.assertEqual(posted_configs[0]["responseMimeType"], "application/json")
+        self.assertNotIn("responseMimeType", posted_configs[1])
+        self.assertGreaterEqual(posted_configs[0]["maxOutputTokens"], 8192)
 
     def test_gemini_outage_falls_back_to_freellmapi_before_anthropic(self):
         values = {

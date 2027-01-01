@@ -2639,10 +2639,20 @@ def _available_gemini_keys():
 
 def _mark_gemini_key_unavailable(api_key, status):
     global _GEMINI_KEY_CURSOR
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        status_code = None
+    if status_code not in {401, 403, 429}:
+        log(
+            "Gemini visual key slot kept available after a non-quota error "
+            f"(HTTP {status or 'none'})."
+        )
+        return
     _GEMINI_BLOCKED_KEY_FINGERPRINTS.add(_gemini_key_fingerprint(api_key))
     _GEMINI_KEY_CURSOR += 1
     log(
-        f"Gemini visual key slot unavailable (HTTP {status}); "
+        f"Gemini visual key slot unavailable (HTTP {status_code}); "
         f"{len(_available_gemini_keys())}/{len(_gemini_api_keys())} configured key(s) remain."
     )
 
@@ -2685,16 +2695,49 @@ def _scene_visual_sample_frames(path: Path, fractions=(0.18, 0.5, 0.82)) -> list
 
 def _parse_visual_match_json(value: str) -> dict:
     """Parse and validate the complete visual-verdict contract before it can pass."""
-    raw = str(value or "").strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+    raw = str(value or "")
+    if raw.startswith("\ufeff"):
+        raw = raw[1:]
+    raw = raw.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.I)
+    if fence:
+        raw = fence.group(1).strip()
+    elif raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I).strip()
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, flags=re.S)
-        if not match:
-            raise RuntimeError("Gemini visual verifier returned no JSON match result.")
-        parsed = json.loads(match.group(0))
+        start = raw.find("{")
+        parsed = None
+        if start >= 0:
+            in_string = False
+            escaped = False
+            depth = 0
+            for index in range(start, len(raw)):
+                char = raw[index]
+                if in_string:
+                    if escaped:
+                        escaped = False
+                    elif char == "\\":
+                        escaped = True
+                    elif char == '"':
+                        in_string = False
+                    continue
+                if char == '"':
+                    in_string = True
+                elif char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                    if depth == 0:
+                        parsed = json.loads(raw[start:index + 1])
+                        break
+        if parsed is None:
+            preview = re.sub(r"\s+", " ", raw)[:120]
+            raise RuntimeError(
+                "Gemini visual verifier returned no JSON match result; "
+                f"preview={preview!r}."
+            )
     if not isinstance(parsed, dict):
         raise RuntimeError("Gemini visual verifier returned an invalid result object; a JSON object is required.")
 
