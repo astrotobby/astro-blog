@@ -19,6 +19,7 @@ from manus_pool import (
     MAX_MANUS_PROMPT_CHARS,
     PROFILE,
     compact_manus_prompt,
+    select_relevant_source_excerpt,
 )
 
 
@@ -414,6 +415,27 @@ class ManusStructuredOutputRecoveryTests(unittest.TestCase):
 
 
 class ManusAccountTests(unittest.TestCase):
+    def test_source_excerpt_selects_core_details_from_later_in_article(self):
+        article = (
+            "The company has operated in the region for more than two decades. "
+            "Its earlier product line was expanded several times after the first factory opened. "
+            "The Riverton council voted 7-2 to approve a 500-unit battery plant on January 8, "
+            "with construction scheduled to begin in March and 450 permanent jobs planned. "
+            "The permit also requires quarterly environmental reporting and a public review "
+            "after the first year of operation. "
+            + ("General corporate background with no connection to the plant. " * 12)
+        )
+        excerpt = select_relevant_source_excerpt(
+            article,
+            "Riverton Council Approves 500-Unit Battery Plant",
+            "Council approves battery plant",
+            max_chars=280,
+        )
+        self.assertIn("Riverton council voted 7-2", excerpt)
+        self.assertIn("500-unit battery plant", excerpt)
+        self.assertNotIn("operated in the region for more than two decades", excerpt)
+        self.assertLessEqual(len(excerpt), 280)
+
     def test_create_task_always_uses_lite_private_no_connector_mode(self):
         result = sample_results()[1]
         session = FakeSession(1, result=result)
