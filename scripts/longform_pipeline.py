@@ -5230,7 +5230,7 @@ def add_coverr_attribution(package, stock_sources):
             }
         )
 
-    credit_prefix = "\\n\\n".join(credit_blocks)
+    credit_prefix = "\n\n".join(credit_blocks)
     credit_prefix_size = _youtube_description_length(credit_prefix)
     credit_separator = 2 if credit_prefix else 0
     attribution_budget = YOUTUBE_DESCRIPTION_LIMIT - credit_prefix_size - credit_separator
@@ -5262,7 +5262,7 @@ def add_coverr_attribution(package, stock_sources):
         parts.append(credit_prefix)
     if attribution:
         parts.append(attribution)
-    description = "\\n\\n".join(part for part in parts if part).strip()
+    description = "\n\n".join(part for part in parts if part).strip()
 
     description = _strip_youtube_hashtags(description)
     if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
