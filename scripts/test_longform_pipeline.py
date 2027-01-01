@@ -235,6 +235,9 @@ class PackageContractDiagnosticsTests(unittest.TestCase):
 
 
 class LLMAuthenticationTests(unittest.TestCase):
+    def setUp(self):
+        pipeline._reset_gemini_key_pool_state()
+
     def test_invalid_gemini_output_falls_through_to_another_script_provider(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
@@ -931,6 +934,55 @@ class LLMAuthenticationTests(unittest.TestCase):
         manus.assert_called_once_with("prompt", "system", "unused-model", purpose="gemini-unconfigured")
         opencode.assert_not_called()
 
+    def test_gemini_api_keys_pool_rotates_on_429_without_logging_secrets(self):
+        values = {
+            "GEMINI_API_KEYS": "pool-key-one, pool-key-two\npool-key-three",
+            "GEMINI_API_KEY": "legacy-alias-key",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+            "GEMINI_FALLBACK_MODELS": "",
+        }
+        rate_limited = pipeline.requests.Response()
+        rate_limited.status_code = 429
+        success = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"candidates": [{"content": {"parts": [{"text": "rotated pool text"}]}}]},
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", side_effect=[rate_limited, success]) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    with patch.object(pipeline, "log") as logged:
+                        output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "rotated pool text")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0].kwargs["headers"]["x-goog-api-key"], "pool-key-one")
+        self.assertEqual(post.call_args_list[1].kwargs["headers"]["x-goog-api-key"], "pool-key-two")
+        sleep.assert_not_called()
+        logged_text = " ".join(str(call.args[0]) for call in logged.call_args_list)
+        for secret in ("pool-key-one", "pool-key-two", "pool-key-three", "legacy-alias-key"):
+            self.assertNotIn(secret, logged_text)
+
+    def test_exhausted_gemini_pool_fails_over_to_manus_without_stalling(self):
+        values = {
+            "GEMINI_API_KEYS": "dead-key-a,dead-key-b",
+            "ALLOW_GEMINI_API": "true",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
+            "GEMINI_FALLBACK_MODEL": "",
+        }
+        unauthorized = pipeline.requests.Response()
+        unauthorized.status_code = 401
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=unauthorized) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    with patch.object(pipeline, "_generate_with_manus_fallback", return_value="Manus after Gemini pool") as manus:
+                        output = pipeline._generate_text("prompt", "system", "unused-model")
+        self.assertEqual(output, "Manus after Gemini pool")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_not_called()
+        manus.assert_called_once()
+
     def test_gemini_outage_falls_back_to_freellmapi_before_anthropic(self):
         values = {
             "GEMINI_API_KEY": "test-gemini-key",
@@ -1018,7 +1070,7 @@ class LLMAuthenticationTests(unittest.TestCase):
         self.assertEqual(post.call_count, 2)
         sleep.assert_called_once_with(17.0)
 
-    def test_freellmapi_uses_longer_bounded_backoff_for_429_without_retry_after(self):
+    def test_freellmapi_uses_short_bounded_backoff_for_429_without_retry_after(self):
         values = {
             "FREELLMAPI_API_KEY": "test-local-profile-key",
             "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
@@ -1033,16 +1085,60 @@ class LLMAuthenticationTests(unittest.TestCase):
         )
         success = SimpleNamespace(
             raise_for_status=lambda: None,
-            json=lambda: {"choices": [{"message": {"content": "Recovered on fourth request"}}]},
+            json=lambda: {"choices": [{"message": {"content": "Recovered on second request"}}]},
             headers={"X-Routed-Via": "aihorde/Qwen3-8B"},
         )
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
-            with patch.object(pipeline.requests, "post", side_effect=[rate_limited] * 3 + [success]) as post:
+            with patch.object(pipeline.requests, "post", side_effect=[rate_limited, success]) as post:
                 with patch.object(pipeline.time_module, "sleep") as sleep:
                     output = pipeline._generate_with_freellmapi("review prompt", "system")
-        self.assertEqual(output, "Recovered on fourth request")
-        self.assertEqual(post.call_count, 4)
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [15.0, 30.0, 60.0])
+        self.assertEqual(output, "Recovered on second request")
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [8.0])
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 20.0)
+
+    def test_freellmapi_caps_retry_after_and_fails_fast_after_one_429_retry(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen3-8B",
+            "FREELLMAPI_MAX_ATTEMPTS": "4",
+            "FREELLMAPI_RETRY_MAX_DELAY_SECONDS": "300",
+        }
+        rate_limited = pipeline.requests.Response()
+        rate_limited.status_code = 429
+        rate_limited.headers["Retry-After"] = "300"
+        rate_limited.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=rate_limited)
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=rate_limited) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("review prompt", "system")
+        self.assertEqual(output, "")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(20.0)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 20.0)
+
+    def test_freellmapi_does_not_retry_permanent_404(self):
+        values = {
+            "FREELLMAPI_API_KEY": "test-local-profile-key",
+            "FREELLMAPI_BASE_URL": "http://127.0.0.1:3001/v1",
+            "FREELLMAPI_MODEL": "koboldcpp/Qwen4-35B-A3B",
+            "FREELLMAPI_MAX_ATTEMPTS": "4",
+        }
+        missing = pipeline.requests.Response()
+        missing.status_code = 404
+        missing.raise_for_status = lambda: (_ for _ in ()).throw(
+            pipeline.requests.HTTPError(response=missing)
+        )
+        with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
+            with patch.object(pipeline.requests, "post", return_value=missing) as post:
+                with patch.object(pipeline.time_module, "sleep") as sleep:
+                    output = pipeline._generate_with_freellmapi("prompt", "system")
+        self.assertEqual(output, "")
+        post.assert_called_once()
+        sleep.assert_not_called()
 
     def test_freellmapi_does_not_retry_permanent_401(self):
         values = {
@@ -3279,6 +3375,9 @@ class VisualManifestGateTests(unittest.TestCase):
 
 
 class LLMGatewayFallbackTests(unittest.TestCase):
+    def setUp(self):
+        pipeline._reset_gemini_key_pool_state()
+
     def test_xkiro_uses_only_models_marked_free_by_live_catalogue(self):
         values = {
             "XKIRO_API_KEY": "fake-xkiro-key",

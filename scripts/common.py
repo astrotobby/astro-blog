@@ -176,6 +176,22 @@ def env(key: str, default: str = "") -> str:
     return os.environ.get(key, default).strip()
 
 
+def parse_gemini_api_keys(*raw_values) -> list[str]:
+    """Parse unique Gemini keys from comma/newline/semicolon-separated values.
+
+    Callers must never log the returned secrets. Empty fragments are ignored.
+    """
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        for part in re.split(r"[,;\n\r]+", str(raw or "")):
+            key = part.strip().strip('"').strip("'")
+            if key and key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return keys
+
+
 def load_dotenv() -> None:
     """Tiny .env loader so local runs work without extra deps."""
     p = ROOT / ".env"

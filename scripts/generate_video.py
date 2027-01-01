@@ -40,7 +40,7 @@ from pathlib import Path
 
 import requests
 
-from common import OUT, ROOT, STATE, env, load_config, log, read_json, write_json
+from common import OUT, ROOT, STATE, env, load_config, log, parse_gemini_api_keys, read_json, write_json
 from editorial_pacing import sentence_aware_word_slices
 
 
@@ -91,6 +91,18 @@ COVERR_MIN_FRESH_CACHE_CANDIDATES = 1
 COVERR_MAX_LIVE_SEARCHES_PER_SCENE = 3
 FOOTAGE_MIN_UNIQUE_CANDIDATES = 3
 FOOTAGE_MAX_ALTERNATE_ATTEMPTS = 4
+# Local pre-ranking lets Gemini Vision inspect only the top surviving clips.
+GEMINI_VISUAL_MAX_VERIFIES_PER_SCENE = 2
+GEMINI_VISUAL_MAX_ALTERNATE_VERIFIES = 1
+GEMINI_KEY_ALIASES = (
+    "GEMINI_API_KEYS",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_API_KEY",
+    "GEMINI_KEY",
+)
+_GEMINI_BLOCKED_KEY_FINGERPRINTS: set[str] = set()
+_GEMINI_KEY_CURSOR = 0
 # Coverr Demo keys are limited to 50 API requests/hour. Keep a safety margin for
 # shared/other workflow activity and let cached candidates serve later scenes.
 COVERR_MAX_REQUESTS_PER_KEY_PER_RUN = 45
@@ -919,6 +931,9 @@ def _pexels_video_search(query, target_w, target_h):
                 "creator": creator,
                 "source_url": video.get("url") or "https://www.pexels.com/",
                 "query": query,
+                "duration": video.get("duration") or 0,
+                "width": file_info["width"],
+                "height": file_info["height"],
             })
         ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
         _cache_put("pexels", query, target_w, target_h, ranked)
@@ -1231,6 +1246,10 @@ def _pixabay_video_search(query, target_w, target_h):
                 "creator": hit.get("user") or "Pixabay contributor",
                 "source_url": hit.get("pageURL") or "https://pixabay.com/",
                 "query": query,
+                "tags": hit.get("tags") or "",
+                "duration": hit.get("duration") or 0,
+                "width": file_info["width"],
+                "height": file_info["height"],
             })
         ranked = sorted(candidates, key=lambda item: item["score"], reverse=True)
         _cache_put("pixabay", query, target_w, target_h, ranked)
@@ -1351,6 +1370,23 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     destination = Path(destination) if destination is not None else OUT / f"scene_{index:02d}_{variant}.mp4"
     destination.unlink(missing_ok=True)
     deadline = time.monotonic() + FOOTAGE_SCENE_BUDGET_SECONDS
+    visual_verify_budget = {
+        "primary": GEMINI_VISUAL_MAX_VERIFIES_PER_SCENE,
+        "alternate": GEMINI_VISUAL_MAX_ALTERNATE_VERIFIES,
+    }
+
+    def _scene_visual_verify(path, query_text, kind="primary"):
+        if _scene_visual_match_required():
+            if visual_verify_budget[kind] <= 0:
+                return {
+                    "passed": False,
+                    "status": "budget_exhausted",
+                    "score": 0.0,
+                    "observed_subject": "",
+                    "reason": "scene visual-verify budget exhausted",
+                }
+            visual_verify_budget[kind] -= 1
+        return _verify_scene_visual_match(path, meta, query_text, context_title)
     # Reserve time for five distinct keyless Commons rescue searches. The
     # expanded total scene budget keeps the stock-search window bounded.
     commons_search_slots = 5
@@ -1462,8 +1498,12 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                 previous_score = 0.0
             if previous is None or candidate_score > previous_score:
                 unique_candidates[candidate_id] = candidate
-        candidates = list(unique_candidates.values())
-        candidates.sort(key=lambda item: item.get("score") or 0, reverse=True)
+        candidates = _prerank_broll_candidates(
+            list(unique_candidates.values()),
+            query,
+            recent_ids=recent_ids,
+            used_creators=used_creators,
+        )
         # Never let a prolific but broken provider occupy all eight download
         # attempts. Interleave providers while retaining each provider's ranking.
         candidates = _interleave_video_candidates(candidates)
@@ -1509,7 +1549,14 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                         used_clips.add(clip_id)
                         destination.unlink(missing_ok=True)
                         continue
-                visual_match = _verify_scene_visual_match(destination, meta, query, context_title)
+                visual_match = _scene_visual_verify(destination, query)
+                if visual_match.get("status") == "budget_exhausted":
+                    log(
+                        f"scene {index} [{variant}] stopped Gemini Vision after "
+                        f"{GEMINI_VISUAL_MAX_VERIFIES_PER_SCENE} locally pre-ranked candidate(s)"
+                    )
+                    destination.unlink(missing_ok=True)
+                    break
                 if not visual_match.get("passed"):
                     log(
                         f"scene {index} [{variant}] rejected footage {clip_id}: "
@@ -1568,9 +1615,12 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                                 )
                                 alt_destination.unlink(missing_ok=True)
                                 continue
-                        alt_visual_match = _verify_scene_visual_match(
-                            alt_destination, meta, query, context_title
+                        alt_visual_match = _scene_visual_verify(
+                            alt_destination, query, kind="alternate"
                         )
+                        if alt_visual_match.get("status") == "budget_exhausted":
+                            alt_destination.unlink(missing_ok=True)
+                            break
                         if not alt_visual_match.get("passed"):
                             log(
                                 f"alternate footage {alt['id']} rejected: visual subject mismatch "
@@ -1608,9 +1658,14 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     for commons_query in commons_queries:
         if deadline - time.monotonic() < WIKIMEDIA_COMMONS_SEARCH_TIMEOUT_SECONDS + 1:
             break
-        commons_candidates = _wikimedia_commons_video_search(
-            commons_query, target_w, target_h,
-            excluded_ids=used_clips | recent_ids,
+        commons_candidates = _prerank_broll_candidates(
+            _wikimedia_commons_video_search(
+                commons_query, target_w, target_h,
+                excluded_ids=used_clips | recent_ids,
+            ),
+            commons_query,
+            recent_ids=recent_ids,
+            used_creators=used_creators,
         )
         for candidate in commons_candidates[:FOOTAGE_MAX_DOWNLOAD_ATTEMPTS]:
             clip_id = str(candidate.get("id") or "").strip()
@@ -1644,9 +1699,10 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                     destination.unlink(missing_ok=True)
                     continue
 
-            visual_match = _verify_scene_visual_match(
-                destination, meta, commons_query, context_title
-            )
+            visual_match = _scene_visual_verify(destination, commons_query)
+            if visual_match.get("status") == "budget_exhausted":
+                destination.unlink(missing_ok=True)
+                break
             if not visual_match.get("passed"):
                 log(
                     f"scene {index} [{variant}] rejected Commons footage {clip_id}: "
@@ -1693,8 +1749,13 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     for nasa_query in nasa_queries[:4]:
         if deadline - time.monotonic() < NASA_SEARCH_TIMEOUT_SECONDS + 1:
             break
-        nasa_candidates = _nasa_video_search(
-            nasa_query, target_w, target_h, excluded_ids=used_clips | recent_ids
+        nasa_candidates = _prerank_broll_candidates(
+            _nasa_video_search(
+                nasa_query, target_w, target_h, excluded_ids=used_clips | recent_ids
+            ),
+            nasa_query,
+            recent_ids=recent_ids,
+            used_creators=used_creators,
         )
         for candidate in nasa_candidates[:FOOTAGE_MAX_DOWNLOAD_ATTEMPTS]:
             clip_id = str(candidate.get("id") or "").strip()
@@ -1732,7 +1793,10 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
                     used_clips.add(clip_id)
                     destination.unlink(missing_ok=True)
                     continue
-            visual_match = _verify_scene_visual_match(destination, meta, nasa_query, context_title)
+            visual_match = _scene_visual_verify(destination, nasa_query)
+            if visual_match.get("status") == "budget_exhausted":
+                destination.unlink(missing_ok=True)
+                break
             if not visual_match.get("passed"):
                 log(
                     f"scene {index} [{variant}] rejected NASA footage {clip_id}: "
@@ -2499,6 +2563,90 @@ def _candidate_matches_footage_query(candidate, query):
     return bool(terms & set(re.findall(r"[a-z0-9]+", blob)))
 
 
+def _local_broll_prerank_score(candidate, query, recent_ids=None, used_creators=None):
+    """Score a B-roll candidate from metadata before any Gemini Vision call."""
+    candidate = candidate or {}
+    try:
+        base = float(candidate.get("score") or 0.0)
+    except (TypeError, ValueError):
+        base = 0.0
+    terms = _footage_query_terms(query)
+    blob = " ".join(
+        str(candidate.get(key) or "")
+        for key in ("title", "description", "tags", "query")
+    ).casefold()
+    tokens = set(re.findall(r"[a-z0-9]+", blob))
+    overlap = (len(terms & tokens) / max(1, len(terms))) if terms else 0.0
+    try:
+        duration = float(candidate.get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration >= 8.0:
+        duration_score = 0.12
+    elif duration >= 4.0:
+        duration_score = 0.06
+    elif duration and duration < 3.0:
+        duration_score = -0.15
+    else:
+        duration_score = 0.0
+    freshness = 0.0
+    clip_id = str(candidate.get("id") or "")
+    if clip_id and clip_id not in {str(value) for value in (recent_ids or set())}:
+        freshness += 0.08
+    creator = candidate.get("creator")
+    if creator and creator not in (used_creators or set()):
+        freshness += 0.05
+    return base + (overlap * 0.45) + duration_score + freshness
+
+
+def _prerank_broll_candidates(candidates, query, recent_ids=None, used_creators=None):
+    """Locally re-rank candidates by metadata, aspect, duration and freshness."""
+    ranked = []
+    for candidate in candidates or []:
+        item = dict(candidate)
+        item["score"] = _local_broll_prerank_score(
+            item, query, recent_ids=recent_ids, used_creators=used_creators
+        )
+        ranked.append(item)
+    ranked.sort(key=lambda item: item.get("score") or 0, reverse=True)
+    return ranked
+
+
+def _gemini_key_fingerprint(api_key):
+    return hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
+
+
+def _reset_gemini_key_pool_state():
+    global _GEMINI_KEY_CURSOR
+    _GEMINI_BLOCKED_KEY_FINGERPRINTS.clear()
+    _GEMINI_KEY_CURSOR = 0
+
+
+def _gemini_api_keys():
+    return parse_gemini_api_keys(*(env(name) for name in GEMINI_KEY_ALIASES))
+
+
+def _available_gemini_keys():
+    keys = [
+        api_key for api_key in _gemini_api_keys()
+        if _gemini_key_fingerprint(api_key) not in _GEMINI_BLOCKED_KEY_FINGERPRINTS
+    ]
+    if not keys:
+        return []
+    start = _GEMINI_KEY_CURSOR % len(keys)
+    return keys[start:] + keys[:start]
+
+
+def _mark_gemini_key_unavailable(api_key, status):
+    global _GEMINI_KEY_CURSOR
+    _GEMINI_BLOCKED_KEY_FINGERPRINTS.add(_gemini_key_fingerprint(api_key))
+    _GEMINI_KEY_CURSOR += 1
+    log(
+        f"Gemini visual key slot unavailable (HTTP {status}); "
+        f"{len(_available_gemini_keys())}/{len(_gemini_api_keys())} configured key(s) remain."
+    )
+
+
 def _scene_visual_match_required() -> bool:
     return str(env("AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH") or "").strip().lower() in {
         "1", "true", "yes", "on"
@@ -2621,12 +2769,18 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
     JSON mode alone is only a formatting hint. Use a response schema, then validate
     the returned fields locally as well. Malformed/empty/incorrectly typed successful
     responses are treated like a failed model attempt and routed to the configured
-    fallback model. No unverified footage is ever accepted.
+    fallback model. No unverified footage is ever accepted. A 401/429 rotates to the
+    next configured Gemini key without logging the secret.
     """
     try:
         attempts = max(1, int(env("GEMINI_VISUAL_MATCH_ATTEMPTS") or "3"))
     except ValueError:
         attempts = 3
+    key_pool = _available_gemini_keys() or ([api_key] if api_key else [])
+    if not key_pool:
+        raise RuntimeError(
+            "Scene-to-visual verification is required, but no Gemini API key is configured."
+        )
     response_schema = {
         "type": "OBJECT",
         "properties": {
@@ -2659,97 +2813,119 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
         },
     }
     last_error: Exception | None = None
-    for model in _scene_visual_match_models(primary):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        # Current Google AI Studio authorization keys use the AQ. format.
-        # Send the credential in the documented API-key header rather than the
-        # URL query string so AQ keys follow the same transport as text generation
-        # and the secret never appears in request URLs or proxy access logs.
+    for current_key in list(key_pool):
         headers = {
-            "x-goog-api-key": api_key,
+            "x-goog-api-key": current_key,
             "Content-Type": "application/json",
         }
-        for attempt in range(attempts):
-            try:
-                _wait_for_gemini_visual_request_slot()
-                response = requests.post(
-                    url,
-                    headers=headers,
-                    json=body,
-                    timeout=45,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise RuntimeError("Gemini visual verifier returned a non-object API response.")
-                candidates = payload.get("candidates")
-                if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
-                    feedback = payload.get("promptFeedback") if isinstance(payload.get("promptFeedback"), dict) else {}
-                    block_reason = str(feedback.get("blockReason") or "").strip()
-                    detail = f" (prompt blocked: {block_reason})" if block_reason else ""
-                    raise RuntimeError("Gemini visual verifier returned no candidate verdict" + detail + ".")
-                content = candidates[0].get("content")
-                response_parts = content.get("parts") if isinstance(content, dict) else None
-                if not isinstance(response_parts, list):
-                    raise RuntimeError("Gemini visual verifier returned no text parts in its candidate.")
-                response_text = "\n".join(
-                    str(item.get("text") or "")
-                    for item in response_parts
-                    if isinstance(item, dict) and item.get("text")
-                )
-                if not response_text.strip():
-                    finish_reason = str(candidates[0].get("finishReason") or "no text").strip()
-                    raise RuntimeError(f"Gemini visual verifier returned an empty verdict ({finish_reason}).")
-                return _parse_visual_match_json(response_text), model
-            except requests.RequestException as exc:
-                last_error = exc
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                transient = status in _VISUAL_MATCH_TRANSIENT_STATUSES or (
-                    status is None and isinstance(exc, (requests.ConnectionError, requests.Timeout))
-                )
-                if not transient:
-                    raise
-                if attempt < attempts - 1:
-                    retry_after = getattr(
-                        getattr(exc, "response", None), "headers", {}
-                    ).get("Retry-After")
-                    delay = None
-                    if retry_after:
-                        try:
-                            delay = float(retry_after)
-                        except (TypeError, ValueError):
-                            try:
-                                retry_at = parsedate_to_datetime(str(retry_after))
-                                if retry_at.tzinfo is None:
-                                    retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
-                                delay = (
-                                    retry_at.astimezone(dt.timezone.utc)
-                                    - dt.datetime.now(dt.timezone.utc)
-                                ).total_seconds()
-                            except (TypeError, ValueError, OverflowError):
-                                delay = None
-                    # Respect Gemini's server-provided backoff up to a bounded
-                    # ceiling; otherwise use short exponential retry spacing.
-                    if delay is None:
-                        delay = min(30.0, 2.0 * (2 ** attempt))
-                    delay = min(60.0, max(1.0, delay))
-                    log(
-                        f"Gemini visual verifier {model} temporarily unavailable "
-                        f"(HTTP {status or type(exc).__name__}); retry {attempt + 1}/{attempts - 1} "
-                        f"in {delay:.0f}s"
+        rotate_key = False
+        for model in _scene_visual_match_models(primary):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            # Current Google AI Studio authorization keys use the AQ. format.
+            # Send the credential in the documented API-key header rather than the
+            # URL query string so AQ keys follow the same transport as text generation
+            # and the secret never appears in request URLs or proxy access logs.
+            for attempt in range(attempts):
+                try:
+                    _wait_for_gemini_visual_request_slot()
+                    response = requests.post(
+                        url,
+                        headers=headers,
+                        json=body,
+                        timeout=45,
                     )
-                    time.sleep(delay)
-            except (ValueError, TypeError, RuntimeError) as exc:
-                # A 200 response can still contain an empty candidate, a JSON list,
-                # or wrong field types. Do not abort before trying the next model.
-                last_error = exc
-                log(
-                    f"Gemini visual verifier {model} returned an invalid structured verdict "
-                    f"({type(exc).__name__}); trying the next configured model."
-                )
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        raise RuntimeError("Gemini visual verifier returned a non-object API response.")
+                    candidates = payload.get("candidates")
+                    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+                        feedback = payload.get("promptFeedback") if isinstance(payload.get("promptFeedback"), dict) else {}
+                        block_reason = str(feedback.get("blockReason") or "").strip()
+                        detail = f" (prompt blocked: {block_reason})" if block_reason else ""
+                        raise RuntimeError("Gemini visual verifier returned no candidate verdict" + detail + ".")
+                    content = candidates[0].get("content")
+                    response_parts = content.get("parts") if isinstance(content, dict) else None
+                    if not isinstance(response_parts, list):
+                        raise RuntimeError("Gemini visual verifier returned no text parts in its candidate.")
+                    response_text = "\n".join(
+                        str(item.get("text") or "")
+                        for item in response_parts
+                        if isinstance(item, dict) and item.get("text")
+                    )
+                    if not response_text.strip():
+                        finish_reason = str(candidates[0].get("finishReason") or "no text").strip()
+                        raise RuntimeError(f"Gemini visual verifier returned an empty verdict ({finish_reason}).")
+                    return _parse_visual_match_json(response_text), model
+                except requests.RequestException as exc:
+                    last_error = exc
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    remaining_keys = [
+                        key for key in _available_gemini_keys()
+                        if _gemini_key_fingerprint(key) != _gemini_key_fingerprint(current_key)
+                    ]
+                    if status in {401, 403, 429} and remaining_keys:
+                        _mark_gemini_key_unavailable(current_key, status)
+                        rotate_key = True
+                        break
+                    if status in {401, 403}:
+                        raise
+                    transient = status in _VISUAL_MATCH_TRANSIENT_STATUSES or (
+                        status is None and isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                    )
+                    if not transient:
+                        raise
+                    if attempt < attempts - 1:
+                        retry_after = getattr(
+                            getattr(exc, "response", None), "headers", {}
+                        ).get("Retry-After")
+                        delay = None
+                        if retry_after:
+                            try:
+                                delay = float(retry_after)
+                            except (TypeError, ValueError):
+                                try:
+                                    retry_at = parsedate_to_datetime(str(retry_after))
+                                    if retry_at.tzinfo is None:
+                                        retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
+                                    delay = (
+                                        retry_at.astimezone(dt.timezone.utc)
+                                        - dt.datetime.now(dt.timezone.utc)
+                                    ).total_seconds()
+                                except (TypeError, ValueError, OverflowError):
+                                    delay = None
+                        # Respect Gemini's server-provided backoff up to a bounded
+                        # ceiling; otherwise use short exponential retry spacing.
+                        if delay is None:
+                            delay = min(30.0, 2.0 * (2 ** attempt))
+                        delay = min(60.0, max(1.0, delay))
+                        log(
+                            f"Gemini visual verifier {model} temporarily unavailable "
+                            f"(HTTP {status or type(exc).__name__}); retry {attempt + 1}/{attempts - 1} "
+                            f"in {delay:.0f}s"
+                        )
+                        time.sleep(delay)
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    # A 200 response can still contain an empty candidate, a JSON list,
+                    # or wrong field types. Do not abort before trying the next model.
+                    last_error = exc
+                    log(
+                        f"Gemini visual verifier {model} returned an invalid structured verdict "
+                        f"({type(exc).__name__}); trying the next configured model."
+                    )
+                    break
+            else:
+                log(f"Gemini visual verifier {model} stayed unavailable after {attempts} attempt(s)")
+            if rotate_key:
                 break
-        else:
-            log(f"Gemini visual verifier {model} stayed unavailable after {attempts} attempt(s)")
+        if rotate_key:
+            continue
+        if last_error is None:
+            raise RuntimeError("No Gemini visual-verification model was configured.")
+        raise RuntimeError(
+            "All configured Gemini visual-verification models failed to return a valid verdict: "
+            f"{type(last_error).__name__}: {str(last_error)[:240]}"
+        ) from last_error
     if last_error is None:
         raise RuntimeError("No Gemini visual-verification model was configured.")
     raise RuntimeError(
@@ -2771,7 +2947,8 @@ def _verify_scene_visual_match(
     """
     if not _scene_visual_match_required():
         return {"passed": True, "status": "not_required"}
-    api_key = str(env("GEMINI_API_KEY") or "").strip()
+    api_keys = _available_gemini_keys()
+    api_key = api_keys[0] if api_keys else ""
     if not api_key:
         raise RuntimeError(
             "Scene-to-visual verification is required, but GEMINI_API_KEY is not configured."
@@ -5836,7 +6013,38 @@ def _with_attribution(platform, sources):
             if has_video else "Changes: cropped, resized and animated for this video."
         )
         attribution = attribution_label + "\n" + "\n".join(lines) + "\n" + changes
-        output["yt_desc"] = (description + "\n\n" + attribution).strip()
+        combined = (description + "\n\n" + attribution).strip()
+        combined = re.sub(r"(?<!\w)#[A-Za-z0-9_]+", "", combined)
+        combined = re.sub(r"[ \t]{2,}", " ", combined).strip()
+        if max(len(combined), len(combined.encode("utf-8"))) > 4900:
+            # Keep the licence header and as many CC BY works as fit.
+            kept = []
+            omitted = 0
+            for line in lines:
+                trial_lines = kept + [line]
+                trial = (
+                    description + "\n\n" + attribution_label + "\n"
+                    + "\n".join(trial_lines) + "\n" + changes
+                ).strip()
+                if max(len(trial), len(trial.encode("utf-8"))) > 4700:
+                    omitted = len(lines) - len(kept)
+                    break
+                kept.append(line)
+            if omitted:
+                kept.append(
+                    f"Additional CC BY footage ({omitted} work(s)) is recorded in the video provenance."
+                )
+            attribution = attribution_label + "\n" + "\n".join(kept) + "\n" + changes
+            combined = (description + "\n\n" + attribution).strip()
+        if max(len(combined), len(combined.encode("utf-8"))) > 4900:
+            combined = combined[:4900]
+        output["yt_desc"] = combined
+    else:
+        description = str(output.get("yt_desc") or "")
+        description = re.sub(r"(?<!\w)#[A-Za-z0-9_]+", "", description).strip()
+        if max(len(description), len(description.encode("utf-8"))) > 4900:
+            description = description[:4900]
+        output["yt_desc"] = description
     return output
 
 
