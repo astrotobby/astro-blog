@@ -5112,6 +5112,7 @@ def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
     base_lines = [
         "Video attribution (CC BY):",
         "Changes: trimmed and converted for this video.",
+        "Commons source pages: " + source_page_prefix,
         *license_lines,
     ]
 
