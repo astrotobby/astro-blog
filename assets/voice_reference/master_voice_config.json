@@ -1,0 +1,28 @@
+{
+  "name": "Astro Tobby Approved Master Voice (F5-TTS v2)",
+  "approved_at": "2027-01-01T16:33:00+03:00",
+  "engine": "f5-tts",
+  "model": "F5TTS_v1_Base",
+  "venv": "/workspace/reels/.venv",
+  "source_m4a": "/workspace/master-voice/cloned_voice_ref.m4a",
+  "source_sha256": "5a4024b20aeecf3f7b46c183b27b38d927f9fd7f9594c52b732224e669f2710c",
+  "ref_audio": "/workspace/master-voice/ref_66.70_76.95.wav",
+  "ref_slice_seconds": [66.70, 76.95],
+  "ref_text": "I want it to be as charismatic as I am right now, as the way you can hear it. This voice is so confident and so charismatic. So I want you to use this voice.",
+  "params": {
+    "speed": 1.10,
+    "nfe_step": 48,
+    "cfg_strength": 2.5,
+    "seed": 42,
+    "remove_silence": false
+  },
+  "audio_filters": "none",
+  "applies_to": [
+    "Astro Tobby YouTube long-form",
+    "Astro Tobby YouTube Shorts",
+    "DIJITOL NOMAD YouTube long-form",
+    "DIJITOL NOMAD YouTube Shorts",
+    "Astro Tobby personal Facebook Reels",
+    "AstroSignal Facebook Page Reels"
+  ]
+}

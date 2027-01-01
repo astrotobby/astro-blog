@@ -35,53 +35,45 @@ from common import load_config  # noqa: E402
 class StrictVoiceRepairTests(unittest.TestCase):
     def test_clone_required_repair_rejects_edge_tts(self):
         cfg = {"voice": {"clone": True, "clone_required": True}}
-        with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+        with self.assertRaisesRegex(RuntimeError, "approved F5-TTS master voice"):
             repair_longform_visuals.validate_repair_voice_provider(cfg, "edge-tts")
 
-    def test_clone_required_repair_accepts_chatterbox(self):
+    def test_clone_required_repair_accepts_f5_tts(self):
         cfg = {"voice": {"clone": True, "clone_required": True}}
         self.assertEqual(
-            repair_longform_visuals.validate_repair_voice_provider(cfg, "chatterbox"),
-            "chatterbox",
+            repair_longform_visuals.validate_repair_voice_provider(cfg, "f5-tts"),
+            "f5-tts",
         )
 
     def test_environment_clone_only_switch_overrides_legacy_voice_config(self):
         with patch.dict(os.environ, {"REQUIRE_CLONED_VOICE": "true"}, clear=False):
-            with self.assertRaisesRegex(RuntimeError, "shared owner Chatterbox voice must be used"):
+            with self.assertRaisesRegex(RuntimeError, "approved F5-TTS master voice"):
                 repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts")
 
-    def test_non_clone_repair_keeps_the_legacy_edge_route_available(self):
-        with patch.dict(os.environ, {"REQUIRE_CLONED_VOICE": "false"}, clear=False):
-            self.assertEqual(
-                repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "edge-tts"),
-                "edge-tts",
-            )
-
+    def test_repair_rejects_chatterbox_substitute(self):
+        with self.assertRaisesRegex(RuntimeError, "approved F5-TTS master voice"):
+            repair_longform_visuals.validate_repair_voice_provider({"voice": {}}, "chatterbox")
 
     def test_clone_repair_writes_auditable_shared_reference_provenance(self):
         cfg = {"voice": {"clone": True, "clone_required": True}}
-        with patch("voice_clone.clone_only_required", return_value=True), patch(
-            "voice_clone.voice_reference_fingerprint", return_value="223fdd9eb7d8c7c942f3"
-        ), patch(
-            "voice_clone.resolve_chatterbox_settings", return_value={"model": "standard"}
+        with patch("tts_f5.reference_fingerprint", return_value="f9c2d900665dcbad114b"), patch(
+            "tts_f5.approved_settings", return_value={"model": "F5TTS_v1_Base"}
         ):
             provenance = repair_longform_visuals.build_repair_voice_provenance(
-                cfg, "digital_nomad", "chatterbox"
+                cfg, "digital_nomad", "f5-tts"
             )
-        self.assertEqual(provenance["provider"], "chatterbox")
+        self.assertEqual(provenance["provider"], "f5-tts")
         self.assertEqual(provenance["channel"], "digital_nomad")
-        self.assertEqual(provenance["model"], "standard")
-        self.assertEqual(provenance["reference_fingerprint"], "sha256:223fdd9eb7d8c7c942f3")
+        self.assertEqual(provenance["model"], "F5TTS_v1_Base")
+        self.assertEqual(provenance["reference_fingerprint"], "sha256:f9c2d900665dcbad114b")
         self.assertIn("verified_at", provenance)
 
     def test_clone_repair_refuses_to_record_missing_reference_fingerprint(self):
         cfg = {"voice": {"clone": True, "clone_required": True}}
-        with patch("voice_clone.clone_only_required", return_value=True), patch(
-            "voice_clone.voice_reference_fingerprint", return_value=""
-        ):
+        with patch("tts_f5.reference_fingerprint", return_value=""):
             with self.assertRaisesRegex(RuntimeError, "fingerprint is unavailable"):
                 repair_longform_visuals.build_repair_voice_provenance(
-                    cfg, "digital_nomad", "chatterbox"
+                    cfg, "digital_nomad", "f5-tts"
                 )
 
 class RepairSourceArchiveTests(unittest.TestCase):
@@ -4855,7 +4847,7 @@ class CoverageSourceManifestTests(unittest.TestCase):
             return out_path
 
         patches = {
-            "make_voice": lambda *a, **k: (self.root / "voice.wav", self.duration, [{"word": "Traffic"}], "edge-tts"),
+            "make_voice": lambda *a, **k: (self.root / "voice.wav", self.duration, [{"word": "Traffic"}], "f5-tts"),
             "word_timings_valid": lambda *a, **k: True,
             "master_voice": lambda voice, tag: voice,
             "scene_windows": lambda words, narration, count, total_duration: [(0.0, float(total_duration))],

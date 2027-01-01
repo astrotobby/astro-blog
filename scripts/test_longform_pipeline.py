@@ -3269,9 +3269,10 @@ class VisualManifestGateTests(unittest.TestCase):
             "influencer": {},
         }
         result = pipeline.configure_reliable_longform_render(cfg)
-        self.assertEqual(result["voice"]["provider"], "edge")
-        self.assertEqual(result["voice"]["name"], "en-US-AndrewNeural")
-        self.assertFalse(result["voice"]["clone"])
+        self.assertEqual(result["voice"]["provider"], "f5-tts")
+        self.assertEqual(result["voice"]["name"], "f5-tts-master")
+        self.assertTrue(result["voice"]["clone"])
+        self.assertTrue(result["voice"]["clone_required"])
         self.assertFalse(result["voice"]["kokoro"]["enabled"])
         self.assertFalse(result["voice"]["voicestudio"]["enabled"])
         self.assertTrue(result["video"]["require_male_voice"])

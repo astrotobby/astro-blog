@@ -27,6 +27,10 @@ on:
       - "scripts/test_crosspost_metricool_media.py"
       - "scripts/build_script.py"
       - "scripts/generate_video.py"
+      - "scripts/tts_f5.py"
+      - "scripts/f5_tts_cli.py"
+      - "scripts/test_f5_tts.py"
+      - "assets/voice_reference/**"
       - "scripts/media_toolchain.py"
       - "scripts/test_media_toolchain.py"
       - "scripts/external_providers.py"
@@ -75,6 +79,10 @@ on:
       - "config.yaml"
       - "scripts/gen_influencer_motion.py"
       - "scripts/generate_video.py"
+      - "scripts/tts_f5.py"
+      - "scripts/f5_tts_cli.py"
+      - "scripts/test_f5_tts.py"
+      - "assets/voice_reference/**"
       - "scripts/media_toolchain.py"
       - "scripts/test_media_toolchain.py"
       - "scripts/external_providers.py"
@@ -280,5 +288,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_kling_influencer_assets.py' -v
       - name: Test stable TikTok media hosting for Metricool
         run: python -m unittest discover -s scripts -p 'test_crosspost_metricool_media.py' -v
-      - name: Test Chatterbox voice-clone integration and Edge TTS fallback
+      - name: Test F5-TTS master voice, chunking, and no-fallback guarantee
+        run: python -m unittest discover -s scripts -p 'test_f5_tts.py' -v
+      - name: Test Chatterbox voice-clone integration retained for Facebook Reels
         run: python -m unittest discover -s scripts -p 'test_voice_clone.py' -v

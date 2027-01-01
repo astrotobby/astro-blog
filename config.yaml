@@ -69,11 +69,21 @@ script:
     - "Let me break this down further."
 
 # ---- Voice ----
-# provider: elevenlabs -> ElevenLabs (needs the ELEVENLABS_API_KEY repo secret).
-# If ElevenLabs is unavailable the render falls back to Kokoro, then edge-tts,
-# so a missing key or exhausted credits never block a post.
+# YouTube long-form and Shorts use the approved F5-TTS v1 Base master voice.
+# There is no Edge TTS, Chatterbox, Kokoro, or other substitute fallback.
+# Facebook Reels keep their existing Chatterbox path in render_facebook_reels.py.
 voice:
-  provider: "edge"
+  provider: "f5-tts"
+  engine: "f5-tts"
+  model: "F5TTS_v1_Base"
+  f5:
+    ref_audio: "assets/voice_reference/ref_66.70_76.95.wav"
+    ref_text: "I want it to be as charismatic as I am right now, as the way you can hear it. This voice is so confident and so charismatic. So I want you to use this voice."
+    speed: 1.10
+    nfe_step: 48
+    cfg_strength: 2.5
+    seed: 42
+    remove_silence: false
   elevenlabs:
     # Young-adult male narrators (20s). Swap voice_id to change; the
     # ELEVENLABS_VOICE_ID repo secret overrides this without a commit.
@@ -111,10 +121,9 @@ voice:
   name: "en-US-AndrewNeural"
   rate: "+0%"
   pitch: "+0Hz"
-  # ---- One shared owner voice for every channel (Chatterbox 0.5B, MIT) ----
-  # Production must use the shared VOICE_CLONE_REF_B64 / VOICE_CLONE_REFERENCE_PATH.
-  # Per-channel clone secrets/paths are ignored. Missing or failed clone synthesis
-  # is a hard error; no Edge TTS or generic narrator fallback is permitted.
+  # ---- YouTube master voice is F5-TTS; Chatterbox remains for Facebook Reels ----
+  # YouTube production uses the committed reference WAV and approved F5-TTS params.
+  # Missing or failed F5-TTS synthesis is a hard error; no substitute voice is permitted.
   clone: true
   clone_required: true
   reference_url: ""
