@@ -3012,6 +3012,8 @@ def _generate_text(
             try:
                 return call_gemini(model_id, attempts=attempts)
             except _GeminiStageContractError as contract_error:
+                if response_schema is None or validator is None:
+                    raise
                 rejected = contract_error.raw_output[:_PROVIDER_OUTPUT_REPAIR_MAX_CHARS]
                 # Model output is treated only as data. The original prompt remains the
                 # authoritative evidence bundle; the repair request cannot add facts.
