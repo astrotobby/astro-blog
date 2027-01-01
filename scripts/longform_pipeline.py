@@ -4689,10 +4689,13 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
                 channel, attempted_titles, broaden=broaden_search
             )
         except RuntimeError as discovery_error:
-            if last_quality_error is not None and not broaden_search:
+            if not broaden_search:
+                # A first-pass miss is a discovery problem too, not a reason to stop.
+                # Always spend the bounded alternate-search budget before failing;
+                # keep the same freshness, publisher-count and evidence thresholds.
                 log(
-                    "Primary alternate-topic search found no corroborated story; "
-                    "broadening discovery within the bounded time budget."
+                    "Primary discovery found no corroborated story; "
+                    "broadening the scan within the bounded time budget."
                 )
                 try:
                     lead, sources = discover(
@@ -4700,11 +4703,17 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
                     )
                     broaden_search = True
                 except RuntimeError as broadened_error:
-                    raise NarrativeQualityGateError(
-                        "A story failed the engagement gate and no alternate corroborated topic "
-                        f"was available after {len(rejected_topics)} rejected candidate(s). "
-                        f"Last editorial failure: {last_quality_error}; discovery: {broadened_error}"
-                    ) from last_quality_error
+                    if last_quality_error is not None:
+                        raise NarrativeQualityGateError(
+                            "A story failed the engagement gate and no alternate corroborated topic "
+                            f"was available after {len(rejected_topics)} rejected candidate(s). "
+                            f"Last editorial failure: {last_quality_error}; discovery: {broadened_error}"
+                        ) from last_quality_error
+                    raise RuntimeError(
+                        "Primary and broadened discovery both failed to find a fresh, "
+                        "independently corroborated story. "
+                        f"Primary scan: {discovery_error}; broadened scan: {broadened_error}"
+                    ) from broadened_error
             elif last_quality_error is not None:
                 raise NarrativeQualityGateError(
                     "A story failed the engagement gate and no alternate corroborated topic "
