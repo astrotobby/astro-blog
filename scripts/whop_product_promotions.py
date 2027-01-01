@@ -199,9 +199,14 @@ def build_promotion(channel: str, topic: str, client: WhopProductClient | None =
         return None
     url = _safe_url(str(selected.get("url") or PRODUCTS[slug]["url"]), channel, slug)
     # Use the seller-provided API headline when available; do not invent product features or outcomes.
-    headline = re.sub(r"\\s+", " ", str(selected.get("headline") or "").strip())[:180]
+    headline = re.sub(r"\s+", " ", str(selected.get("headline") or "").strip())[:180]
     detail = f" — {headline}" if headline else ""
     voiceover = f"If you want to explore {title}{detail}, you'll find the product link in the description."
+    midroll_voiceover = (
+        f"Quick note while this is fresh: if you want to explore {title} yourself, "
+        "I put the link right at the top of the description and in the pinned comment."
+    )
+    midroll_eligible = should_include_midroll(channel, topic, {"product_slug": slug, "relevance_score": selected["score"]})
     description_line = f"Promotional resource: {title}{detail} — {url}"
     pinned_comment = f"Want to explore {title}{detail}? Product details: {url}"
     return {
@@ -214,7 +219,112 @@ def build_promotion(channel: str, topic: str, client: WhopProductClient | None =
         "url": url,
         "relevance_score": selected["score"],
         "voiceover": voiceover,
+        "midroll_voiceover": midroll_voiceover,
+        "midroll_eligible": midroll_eligible,
         "description_line": description_line,
         "pinned_comment": pinned_comment,
         "disclosure": "Product promotion",
     }
+
+
+ASTROTOBBY_MIDROLL_KEYWORDS = frozenset({
+    "creator", "creators", "viral", "clip", "clips", "clipping",
+    "shorts", "short-form", "youtube", "channel", "monetization",
+    "monetisation", "podcast", "editing", "audience", "subscribers",
+    "algorithm", "distribution", "content",
+})
+
+
+def should_include_midroll(channel: str, topic: str, promotion: dict | None = None) -> bool:
+    """Gate mid-roll spoken bridges by channel fit.
+
+    DIJITOL NOMAD may insert a topic-matched mid-roll bridge whenever a relevant
+    Whop product was selected. Astro Tobby only triggers a mid-roll bridge when
+    the story genuinely touches creators, viral clips, or monetisation.
+    """
+    if not promotion:
+        return False
+    norm_channel = str(channel or "").strip().casefold()
+    if norm_channel == "astrotobby":
+        words = _tokens(topic)
+        text = (topic or "").casefold()
+        return bool(words & ASTROTOBBY_MIDROLL_KEYWORDS) or ("short-form" in text)
+    return True
+
+
+def insert_midroll_and_end_cta(
+    narration: str,
+    promotion: dict | None,
+    *,
+    channel: str = "",
+    topic: str = "",
+) -> str:
+    """Insert one natural mid-roll bridge around 55-65% plus a concise end CTA.
+
+    Preserves the narrator's cloned voice pipeline and never splits mid-sentence.
+    """
+    base = (narration or "").strip()
+    if not base or not promotion:
+        return base
+
+    midroll = str(promotion.get("midroll_voiceover") or "").strip()
+    end_cta = str(promotion.get("voiceover") or "").strip()
+    include_midroll = bool(
+        midroll
+        and promotion.get("midroll_eligible", True)
+        and should_include_midroll(channel, topic or base[:400], promotion)
+        and midroll.casefold() not in base.casefold()
+    )
+
+    result = base
+    if include_midroll:
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", base) if p.strip()]
+        if len(paragraphs) >= 3:
+            word_counts = [len(p.split()) for p in paragraphs]
+            total_words = sum(word_counts)
+            if total_words > 0:
+                best_idx = None
+                best_dist = 1.0
+                cumulative = 0
+                for idx, count in enumerate(word_counts[:-1]):
+                    cumulative += count
+                    ratio = cumulative / total_words
+                    if 0.50 <= ratio <= 0.70:
+                        dist = abs(ratio - 0.60)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_idx = idx
+                if best_idx is None:
+                    # Pick the boundary closest to 60% without touching the first or last paragraph.
+                    cumulative = 0
+                    for idx, count in enumerate(word_counts[:-1]):
+                        cumulative += count
+                        ratio = cumulative / total_words
+                        dist = abs(ratio - 0.60)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_idx = idx
+                if best_idx is not None:
+                    paragraphs.insert(best_idx + 1, midroll)
+                    result = "\n\n".join(paragraphs)
+        else:
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", base) if s.strip()]
+            if len(sentences) >= 4:
+                word_counts = [len(s.split()) for s in sentences]
+                total_words = sum(word_counts)
+                best_idx = len(sentences) // 2
+                best_dist = 1.0
+                cumulative = 0
+                for idx, count in enumerate(word_counts[:-1]):
+                    cumulative += count
+                    ratio = cumulative / total_words
+                    dist = abs(ratio - 0.60)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_idx = idx
+                sentences.insert(best_idx + 1, midroll)
+                result = " ".join(sentences)
+
+    if end_cta and end_cta.casefold() not in result.casefold():
+        result = (result.rstrip() + "\n\n" + end_cta).strip()
+    return result
