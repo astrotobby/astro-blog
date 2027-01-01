@@ -1881,6 +1881,68 @@ class FootageBriefTests(unittest.TestCase):
             description,
         )
 
+    def test_credit_heavy_cc_by_description_is_capped_without_dropping_any_work(self):
+        # Real Commons CC BY works recorded by the long-form pipeline (titles match
+        # their file names), repeated with distinct file names to exceed 5,000 bytes.
+        base = [
+            ("Sustainably-powering-wearable-electronics-solely-by-biomechanical-energy-ncomms12744-s2.ogv", "Wang J, Li S, Yi F, Zi Y, Lin J, Wang X, Xu Y, Wang Z"),
+            ("Sustainably-powering-wearable-electronics-solely-by-biomechanical-energy-ncomms12744-s3.ogv", "Wang J, Li S, Yi F, Zi Y, Lin J, Wang X, Xu Y, Wang Z"),
+            ("Deafblind Users of Tadoma Speechreading Method.webm", "Ted Moallem"),
+            ("EduWiki 2023 Artificial intelligence in Wikipedia.webm", "Wikipedia & Education User Group"),
+            ("A universal self charging system driven by random biomechanical energy.ogv", "Wang X, Yi F, Zhou Y, Wang Z"),
+        ]
+        sources = []
+        for index in range(45):
+            title, creator = base[index % len(base)]
+            name = title if index < len(base) else "Copy %d %s" % (index, title)
+            sources.append({
+                "id": "wikimedia-commons-video:heavy-%d" % index,
+                "provider": "Wikimedia Commons Video",
+                "title": name,
+                "creator": creator,
+                "source_url": "https://commons.wikimedia.org/wiki/File:" + name.replace(" ", "_"),
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            })
+        package = {"title": "Credit heavy", "description": "A concise editorial description. " * 6}
+        result = longform_pipeline.add_coverr_attribution(package, sources)
+        description = result["description"]
+        self.assertLessEqual(len(description.encode("utf-8")), 5000)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        self.assertEqual(description.count("https://creativecommons.org/licenses/by/4.0/"), 1)
+        for source in sources:
+            self.assertIn(source["creator"], description)
+            self.assertIn(
+                source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"),
+                description,
+            )
+        # Reruns rebuild the same bounded description.
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
+            description,
+        )
+
+    def test_long_description_without_cc_by_credits_is_shortened_not_failed(self):
+        package = {"title": "Long", "description": "word " * 1300}
+        result = longform_pipeline.add_coverr_attribution(
+            package, [{"id": "pexels:1", "provider": "Pexels", "title": "clip"}]
+        )
+        self.assertLessEqual(len(result["description"].encode("utf-8")), 5000)
+        self.assertTrue(result["description"].startswith("word word"))
+
+    def test_multibyte_description_respects_youtube_byte_limit(self):
+        package = {"title": "Unicode", "description": "日本語の説明文です。" * 400}
+        result = longform_pipeline.add_coverr_attribution(package, [])
+        self.assertLessEqual(len(result["description"].encode("utf-8")), 5000)
+
+    def test_upload_sends_full_description_within_youtube_limit(self):
+        import inspect
+
+        source = inspect.getsource(longform_pipeline.upload_scheduled)
+        self.assertNotIn('package["description"][:4800]', source)
+        self.assertIn('"description":package["description"]', source)
+
     def test_commons_cc0_video_does_not_add_unnecessary_attribution_block(self):
         source = {
             "id": "wikimedia-commons-video:cc0-43",

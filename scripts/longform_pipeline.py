@@ -4641,6 +4641,31 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
 
 
 
+YOUTUBE_DESCRIPTION_LIMIT = 5000
+
+
+def _youtube_description_length(text):
+    """YouTube measures snippet.description in UTF-8 bytes (maximum 5,000)."""
+    return len(str(text or "").encode("utf-8"))
+
+
+def _shorten_youtube_text(text, limit):
+    """Shorten text to at most ``limit`` UTF-8 bytes, preferring a word boundary."""
+    text = str(text or "")
+    if limit <= 0:
+        return ""
+    if _youtube_description_length(text) <= limit:
+        return text
+    if limit <= len("…".encode("utf-8")):
+        return ""
+    budget = limit - len("…".encode("utf-8"))
+    shortened = text.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    if " " in shortened:
+        shortened = shortened.rsplit(" ", 1)[0]
+    shortened = shortened.rstrip(" ,;:-–—")
+    return (shortened + "…") if shortened else ""
+
+
 def add_coverr_attribution(package, stock_sources):
     """Add compact, complete provider and CC BY video credits to the YouTube description."""
     updated = dict(package or {})
@@ -4659,7 +4684,7 @@ def add_coverr_attribution(package, stock_sources):
     # clip. Each CC BY work still retains its exact title, creator and source URL.
     # This keeps the mandatory attribution while leaving room for the editorial
     # description under YouTube's hard 5,000-character limit.
-    grouped: dict[tuple[str, str], list[str]] = {}
+    grouped: dict[tuple[str, str], list[dict]] = {}
     seen_source_urls: set[str] = set()
     source_page_prefix = "https://commons.wikimedia.org/wiki/"
     compact_source_refs: list[str] = []
@@ -4689,45 +4714,87 @@ def add_coverr_attribution(package, stock_sources):
         else:
             source_ref = source_url
         grouped.setdefault((license_label, license_url), []).append(
-            f"- {title} — {creator}: {source_ref}"
+            {"line": f"- {title} — {creator}: {source_ref}", "title": title,
+             "creator": creator, "source_ref": source_ref}
         )
 
     if grouped:
         marker = "Video attribution (CC BY):"
         # Replace any prior generated block so reruns are idempotent.
         description = description.split(marker, 1)[0].rstrip()
-        credit_lines = [
+        header_lines = [
             marker,
             "Changes: trimmed and converted for this video.",
             "Commons source pages: " + source_page_prefix,
         ]
+        groups = []
         for (license_label, license_url), entries in sorted(grouped.items()):
-            credit_lines.append(f"{license_label}: {license_url}")
-            credit_lines.extend(entries)
-        attribution = "\n".join(credit_lines)
-        available = 5000 - len(attribution) - 2
-        if available < 0:
+            groups.append((f"{license_label}: {license_url}", entries))
+
+        def render_attribution(title_limit=None):
+            lines = list(header_lines)
+            for license_line, entries in groups:
+                lines.append(license_line)
+                for entry in entries:
+                    if title_limit is None:
+                        lines.append(entry["line"])
+                    else:
+                        title = _shorten_youtube_text(entry["title"], title_limit) or "…"
+                        lines.append(f"- {title} — {entry['creator']}: {entry['source_ref']}")
+            return "\n".join(lines)
+
+        attribution = render_attribution()
+        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
+            # Credit-heavy renders: keep every CC BY work's creator, source page and
+            # license, and shorten only the work titles until the block fits.
+            for title_limit in (120, 90, 60, 40, 24, 12):
+                attribution = render_attribution(title_limit)
+                if _youtube_description_length(attribution) <= YOUTUBE_DESCRIPTION_LIMIT:
+                    break
+        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
+            # Still too long: group works by license and creator, and list each
+            # Commons source page once. A Commons file page title is the work
+            # title, so a title identical to its file name is not repeated; a
+            # differing title is kept next to its source page.
+            from urllib.parse import unquote
+
+            lines = list(header_lines)
+            for (license_label, license_url), entries in sorted(grouped.items()):
+                lines.append(f"{license_label}: {license_url}")
+                by_creator: dict[str, list[str]] = {}
+                for entry in entries:
+                    ref = entry["source_ref"]
+                    file_title = unquote(ref).replace("_", " ")
+                    if file_title.startswith("File:"):
+                        file_title = file_title[len("File:"):]
+                    title_norm = unquote(entry["title"]).replace("_", " ").strip()
+                    if title_norm and title_norm != file_title.strip():
+                        item = f"{entry['title']} ({ref})"
+                    else:
+                        item = ref
+                    by_creator.setdefault(entry["creator"], []).append(item)
+                for creator, items in by_creator.items():
+                    lines.append(f"{creator}: " + "; ".join(items))
+            attribution = "\n".join(lines)
+        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
             raise RuntimeError(
-                f"Required footage attributions alone need {len(attribution)} characters; "
-                "the 5,000-character YouTube limit would be exceeded."
+                f"Required footage attributions alone need {_youtube_description_length(attribution)} bytes; "
+                "the 5,000-byte YouTube limit would be exceeded."
             )
-        if len(description) > available:
+        available = YOUTUBE_DESCRIPTION_LIMIT - _youtube_description_length(attribution) - 2
+        if _youtube_description_length(description) > available:
             # Keep the opening summary and search context, not a broken credit list.
-            if available <= 0:
-                description = ""
-            elif available == 1:
-                description = "…"
-            else:
-                shortened = description[:available - 1]
-                if " " in shortened:
-                    shortened = shortened.rsplit(" ", 1)[0]
-                description = shortened.rstrip() + "…"
+            description = _shorten_youtube_text(description, available)
         description = f"{description}\n\n{attribution}".strip()
 
-    if len(description) > 5000:
+    if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
+        # No CC BY block absorbed the overflow (for example a long saved editorial
+        # description). Shorten the editorial text instead of failing the render.
+        description = _shorten_youtube_text(description, YOUTUBE_DESCRIPTION_LIMIT)
+    if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
         raise RuntimeError(
-            f"Required footage credits make the YouTube description {len(description)} "
-            "characters; the 5,000-character YouTube limit would be exceeded."
+            f"YouTube description is {_youtube_description_length(description)} bytes after limiting; "
+            "the 5,000-byte YouTube limit would be exceeded."
         )
     updated["description"] = description
     return updated
@@ -5086,7 +5153,12 @@ def upload_scheduled(yt,path,package,channel,target,on_uploaded=None):
     """Upload the rendered master as private and unscheduled until all QA passes."""
     from googleapiclient.http import MediaFileUpload
     contains_synthetic_media = bool(package.get("contains_synthetic_media"))
-    body={"snippet":{"title":package["title"][:95],"description":package["description"][:4800],
+    if _youtube_description_length(package["description"]) > YOUTUBE_DESCRIPTION_LIMIT:
+        raise RuntimeError(
+            f"YouTube description is {_youtube_description_length(package['description'])} bytes; "
+            "refusing to upload above the 5,000-byte YouTube limit."
+        )
+    body={"snippet":{"title":package["title"][:95],"description":package["description"],
                      "tags":package["tags"][:15],"categoryId":CHANNELS[channel]["category"]},
           "status":{
               "privacyStatus":"private",
