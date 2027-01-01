@@ -1843,7 +1843,7 @@ class FootageBriefTests(unittest.TestCase):
     def test_commons_cc_by_attribution_compacts_license_links_and_preserves_every_work(self):
         sources = [
             {
-                "id": f"wikimedia-commons-video:credit-{index}",
+                "id": f"wikimedia-commons-video:{90000 + index}",
                 "provider": "Wikimedia Commons Video",
                 "title": f"Documentary server room operation, camera angle {index}.webm",
                 "creator": f"Camera operator {index}",
@@ -1858,7 +1858,19 @@ class FootageBriefTests(unittest.TestCase):
             "title": "A detailed documentary",
             "description": "A " + ("long but useful opening description. " * 120),
         }
-        result = longform_pipeline.add_coverr_attribution(package, sources)
+        def fake_shorten(url, data, headers, timeout):
+            page_id = re.search(r"curid=(\d+)", str(data.get("url") or "")).group(1)
+            class Response:
+                @staticmethod
+                def raise_for_status():
+                    return None
+                @staticmethod
+                def json():
+                    return {"shortenurl": {"shorturl": f"https://w.wiki/a{page_id}"}}
+            return Response()
+
+        with patch.object(longform_pipeline.requests, "post", side_effect=fake_shorten):
+            result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
         self.assertLessEqual(len(description), 4900)
         self.assertLessEqual(len(description.encode("utf-8")), 4900)
@@ -1891,7 +1903,7 @@ class FootageBriefTests(unittest.TestCase):
             title, creator = base[index % len(base)]
             name = title if index < len(base) else "Copy %d %s" % (index, title)
             sources.append({
-                "id": "wikimedia-commons-video:heavy-%d" % index,
+                "id": "wikimedia-commons-video:%d" % (910000 + index),
                 "provider": "Wikimedia Commons Video",
                 "title": name,
                 "creator": creator,
@@ -1919,6 +1931,72 @@ class FootageBriefTests(unittest.TestCase):
             description,
         )
 
+    def test_cc_by_compacts_long_commons_paths_to_page_ids_without_omitting_works(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:{720000 + index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Very long documentary source recording title {index} " + ("camera footage " * 5),
+                "creator": "Documentary Camera Collective",
+                "source_url": (
+                    "https://commons.wikimedia.org/wiki/File:"
+                    + ("Very_long_documentary_source_recording_camera_footage_" * 2)
+                    + f"{index}.webm"
+                ),
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(1, 46)
+        ]
+        result = longform_pipeline.add_coverr_attribution(
+            {"title": "Page ID compact", "description": "A concise documentary description."},
+            sources,
+        )
+        description = result["description"]
+        self.assertLessEqual(len(description.encode("utf-8")), 4900)
+        self.assertIn("CC BY 4.0", description)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        self.assertIn("Documentary Camera Collective", description)
+        for index in range(1, 46):
+            self.assertIn(
+                f"https://commons.wikimedia.org/w/index.php?curid={720000 + index}",
+                description,
+            )
+        self.assertNotIn("Additional CC BY footage", description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
+            description,
+        )
+
+    def test_cc_by_never_silently_drops_sources_when_even_page_ids_exceed_budget(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:{800000 + index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Clip {index}",
+                "creator": f"Creator {index}",
+                "source_url": f"https://commons.wikimedia.org/wiki/File:Clip_{index}.webm",
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(500)
+        ]
+        with patch.object(
+            longform_pipeline.requests,
+            "post",
+            side_effect=lambda url, data, headers, timeout: type("Response", (), {
+                "raise_for_status": staticmethod(lambda: None),
+                "json": staticmethod(lambda: {"shortenurl": {"shorturl": "https://w.wiki/xxxxxxxxxx"}}),
+            })(),
+        ), self.assertRaisesRegex(RuntimeError, "No work was omitted"):
+            longform_pipeline.add_coverr_attribution(
+                {"title": "Too many sources", "description": "Description."},
+                sources,
+            )
+
     def test_long_description_without_cc_by_credits_is_shortened_not_failed(self):
         package = {"title": "Long", "description": "word " * 1300}
         result = longform_pipeline.add_coverr_attribution(
@@ -1938,7 +2016,7 @@ class FootageBriefTests(unittest.TestCase):
         sources = []
         for index in range(164):
             sources.append({
-                "id": f"wikimedia-commons-video:overflow-{index}",
+                "id": f"wikimedia-commons-video:{920000 + index}",
                 "provider": "Wikimedia Commons Video",
                 "title": f"Documentary laboratory process camera angle {index}.webm",
                 "creator": f"Camera operator {index}",
@@ -1960,7 +2038,27 @@ class FootageBriefTests(unittest.TestCase):
             "title": "Overflow",
             "description": "A sourced report. #AI #Technology #Longform",
         }
-        result = longform_pipeline.add_coverr_attribution(package, sources)
+        def fake_shorten(url, data, headers, timeout):
+            page_match = re.search(r"curid=(\d+)", str(data.get("url") or ""))
+            if not page_match:
+                raise AssertionError("Wikimedia shortener received a non-Compact Commons URL")
+            page_id = page_match.group(1)
+
+            class Response:
+                @staticmethod
+                def raise_for_status():
+                    return None
+
+                @staticmethod
+                def json():
+                    return {"shortenurl": {"shorturl": f"https://w.wiki/a{page_id}"}}
+
+            return Response()
+
+        with patch.object(
+            longform_pipeline.requests, "post", side_effect=fake_shorten
+        ):
+            result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
         self.assertLessEqual(len(description), 4900)
         self.assertLessEqual(len(description.encode("utf-8")), 4900)
@@ -1969,6 +2067,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertIn("Pexels", description)
         self.assertIn("Wikimedia Commons", description)
         self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertEqual(len(re.findall(r"https://w\.wiki/a\d+", description)), 164)
         self.assertEqual(
             longform_pipeline.add_coverr_attribution(result, sources)["description"],
             description,
