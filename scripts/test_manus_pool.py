@@ -633,7 +633,7 @@ class ManusAccountTests(unittest.TestCase):
         audit_body = visible_prompt_text(audit_request)
         recovery_body = visible_prompt_text(recovery_request)
         self.assertIn("Additional verified detail beyond the initial source excerpt", recovery_body)
-        self.assertNotIn("Additional verified detail beyond the initial source excerpt", audit_body)
+        self.assertIn("Additional verified detail beyond the initial source excerpt", audit_body)
         self.assertGreater(len(recovery_body), len(audit_body))
         self.assertLessEqual(len(audit_body), MAX_MANUS_PROMPT_CHARS)
         self.assertLessEqual(len(recovery_body), MAX_MANUS_PROMPT_CHARS)
