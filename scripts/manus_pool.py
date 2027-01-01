@@ -43,6 +43,116 @@ def _strip_channel_brand_names(value: str) -> str:
     return re.sub(_CHANNEL_BRAND_PATTERN, "", str(value or ""))
 
 
+_SOURCE_EXCERPT_STOPWORDS = frozenset({
+    "about", "after", "again", "against", "also", "among", "because", "before",
+    "being", "between", "both", "could", "does", "during", "each", "from",
+    "have", "having", "into", "more", "most", "other", "over", "same", "some",
+    "such", "than", "that", "their", "them", "then", "there", "these", "they",
+    "this", "those", "through", "under", "very", "what", "when", "where",
+    "which", "while", "with", "would", "your", "lead", "report", "reports",
+    "story", "says", "said", "according", "published", "article", "exclusive",
+})
+
+
+def select_relevant_source_excerpt(
+    article_text: str,
+    lead_title: str,
+    source_title: str = "",
+    max_chars: int = 720,
+) -> str:
+    """Select evidence-bearing passages throughout a source instead of its opening only.
+
+    Publisher pages often put background, navigation-adjacent prose, or an author
+    introduction before the concrete event details. A fixed prefix could therefore
+    hide the very chronology, participants, figures, and consequences the source
+    auditor needs. Rank individual sentences against the lead and source headlines,
+    lightly prefer sentences containing dates/figures, then retain them in original
+    article order. The source identity and publisher citation remain outside this
+    excerpt and are never inferred from the prose.
+    """
+    text = re.sub(r"\s+", " ", str(article_text or "")).strip()
+    limit = max(1, int(max_chars))
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+
+    def terms(value: str) -> set[str]:
+        return {
+            token for token in re.findall(r"[a-z0-9][a-z0-9'-]*", str(value or "").casefold())
+            if (len(token) >= 3 or token in {"ai", "uk", "us", "eu", "ny", "tv"})
+            and token not in _SOURCE_EXCERPT_STOPWORDS
+        }
+
+    topic_terms = terms(f"{lead_title} {source_title}")
+    raw_segments = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"“‘])", text)
+    segments = []
+    seen = set()
+    for position, raw in enumerate(raw_segments):
+        sentence = re.sub(r"\s+", " ", raw).strip()
+        sentence = sentence.strip(" \t\r\n")
+        if len(sentence) < 28:
+            continue
+        normalized = re.sub(r"[^a-z0-9]+", " ", sentence.casefold()).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        sentence_terms = terms(sentence)
+        overlap = topic_terms & sentence_terms
+        numeric_signals = len(re.findall(
+            r"\b(?:\d[\d,.%]*|January|February|March|April|May|June|July|August|September|October|November|December)\b",
+            sentence,
+            flags=re.IGNORECASE,
+        ))
+        quote_signals = min(2, sentence.count("“") + sentence.count('"'))
+        # Overlap is the main relevance signal. Numeric/date and quotation details
+        # help surface concrete evidence after the opening paragraphs.
+        score = (4.0 * len(overlap)) + min(3, numeric_signals) * 1.15 + quote_signals * 0.35
+        if position == 0:
+            score += 0.75  # Preserve a little introductory context when useful.
+        segments.append((position, sentence, score, len(overlap)))
+
+    if not segments:
+        return text[:limit]
+
+    # For a topic with no lexical headline overlap, the first and last portions
+    # are a safer summary than pretending unrelated sentences are strongly relevant.
+    has_relevant_match = any(overlap_count for _, _, _, overlap_count in segments)
+    ranked = sorted(
+        segments,
+        key=lambda item: (item[2], -item[0]),
+        reverse=True,
+    )
+    selected = []
+    used_chars = 0
+    if not has_relevant_match:
+        intro = segments[0][1]
+        if len(intro) > limit:
+            return intro[:limit]
+        selected.append(segments[0])
+        used_chars = len(intro)
+        tail = segments[-1]
+        if tail[0] != segments[0][0] and used_chars + len(tail[1]) + 1 <= limit:
+            selected.append(tail)
+            used_chars += len(tail[1]) + 1
+    else:
+        for item in ranked:
+            sentence = item[1]
+            extra = len(sentence) + (1 if selected else 0)
+            if extra > limit - used_chars:
+                # Skip a long sentence rather than clipping away its attribution
+                # or changing the meaning of a factual statement.
+                continue
+            selected.append(item)
+            used_chars += extra
+
+    if not selected:
+        return text[:limit]
+    selected.sort(key=lambda item: item[0])
+    excerpt = " ".join(item[1] for item in selected)
+    return excerpt[:limit].rstrip()
+
+
 def compact_manus_prompt(prompt: str, max_chars: int = MAX_MANUS_PROMPT_CHARS) -> str:
     """Compact source excerpts while preserving source identities and task instructions.
 
@@ -897,12 +1007,15 @@ class ManusPool:
             reverse=True,
         )[:10]
         evidence_rows = []
-        # Keep eight independent publishers visible to Manus while bounding the
-        # source-outline request well below the API's estimated 5k-token ceiling.
+        # Keep eight independent publishers visible while selecting relevant sentences
+        # across the full article rather than exposing only the article's opening lines.
         for index, source in enumerate(evidence_sources[:8], 1):
-            text_value = re.sub(
-                r"\s+", " ", str(source.get("article_text") or source.get("summary") or "")
-            ).strip()[:420]
+            text_value = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=640,
+            )
             evidence_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:55]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:28]}\n"
@@ -994,15 +1107,16 @@ class ManusPool:
             "additionalProperties": False,
         }
 
-        # Keep ten publisher labels so the evidence gate can still distinguish
-        # independent reporting, but use compact, complete rows. This keeps the
-        # Manus task message comfortably below the 5,000 estimated-token ceiling.
+        # Keep ten publisher labels so the evidence gate can distinguish independent
+        # reporting. Each excerpt selects topic-relevant sentences across the article.
         audit_rows = []
         for index, source in enumerate(evidence_sources[:10], 1):
-            compact_text = re.sub(
-                r"\s+", " ",
-                str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:520]
+            compact_text = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=760,
+            )
             audit_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:55]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:28]}\n"
@@ -1012,17 +1126,17 @@ class ManusPool:
             )
         audit_evidence = "\n\n".join(audit_rows)[:8200]
 
-        # The recovery pass is deliberately a different, genuinely expanded
-        # evidence pack. The prior implementation accidentally reused the same
-        # 520-character excerpts, so a thin first audit saw no new reporting.
-        # Give recovery up to 850 characters per publisher while retaining source
-        # identity and keeping the entire Manus task below its local input ceiling.
+        # The recovery pass uses a wider passage window from the same verified
+        # publisher articles. It retains source identity while surfacing more of the
+        # factual detail that may appear after an article's opening paragraphs.
         recovery_rows = []
         for index, source in enumerate(evidence_sources[:10], 1):
-            recovery_text = re.sub(
-                r"\s+", " ",
-                str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:850]
+            recovery_text = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=920,
+            )
             recovery_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:48]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:24]}\n"
@@ -1252,6 +1366,14 @@ class ManusPool:
             source_audit, "core_story_facts"
         )
         core_profile = _core_story_evidence_profile(core_story_facts)
+        print(
+            "Manus source audit profile: "
+            f"supported_facts={len(distinct_facts)}, "
+            f"core_facts={core_profile['unique_facts']}, "
+            f"independent_publishers={len(core_profile['publishers'])}, "
+            f"substantive_fulltext_publishers={len(core_profile['substantive_publishers'])}.",
+            flush=True,
+        )
 
         if len(distinct_facts) < 5 or not _core_evidence_passes(core_profile):
             print(
