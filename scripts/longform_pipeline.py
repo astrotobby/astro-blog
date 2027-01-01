@@ -5101,6 +5101,66 @@ def _provider_level_stock_credit(sources):
     return "Stock footage: " + ", ".join(labels) + "."
 
 
+_WIKIMEDIA_SHORT_URL_CACHE: dict[str, str] = {}
+
+
+def _shorten_commons_source_urls(entries):
+    """Create stable w.wiki links for Commons page-ID URLs when the description is crowded.
+
+    The Wikimedia URL shortener is used only as a last-resort compression layer.
+    Every input still resolves to its own exact Commons file page.
+    """
+    unique_urls = list(dict.fromkeys(
+        str(entry.get("compact_source_ref") or "").strip()
+        for entry in entries
+        if str(entry.get("compact_source_ref") or "").strip()
+    ))
+    missing = [url for url in unique_urls if url not in _WIKIMEDIA_SHORT_URL_CACHE]
+    if not missing:
+        return dict(_WIKIMEDIA_SHORT_URL_CACHE)
+
+    def shorten_one(source_url):
+        try:
+            response = requests.post(
+                "https://commons.wikimedia.org/w/api.php",
+                data={
+                    "action": "shortenurl",
+                    "format": "json",
+                    "url": source_url,
+                },
+                headers={
+                    "User-Agent": "AstroTobbyLongform/1.0 (https://astrotobby.site; attribution links)",
+                    "Accept": "application/json",
+                },
+                timeout=(5, 20),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            short_url = str(
+                ((payload.get("shortenurl") or {}).get("shorturl") or "")
+            ).strip()
+            parsed = urllib.parse.urlparse(short_url)
+            if (
+                parsed.scheme != "https"
+                or (parsed.hostname or "").casefold() != "w.wiki"
+                or not parsed.path.strip("/")
+            ):
+                raise ValueError("Wikimedia URL shortener returned an invalid w.wiki link")
+            return source_url, short_url
+        except Exception as exc:
+            log(
+                "Wikimedia Commons URL shortening unavailable "
+                f"({type(exc).__name__}); retaining the full page-ID URL."
+            )
+            return source_url, ""
+
+    with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+        for source_url, short_url in pool.map(shorten_one, missing):
+            if short_url:
+                _WIKIMEDIA_SHORT_URL_CACHE[source_url] = short_url
+    return dict(_WIKIMEDIA_SHORT_URL_CACHE)
+
+
 def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
     """Fit complete CC BY attribution without silently omitting any selected work."""
     entries = []
@@ -5116,15 +5176,25 @@ def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
         *license_lines,
     ]
 
-    def render(include_titles=True, use_compact_sources=False, include_creators=True):
+    def render(
+        include_titles=True,
+        use_compact_sources=False,
+        include_creators=True,
+        use_short_sources=False,
+    ):
         lines = list(base_lines)
+
+        def source_ref_for(entry):
+            if use_short_sources and entry.get("short_source_ref"):
+                return entry["short_source_ref"]
+            if use_compact_sources and entry.get("compact_source_ref"):
+                return entry["compact_source_ref"]
+            return entry["source_ref"]
+
         if include_creators:
             by_creator: dict[str, list[str]] = {}
             for entry in entries:
-                source_ref = (
-                    entry.get("compact_source_ref")
-                    if use_compact_sources else entry["source_ref"]
-                ) or entry["source_ref"]
+                source_ref = source_ref_for(entry)
                 item = (
                     f"{entry['title']} — {source_ref}"
                     if include_titles else source_ref
@@ -5133,38 +5203,48 @@ def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
             for creator, items in by_creator.items():
                 lines.append(f"{creator}: " + "; ".join(items))
         else:
-            # CC BY 4.0 permits attribution by linking to a resource that contains
-            # the required attribution information. Each Commons file page includes
-            # the work title and creator; the license and modification notice are
-            # stated above, and every selected work still receives its own link.
+            # Each Commons file page contains the exact title and creator.
+            # Link every work rather than dropping entries from the description.
             lines.append("Commons file pages (each page lists the work title and creator):")
-            refs = [
-                (entry.get("compact_source_ref") if use_compact_sources else None)
-                or entry["source_ref"]
-                for entry in entries
-            ]
-            lines.extend(refs)
+            lines.extend(source_ref_for(entry) for entry in entries)
         return "\n".join(lines)
 
     attempts = (
-        (True, False, True),   # Full title, author and source URL.
-        (False, False, True),  # Keep every author and source URL; omit optional titles.
-        (False, True, True),   # Keep every author and use short MediaWiki page-ID URLs.
-        (False, True, False),  # Link every Commons page; metadata remains on each page.
+        (True, False, True, False),   # Full title, creator and source URL.
+        (False, False, True, False),  # Every creator and full source URL.
+        (False, True, True, False),   # Every creator and compact page-ID URL.
+        (False, True, False, False),  # Every compact page link; metadata is on each page.
     )
-    for include_titles, use_compact_sources, include_creators in attempts:
+    for include_titles, use_compact_sources, include_creators, use_short_sources in attempts:
         attribution = render(
             include_titles=include_titles,
             use_compact_sources=use_compact_sources,
             include_creators=include_creators,
+            use_short_sources=use_short_sources,
+        )
+        if _youtube_description_length(attribution) <= budget:
+            return attribution
+
+    # Commons page IDs still exceed the remaining description budget. Shorten each
+    # distinct file page through Wikimedia's own URL-shortener API and retry while
+    # preserving every creator, title/source relationship and license.
+    short_urls = _shorten_commons_source_urls(entries)
+    for entry in entries:
+        entry["short_source_ref"] = short_urls.get(entry.get("compact_source_ref") or "", "")
+    for include_creators in (True, False):
+        attribution = render(
+            include_titles=False,
+            use_compact_sources=True,
+            include_creators=include_creators,
+            use_short_sources=True,
         )
         if _youtube_description_length(attribution) <= budget:
             return attribution
 
     raise RuntimeError(
         "Complete Wikimedia Commons CC BY attribution exceeds the available YouTube "
-        "description budget even with page-ID links. No work was omitted; reduce the "
-        "number of CC BY sources or provide a public full-attribution manifest."
+        "description budget even after Wikimedia URL shortening. No work was omitted; "
+        "reduce the number of CC BY sources or provide a public full-attribution manifest."
     )
 
 
