@@ -6,6 +6,7 @@ Run from the repository root:
 import copy
 import hashlib
 import json
+import requests
 import re
 from datetime import datetime, timezone
 import os
@@ -2819,6 +2820,88 @@ class SceneVisualMatchTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "not_required")
         self.assertTrue(result["passed"])
+
+
+    @staticmethod
+    def _http_error(status):
+        response = SimpleNamespace(status_code=status, headers={})
+
+        def _raise():
+            raise requests.HTTPError(f"{status} Server Error", response=response)
+
+        return SimpleNamespace(status_code=status, raise_for_status=_raise, json=lambda: {})
+
+    def _verify_phone(self):
+        return generate_video._verify_scene_visual_match(
+            Path("phone-repair.mp4"),
+            {"beat": "A technician carefully opens the phone and replaces the damaged screen."},
+            "smartphone screen repair technician",
+            "How a cracked phone screen is repaired",
+        )
+
+    _MATCH = {
+        "match": True,
+        "score": 0.94,
+        "observed_subject": "Technician opens a smartphone and replaces its screen.",
+        "reason": "Frames show phone repair.",
+    }
+    _ENV = {
+        "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
+        "GEMINI_API_KEY": "unit-test-key",
+        "GEMINI_VISUAL_MODEL": "gemini-3.5-flash-lite",
+        "GEMINI_FALLBACK_MODELS": "gemini-3.1-flash-lite",
+        "GEMINI_FALLBACK_MODEL": "",
+    }
+
+    def test_transient_503_is_retried_and_verification_still_passes(self):
+        responses = [self._http_error(503), self._response(self._MATCH)]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep") as sleep,
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_persistent_503_falls_back_to_configured_gemini_model(self):
+        responses = [self._http_error(503)] * 3 + [self._response(self._MATCH)]
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep"),
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["model"], "gemini-3.1-flash-lite")
+        self.assertEqual(post.call_count, 4)
+        self.assertIn("gemini-3.1-flash-lite", post.call_args.args[0])
+
+    def test_verification_fails_closed_when_every_model_stays_unavailable(self):
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep"),
+            patch.object(generate_video.requests, "post", side_effect=[self._http_error(503)] * 6) as post,
+        ):
+            with self.assertRaises(requests.HTTPError):
+                self._verify_phone()
+        self.assertEqual(post.call_count, 6)
+
+    def test_non_transient_client_error_is_not_retried(self):
+        with (
+            patch.dict(os.environ, self._ENV, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep") as sleep,
+            patch.object(generate_video.requests, "post", side_effect=[self._http_error(400)]) as post,
+        ):
+            with self.assertRaises(requests.HTTPError):
+                self._verify_phone()
+        self.assertEqual(post.call_count, 1)
+        sleep.assert_not_called()
 
 
 class VisualDuplicateGuardTests(unittest.TestCase):
