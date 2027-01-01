@@ -61,6 +61,7 @@ on:
       - "scripts/test_elevenlabs_tts.py"
       - "scripts/test_longform_pipeline.py"
       - "tests/test_longform_engagement.py"
+      - "tests/test_longform_free_provider_policy.py"
       - "scripts/test_youtube_channel_routing.py"
       - "scripts/test_pipeline_improvements.py"
       - "scripts/test_blog_quality.py"
