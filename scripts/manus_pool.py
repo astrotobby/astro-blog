@@ -1004,12 +1004,15 @@ class ManusPool:
             reverse=True,
         )[:10]
         evidence_rows = []
-        # Keep eight independent publishers visible to Manus while bounding the
-        # source-outline request well below the API's estimated 5k-token ceiling.
+        # Keep eight independent publishers visible while selecting relevant sentences
+        # across the full article rather than exposing only the article's opening lines.
         for index, source in enumerate(evidence_sources[:8], 1):
-            text_value = re.sub(
-                r"\s+", " ", str(source.get("article_text") or source.get("summary") or "")
-            ).strip()[:420]
+            text_value = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=640,
+            )
             evidence_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:55]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:28]}\n"
@@ -1101,15 +1104,16 @@ class ManusPool:
             "additionalProperties": False,
         }
 
-        # Keep ten publisher labels so the evidence gate can still distinguish
-        # independent reporting, but use compact, complete rows. This keeps the
-        # Manus task message comfortably below the 5,000 estimated-token ceiling.
+        # Keep ten publisher labels so the evidence gate can distinguish independent
+        # reporting. Each excerpt selects topic-relevant sentences across the article.
         audit_rows = []
         for index, source in enumerate(evidence_sources[:10], 1):
-            compact_text = re.sub(
-                r"\s+", " ",
-                str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:520]
+            compact_text = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=760,
+            )
             audit_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:55]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:28]}\n"
@@ -1119,17 +1123,17 @@ class ManusPool:
             )
         audit_evidence = "\n\n".join(audit_rows)[:8200]
 
-        # The recovery pass is deliberately a different, genuinely expanded
-        # evidence pack. The prior implementation accidentally reused the same
-        # 520-character excerpts, so a thin first audit saw no new reporting.
-        # Give recovery up to 850 characters per publisher while retaining source
-        # identity and keeping the entire Manus task below its local input ceiling.
+        # The recovery pass uses a wider passage window from the same verified
+        # publisher articles. It retains source identity while surfacing more of the
+        # factual detail that may appear after an article's opening paragraphs.
         recovery_rows = []
         for index, source in enumerate(evidence_sources[:10], 1):
-            recovery_text = re.sub(
-                r"\s+", " ",
-                str(source.get("article_text") or source.get("summary") or ""),
-            ).strip()[:850]
+            recovery_text = select_relevant_source_excerpt(
+                source.get("article_text") or source.get("summary") or "",
+                str(lead.get("title") or ""),
+                str(source.get("title") or ""),
+                max_chars=920,
+            )
             recovery_rows.append(
                 f"SOURCE S{index} | Publisher: {str(source.get('publisher') or 'Unknown')[:48]} | "
                 f"Published: {str(source.get('published_at') or 'Unknown')[:24]}\n"
