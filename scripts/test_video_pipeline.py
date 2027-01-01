@@ -1922,7 +1922,7 @@ class FootageBriefTests(unittest.TestCase):
         for source in sources:
             self.assertIn(source["creator"], description)
             self.assertIn(
-                f"https://commons.wikimedia.org/w/index.php?curid={910000 + sources.index(source)}",
+                source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"),
                 description,
             )
         # Reruns rebuild the same bounded description.
@@ -2038,7 +2038,27 @@ class FootageBriefTests(unittest.TestCase):
             "title": "Overflow",
             "description": "A sourced report. #AI #Technology #Longform",
         }
-        result = longform_pipeline.add_coverr_attribution(package, sources)
+        def fake_shorten(url, data, headers, timeout):
+            page_match = re.search(r"curid=(\d+)", str(data.get("url") or ""))
+            if not page_match:
+                raise AssertionError("Wikimedia shortener received a non-Compact Commons URL")
+            page_id = page_match.group(1)
+
+            class Response:
+                @staticmethod
+                def raise_for_status():
+                    return None
+
+                @staticmethod
+                def json():
+                    return {"shortenurl": {"shorturl": f"https://w.wiki/a{page_id}"}}
+
+            return Response()
+
+        with patch.object(
+            longform_pipeline.requests, "post", side_effect=fake_shorten
+        ):
+            result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
         self.assertLessEqual(len(description), 4900)
         self.assertLessEqual(len(description.encode("utf-8")), 4900)
