@@ -569,8 +569,8 @@ def sentences(text: str):
     entities and symbol-soup survive upstream stripping in some posts — TTS would
     read them aloud ('pipe pipe dash dash') — so anything that isn't mostly prose
     is dropped here."""
-    text = (text.replace("&amp;", "&").replace("&#39;", "'")
-                .replace("&quot;", '"').replace("→", " ").replace("`", ""))
+    text = (text.replace("&", "&").replace("&#39;", "'")
+                .replace(""", '"').replace("→", " ").replace("`", ""))
     out = []
     for s in re.split(r"(?<=[.!?])\s+", text):
         s = " ".join(s.split())
@@ -949,14 +949,88 @@ def _entertainment_media_focus(post=None, segment: str = "") -> str:
     return "film"
 
 
+GENERIC_SINGLE_WORD_FOOTAGE_QUERIES = frozenset({
+    "exterior", "interior", "building", "office", "city", "urban", "street",
+    "person", "people", "work", "background", "scene", "video", "footage",
+    "technology", "business", "modern", "room", "screen", "computer",
+    "studio", "stage", "crowd", "news", "media", "data", "digital",
+})
+
+_STORY_ENTITY_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "over", "under",
+    "about", "after", "before", "between", "their", "there", "these", "those",
+    "would", "could", "should", "where", "which", "while", "when", "what", "why",
+    "how", "have", "been", "were", "will", "just", "more", "most", "some", "such",
+    "than", "then", "they", "them", "your", "ours", "only", "also", "very", "here",
+    "says", "said", "told", "makes", "made", "still", "even", "now", "today",
+    "new", "real", "story", "video", "report", "news", "update", "latest",
+})
+
+
+def _is_generic_single_word_query(query: str) -> bool:
+    tokens = [
+        tok for tok in re.findall(r"[a-z0-9]+", str(query or "").casefold())
+        if len(tok) >= 3
+    ]
+    if len(tokens) < 2:
+        return True
+    return len(set(tokens) - GENERIC_SINGLE_WORD_FOOTAGE_QUERIES) == 0
+
+
+def _story_specific_fallback_query(
+    segment: str, story_context: str = "", default_fallback: str = ""
+) -> str:
+    """Build a concrete multi-word story query instead of a generic single-word fallback."""
+    tokens: list[str] = []
+    for source_text in (segment or "", story_context or ""):
+        # Prioritize capitalized proper nouns / entities first, then concrete content words.
+        for match in re.findall(r"\b[A-Z][a-zA-Z0-9]{2,}\b", source_text):
+            low = match.casefold()
+            if low not in _STORY_ENTITY_STOPWORDS and low not in GENERIC_SINGLE_WORD_FOOTAGE_QUERIES and low not in tokens:
+                tokens.append(low)
+        for match in re.findall(r"[a-z0-9]+", source_text.casefold()):
+            if (
+                len(match) >= 4
+                and match not in _STORY_ENTITY_STOPWORDS
+                and match not in GENERIC_SINGLE_WORD_FOOTAGE_QUERIES
+                and match not in tokens
+            ):
+                tokens.append(match)
+            if len(tokens) >= 4:
+                break
+        if len(tokens) >= 4:
+            break
+    if len(tokens) >= 2:
+        return _metadata_value(" ".join(tokens[:4]))
+    cleaned_default = _metadata_value(default_fallback)
+    if cleaned_default and not _is_generic_single_word_query(cleaned_default):
+        return cleaned_default
+    return "documentary newsroom editorial desk"
+
+
+def _ensure_multiword_footage_query(
+    query: str, segment: str, story_context: str, default_fallback: str
+) -> str:
+    cleaned = _metadata_value(query)
+    if cleaned and not _is_generic_single_word_query(cleaned):
+        return cleaned
+    story_query = _story_specific_fallback_query(segment, story_context, default_fallback)
+    if cleaned and cleaned.casefold() not in story_query.casefold():
+        combined = _metadata_value(f"{story_query} {cleaned}")
+        if not _is_generic_single_word_query(combined):
+            return combined
+    return story_query
+
+
 def _footage_brief(
-    segment: str, category: str, scene_type: str, media_focus: str | None = None
+    segment: str, category: str, scene_type: str, media_focus: str | None = None,
+    story_context: str = "",
 ) -> tuple[str, str]:
     """Return a concrete primary and fallback B-roll query for a narration beat.
 
     The stock APIs work best with visible people, objects, actions and locations.
-    This deliberately uses category-aware terms rather than falling back to a vague
-    post-title search or decorative landscape footage.
+    Rejects one-word generic fallbacks (such as 'exterior') and prefers concrete
+    story-specific multi-word queries when no profile signal matches.
     """
     profile = FOOTAGE_BROLL_PROFILES.get(category, FOOTAGE_BROLL_PROFILES["general_ai"])
     if category == "entertainment":
@@ -975,16 +1049,30 @@ def _footage_brief(
     for signals, concrete_query in CONCRETE_FOOTAGE_MATCHES:
         if any(_matches_footage_signal(text, signal) for signal in signals):
             fallback = profile["fallbacks"][(len(concrete_query) + len(segment)) % len(profile["fallbacks"])]
-            return _metadata_value(concrete_query), _metadata_value(fallback)
+            return (
+                _ensure_multiword_footage_query(concrete_query, segment, story_context, profile["fallbacks"][0]),
+                _ensure_multiword_footage_query(fallback, segment, story_context, profile["fallbacks"][0]),
+            )
 
+    matched_profile = False
     for signals, query in profile["matches"]:
         if any(_matches_footage_signal(text, signal) for signal in signals):
+            matched_profile = True
             break
     else:
         query = profile["fallbacks"][0]
 
     # Variety is useful only after relevance: rotate between equally safe category
     # fallbacks by scene type when no specific concept is named in the narration.
+    if not matched_profile and story_context:
+        story_query = _story_specific_fallback_query(segment, story_context, query)
+        if story_query and not _is_generic_single_word_query(story_query):
+            fallback = profile["fallbacks"][(len(story_query) + len(segment)) % len(profile["fallbacks"])]
+            return (
+                _metadata_value(story_query),
+                _ensure_multiword_footage_query(fallback, segment, story_context, profile["fallbacks"][0]),
+            )
+
     if query == profile["fallbacks"][0] and scene_type in {"ESTABLISH", "PAYOFF"}:
         query = profile["fallbacks"][1 % len(profile["fallbacks"])]
     elif query == profile["fallbacks"][0] and scene_type == "CTA":
@@ -993,7 +1081,10 @@ def _footage_brief(
     fallback = profile["fallbacks"][(len(query) + len(segment)) % len(profile["fallbacks"])]
     if fallback == query and len(profile["fallbacks"]) > 1:
         fallback = profile["fallbacks"][(profile["fallbacks"].index(fallback) + 1) % len(profile["fallbacks"])]
-    return _metadata_value(query), _metadata_value(fallback)
+    return (
+        _ensure_multiword_footage_query(query, segment, story_context, profile["fallbacks"][0]),
+        _ensure_multiword_footage_query(fallback, segment, story_context, profile["fallbacks"][0]),
+    )
 
 
 def _stat_label(segment: str) -> str:
@@ -1119,8 +1210,12 @@ def make_scenes(post, cfg, narration=None, scene_count=None, aspect="9:16"):
         search_segment = _scene_visual_context(
             segment, segments[i - 1] if i else ""
         )
+        story_context = " ".join(
+            str(post.get(key) or "") for key in ("title", "source_title")
+        ).strip()
         broll_query, fallback_query = _footage_brief(
-            search_segment, cat, scene_type, media_focus=scene_focus
+            search_segment, cat, scene_type, media_focus=scene_focus,
+            story_context=story_context,
         )
         # The opening shot must be anchored to this episode's actual lead story.
         # Without this, broad category fallbacks can select the same stock photo
