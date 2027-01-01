@@ -414,21 +414,47 @@ def synthesize(
         import voice_parallel
 
         if voice_parallel.enabled():
-            manifest = voice_parallel.ensure(text, cfg, channel)
+            cache_only = True
+            assemble_timeout = 300
+            try:
+                manifest = voice_parallel.ensure(text, cfg, channel)
+            except Exception as exc:
+                _log(
+                    "VOICE_PARALLEL_FALLBACK in-process Chatterbox clone after "
+                    f"parallel worker failure: {type(exc).__name__}: {str(exc)[:180]}"
+                )
+                manifest = voice_parallel.manifest_for(text, cfg, channel)
+                voice_parallel.restore_available_cache(manifest)
+                remaining = voice_parallel.fallback_timeout_seconds()
+                missing = voice_parallel.missing_chunks(manifest, voice_parallel.cache_dir())
+                if remaining < voice_parallel.MIN_FALLBACK_SECONDS:
+                    raise RuntimeError(
+                        "Not enough workflow time remains for in-process Chatterbox clone "
+                        "synthesis after parallel workers failed; refusing every stock or "
+                        "generic voice fallback."
+                    )
+                cache_only = False
+                assemble_timeout = remaining
+                _log(
+                    f"VOICE_PARALLEL_LOCAL_CLONE missing={len(missing)}/"
+                    f"{len(set(manifest['chunks']))} timeout={assemble_timeout}s "
+                    f"fingerprint=sha256:{manifest['fingerprint']}"
+                )
             child_env = dict(os.environ)
             child_env.pop("CHATTERBOX_GITHUB_TOKEN", None)
             child_env.update({
                 "CHATTERBOX_CHUNK_CACHE": str(voice_parallel.cache_dir()),
                 "CHATTERBOX_CACHE_VOICE_ID": manifest["fingerprint"],
-                "CHATTERBOX_CACHE_ONLY": "true",
+                "CHATTERBOX_CACHE_ONLY": "true" if cache_only else "false",
                 "CHATTERBOX_SHARD_COUNT": "",
                 "CHATTERBOX_SHARD_INDEX": "0",
             })
-            _log(
-                f"VOICE_PARALLEL_ASSEMBLING chunks={len(manifest['chunks'])} "
-                f"fingerprint=sha256:{manifest['fingerprint']}"
-            )
-            proc = _run_voice_process(cmd, 300, child_env)
+            if cache_only:
+                _log(
+                    f"VOICE_PARALLEL_ASSEMBLING chunks={len(manifest['chunks'])} "
+                    f"fingerprint=sha256:{manifest['fingerprint']}"
+                )
+            proc = _run_voice_process(cmd, assemble_timeout, child_env)
         elif _resume_enabled():
             import voice_resume
 

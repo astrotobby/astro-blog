@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -42,6 +43,9 @@ class FakeStore(voice_parallel.Store):
 
     def find_or_create(self, manifest):
         return 1
+
+    def releases(self):
+        return [{"id": 1, "tag_name": voice_parallel.PREFIX + self.manifest["id"], "draft": True}]
 
     def add(self, name, payload):
         self.counter += 1
@@ -158,16 +162,91 @@ class VoiceParallelTests(unittest.TestCase):
     def test_failed_workers_keep_partial_cache_and_fail_closed(self):
         store = FakeStore(self.manifest, [[0], []])
         with patch.object(voice_parallel, "Store", return_value=store):
-            out = self.root / "out.wav"
-            ref = self.root / "ref.wav"
-            ref.write_bytes(wav_bytes())
-            with patch.object(voice_clone, "_chatterbox_python", return_value=Path(sys.executable)), \
-                 patch.object(voice_clone, "_prepare_reference_wav", return_value=ref), \
-                 patch.object(voice_parallel.time, "sleep", return_value=None):
+            with patch.object(voice_parallel.time, "sleep", return_value=None):
                 with self.assertRaisesRegex(RuntimeError, "refusing every stock voice fallback"):
-                    voice_clone.synthesize(self.text, out, self.cfg, channel="digital_nomad")
+                    voice_parallel.populate(self.manifest, store=store, poll_seconds=0)
+        self.assertTrue(chatterbox_cli.valid_cached_chunk(self.cache / self.manifest["chunks"][0]))
+
+    def _local_clone_run(self, captured):
+        def fake_run(cmd, timeout, child_env=None):
+            captured["timeout"] = timeout
+            captured["env"] = dict(child_env or {})
+            Path(cmd[4]).write_bytes(wav_bytes())
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return fake_run
+
+    def test_failed_workers_fall_back_to_in_process_owner_clone(self):
+        store = FakeStore(self.manifest, [[0], []])
+        captured = {}
+        out = self.root / "out.wav"
+        ref = self.root / "ref.wav"
+        ref.write_bytes(wav_bytes())
+        with patch.object(voice_parallel, "Store", return_value=store), \
+             patch.object(voice_clone, "_chatterbox_python", return_value=Path(sys.executable)), \
+             patch.object(voice_clone, "_prepare_reference_wav", return_value=ref), \
+             patch.object(voice_clone, "_run_voice_process", side_effect=self._local_clone_run(captured)), \
+             patch.object(voice_parallel, "fallback_timeout_seconds", return_value=1200), \
+             patch.object(voice_parallel.time, "sleep", return_value=None):
+            result = voice_clone.synthesize(self.text, out, self.cfg, channel="digital_nomad")
+        self.assertEqual(result, out)
+        self.assertTrue(out.is_file())
+        self.assertEqual(captured["env"]["CHATTERBOX_CACHE_ONLY"], "false")
+        self.assertEqual(captured["env"]["CHATTERBOX_CACHE_VOICE_ID"], self.manifest["fingerprint"])
+        self.assertEqual(captured["timeout"], 1200)
+        self.assertTrue(chatterbox_cli.valid_cached_chunk(self.cache / self.manifest["chunks"][0]))
+        self.assertEqual(captured["env"]["REQUIRE_CLONED_VOICE"], "true")
+        self.assertNotEqual((captured["env"].get("NARRATOR") or "").strip().lower(), "edge")
+        self.assertNotIn("edge-tts", (captured["env"].get("NARRATOR") or "").lower())
+
+    def test_parallel_timeout_falls_back_to_in_process_owner_clone(self):
+        store = FakeStore(self.manifest, [[], []])
+        store.find_run = lambda _request_id: {"id": 42, "status": "in_progress", "conclusion": None}
+        store.request = lambda *_args, **_kwargs: types.SimpleNamespace(
+            json=lambda: {"id": 42, "status": "in_progress", "conclusion": None}
+        )
+        captured = {}
+        out = self.root / "out.wav"
+        ref = self.root / "ref.wav"
+        ref.write_bytes(wav_bytes())
+        with patch.object(voice_parallel, "Store", return_value=store), \
+             patch.object(voice_clone, "_chatterbox_python", return_value=Path(sys.executable)), \
+             patch.object(voice_clone, "_prepare_reference_wav", return_value=ref), \
+             patch.object(voice_clone, "_run_voice_process", side_effect=self._local_clone_run(captured)), \
+             patch.object(voice_parallel, "fallback_timeout_seconds", return_value=900), \
+             patch.object(voice_parallel.time, "sleep", return_value=None), \
+             patch.dict(os.environ, {"CHATTERBOX_PARALLEL_TIMEOUT": "0"}):
+            result = voice_clone.synthesize(self.text, out, self.cfg, channel="digital_nomad")
+        self.assertEqual(result, out)
+        self.assertEqual(captured["env"]["CHATTERBOX_CACHE_ONLY"], "false")
+        self.assertEqual(captured["timeout"], 900)
+
+    def test_insufficient_fallback_budget_fails_closed_without_tts(self):
+        store = FakeStore(self.manifest, [[0], []])
+        out = self.root / "out.wav"
+        ref = self.root / "ref.wav"
+        ref.write_bytes(wav_bytes())
+        with patch.object(voice_parallel, "Store", return_value=store), \
+             patch.object(voice_clone, "_chatterbox_python", return_value=Path(sys.executable)), \
+             patch.object(voice_clone, "_prepare_reference_wav", return_value=ref), \
+             patch.object(voice_parallel, "fallback_timeout_seconds", return_value=30), \
+             patch.object(voice_parallel.time, "sleep", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Not enough workflow time remains"):
+                voice_clone.synthesize(self.text, out, self.cfg, channel="digital_nomad")
         self.assertFalse(out.exists())
         self.assertTrue(chatterbox_cli.valid_cached_chunk(self.cache / self.manifest["chunks"][0]))
+
+    def test_fallback_timeout_reserves_render_and_upload_time(self):
+        started = 1_000_000.0
+        with patch.object(voice_parallel, "job_started", return_value=started), \
+             patch.object(voice_parallel.time, "time", return_value=started + 60), \
+             patch.dict(os.environ, {
+                 "CHATTERBOX_JOB_TIMEOUT_MINUTES": "350",
+                 "CHATTERBOX_RENDER_RESERVE_MINUTES": "45",
+                 "CHATTERBOX_FALLBACK_TIMEOUT": "",
+                 "CHATTERBOX_TIMEOUT": "",
+             }):
+            remaining = voice_parallel.fallback_timeout_seconds()
+        self.assertEqual(remaining, (350 - 45) * 60 - 60)
 
     def test_corrupt_cached_chunk_is_not_reused(self):
         path = self.cache / self.manifest["chunks"][0]
