@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 sys.path.append(str(Path.cwd()))  # keep this repo's scripts/common.py ahead of AI-GEMS/clipper
-from common import OUT, ROOT, env, load_config, log, write_json
+from common import OUT, ROOT, env, load_config, log, parse_gemini_api_keys, write_json
 import build_script
 import generate_video as renderer
 import manus_pool
@@ -1658,6 +1658,58 @@ def _free_gemini_model_ids(configured: str) -> list[str]:
     return accepted
 
 
+GEMINI_KEY_ALIASES = (
+    "GEMINI_API_KEYS",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_API_KEY",
+    "GEMINI_KEY",
+)
+_GEMINI_BLOCKED_KEY_FINGERPRINTS: set[str] = set()
+_GEMINI_KEY_CURSOR = 0
+
+
+def _gemini_key_fingerprint(api_key):
+    return hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
+
+
+def _reset_gemini_key_pool_state():
+    """Clear in-process Gemini key rotation state. Used by tests and new runs."""
+    global _GEMINI_KEY_CURSOR
+    _GEMINI_BLOCKED_KEY_FINGERPRINTS.clear()
+    _GEMINI_KEY_CURSOR = 0
+
+
+def _gemini_api_keys():
+    """Return configured Gemini keys from the pool env var and existing aliases."""
+    return parse_gemini_api_keys(*(env(name) for name in GEMINI_KEY_ALIASES))
+
+
+def _available_gemini_keys():
+    keys = []
+    for api_key in _gemini_api_keys():
+        if _gemini_key_fingerprint(api_key) not in _GEMINI_BLOCKED_KEY_FINGERPRINTS:
+            keys.append(api_key)
+    if not keys:
+        return []
+    start = _GEMINI_KEY_CURSOR % len(keys)
+    return keys[start:] + keys[:start]
+
+
+def _mark_gemini_key_unavailable(api_key, status):
+    """Rotate away from a 401/429 key without logging the secret value."""
+    global _GEMINI_KEY_CURSOR
+    fingerprint = _gemini_key_fingerprint(api_key)
+    _GEMINI_BLOCKED_KEY_FINGERPRINTS.add(fingerprint)
+    _GEMINI_KEY_CURSOR += 1
+    pool_size = len(_gemini_api_keys())
+    remaining = len(_available_gemini_keys())
+    log(
+        f"Gemini key slot unavailable (HTTP {status}); "
+        f"{remaining}/{pool_size} configured key(s) remain in this run."
+    )
+
+
 def _normalize_manus_fallback_source_labels(request_text):
     """Normalize the generic source-bundle format so Manus can compact evidence safely."""
     value = str(request_text or "")
@@ -1877,7 +1929,7 @@ def _generate_with_openrouter(prompt, system=""):
                 if retryable and attempt == 0:
                     retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
                     try:
-                        delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 3.0
+                        delay = min(20.0, max(1.0, float(retry_after))) if retry_after else 3.0
                     except (TypeError, ValueError):
                         delay = 3.0
                     log(f"OpenRouter model {model_id} unavailable (HTTP {status or 'network'}); retrying once in {delay:.0f}s.")
@@ -1947,7 +1999,7 @@ def _compatible_gateway_generate(provider, base_url, api_key, model_ids, prompt,
                     delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
                 except (TypeError, ValueError, OverflowError):
                     delay = 15.0
-        return max(1.0, min(delay, 60.0))
+        return max(1.0, min(delay, 20.0))
 
     models = list(dict.fromkeys(model_ids))[:8]
     for model_id in models:
@@ -2099,6 +2151,30 @@ def _generate_with_xkiro(prompt, system=""):
 
 
 
+# Dead FreeLLMAPI fallbacks must never stall a render. Cap each retry sleep and
+# the whole provider's wait so a 429/404 cannot burn 3 × 300s.
+FREELLMAPI_RETRY_MAX_DELAY_SECONDS = 20
+FREELLMAPI_RETRY_TOTAL_SLEEP_SECONDS = 20
+FREELLMAPI_RATE_LIMIT_MAX_ATTEMPTS = 2
+FREELLMAPI_FAIL_FAST_STATUSES = frozenset({401, 403, 404})
+
+
+def _freellmapi_retry_ceiling():
+    try:
+        maximum = int(env("FREELLMAPI_RETRY_MAX_DELAY_SECONDS", str(FREELLMAPI_RETRY_MAX_DELAY_SECONDS)))
+    except (TypeError, ValueError):
+        maximum = FREELLMAPI_RETRY_MAX_DELAY_SECONDS
+    return max(1, min(maximum, FREELLMAPI_RETRY_MAX_DELAY_SECONDS))
+
+
+def _freellmapi_total_sleep_budget():
+    try:
+        budget = int(env("FREELLMAPI_RETRY_TOTAL_SLEEP_SECONDS", str(FREELLMAPI_RETRY_TOTAL_SLEEP_SECONDS)))
+    except (TypeError, ValueError):
+        budget = FREELLMAPI_RETRY_TOTAL_SLEEP_SECONDS
+    return max(0, min(budget, FREELLMAPI_RETRY_TOTAL_SLEEP_SECONDS))
+
+
 def _generate_with_freellmapi(prompt, system="", model_override=None):
     """Call the optional FreeLLMAPI sidecar; retry only explicit transient upstream responses."""
     api_key = env("FREELLMAPI_API_KEY")
@@ -2119,11 +2195,14 @@ def _generate_with_freellmapi(prompt, system="", model_override=None):
         max_attempts = 4
     max_attempts = max(1, min(max_attempts, 5))
     transient_statuses = {408, 429, 500, 502, 503, 504}
+    slept_seconds = 0.0
+    rate_limit_attempts = 0
 
     def retry_delay(response, attempt):
-        """Honor upstream Retry-After; otherwise use longer bounded backoff for rate limits."""
+        """Honor upstream Retry-After; otherwise use a short bounded backoff."""
         headers = getattr(response, "headers", {}) or {}
         retry_after = str(headers.get("Retry-After") or "").strip()
+        maximum = float(_freellmapi_retry_ceiling())
         if retry_after:
             try:
                 requested = float(retry_after)
@@ -2136,26 +2215,16 @@ def _generate_with_freellmapi(prompt, system="", model_override=None):
                 except (TypeError, ValueError, OverflowError):
                     requested = 0
             if requested > 0:
-                try:
-                    maximum = int(env("FREELLMAPI_RETRY_MAX_DELAY_SECONDS", "300"))
-                except (TypeError, ValueError):
-                    maximum = 300
-                maximum = max(1, min(maximum, 900))
-                return min(float(maximum), max(1.0, requested))
+                return min(maximum, max(1.0, requested))
 
         status = getattr(response, "status_code", None)
-        default_base = 15 if status == 429 else 5
+        default_base = 8 if status == 429 else 5
         try:
             base = float(env("FREELLMAPI_RETRY_BASE_DELAY_SECONDS", str(default_base)))
         except (TypeError, ValueError):
             base = float(default_base)
-        base = max(1.0, min(base, 120.0))
-        try:
-            maximum = int(env("FREELLMAPI_RETRY_MAX_DELAY_SECONDS", "300"))
-        except (TypeError, ValueError):
-            maximum = 300
-        maximum = max(1, min(maximum, 900))
-        return min(float(maximum), base * (2 ** max(0, attempt - 1)))
+        base = max(1.0, min(base, maximum))
+        return min(maximum, base * (2 ** max(0, attempt - 1)))
 
     for attempt in range(1, max_attempts + 1):
         try:
@@ -2180,15 +2249,30 @@ def _generate_with_freellmapi(prompt, system="", model_override=None):
                 response.raise_for_status()
             except requests.HTTPError:
                 status = getattr(response, "status_code", None)
+                if status in FREELLMAPI_FAIL_FAST_STATUSES:
+                    raise
+                if status == 429:
+                    rate_limit_attempts += 1
+                    if rate_limit_attempts >= FREELLMAPI_RATE_LIMIT_MAX_ATTEMPTS:
+                        raise
                 if status not in transient_statuses or attempt >= max_attempts:
                     raise
                 delay = retry_delay(response, attempt)
+                remaining_budget = _freellmapi_total_sleep_budget() - slept_seconds
+                if remaining_budget < 1.0:
+                    log(
+                        f"FreeLLMAPI transient HTTP {status}; retry sleep budget exhausted, "
+                        "continuing to the next provider."
+                    )
+                    return ""
+                delay = min(delay, remaining_budget)
                 log(
                     f"FreeLLMAPI transient HTTP {status}; retrying attempt "
                     f"{attempt + 1}/{max_attempts} after {delay:.0f}s "
                     f"({'upstream Retry-After' if str((getattr(response, 'headers', {}) or {}).get('Retry-After') or '').strip() else 'bounded backoff'})."
                 )
                 time_module.sleep(delay)
+                slept_seconds += delay
                 continue
 
             output = _compatible_chat_text(response.json())
@@ -2882,21 +2966,26 @@ def _generate_text(
 ):
     """Route a script stage through a coordinated pool and validate before accepting it.
 
-    Gemini is the normal first writer. Independent reviewer/revision stages can
-    prefer the remaining providers first, then fall back to Gemini if every other
-    configured route is exhausted. Empty or malformed text never blocks failover.
+    Gemini is an optional first writer when a Free Tier key pool is configured.
+    Independent reviewer/revision stages can prefer the remaining providers first,
+    then fall back to Gemini if every other configured route is exhausted. Empty
+    or malformed text never blocks failover. A 401/429 rotates to the next Gemini
+    key immediately; once the pool is exhausted, Manus, OpenRouter, OpenCode and
+    the other configured providers run without waiting on Gemini.
     """
     gemini_api_enabled = env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
-    gemini_key = env("GEMINI_API_KEY") if gemini_api_enabled else ""
+    gemini_keys = _available_gemini_keys() if gemini_api_enabled else []
+    gemini_key = gemini_keys[0] if gemini_keys else ""
     primary = env("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     if gemini_key and primary not in FREE_GEMINI_MODEL_IDS:
         log(f"Skipping non-Free-Tier Gemini model {primary}; only approved Flash-Lite models are allowed.")
         gemini_key = ""
+        gemini_keys = []
 
     gemini_errors = []
 
     def generate_with_gemini():
-        if not gemini_key:
+        if not gemini_keys:
             return ""
         fallback_config = env("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite")
         fallback_models = [
@@ -2906,19 +2995,20 @@ def _generate_text(
         for candidate in _free_gemini_model_ids(env("GEMINI_FALLBACK_MODEL", "")):
             if candidate != primary and candidate not in fallback_models:
                 fallback_models.append(candidate)
-        headers = {
-            "x-goog-api-key": gemini_key,
-            "Content-Type": "application/json",
-        }
 
         def call_gemini(
             model_id,
+            api_key,
             attempts=GEMINI_MAX_ATTEMPTS,
             *,
             prompt_override=None,
             system_override=None,
         ):
             last_error = None
+            headers = {
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+            }
             generation_config = {"maxOutputTokens": 11000}
             if response_schema:
                 # Structured output makes the requested stage contract explicit.
@@ -2978,14 +3068,18 @@ def _generate_text(
                 except requests.RequestException as exc:
                     last_error = exc
                     status = getattr(getattr(exc, "response", None), "status_code", None)
-                    retryable = status in (429, 500, 502, 503, 504) or status is None
+                    # Account-level auth/quota failures rotate immediately. Do not
+                    # sleep on the same exhausted key or stall the provider chain.
+                    if status in (401, 403, 429):
+                        break
+                    retryable = status in (500, 502, 503, 504) or status is None
                     if not retryable or attempt == attempts - 1:
                         break
                     retry_after = getattr(
                         getattr(exc, "response", None), "headers", {}
                     ).get("Retry-After")
                     try:
-                        delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 4.0 * (2 ** attempt)
+                        delay = min(20.0, max(1.0, float(retry_after))) if retry_after else 4.0 * (2 ** attempt)
                     except (TypeError, ValueError):
                         delay = 4.0 * (2 ** attempt)
                     log(
@@ -2997,10 +3091,10 @@ def _generate_text(
                 raise last_error
             raise RuntimeError(f"Gemini {model_id} returned no usable text")
 
-        def call_with_contract_repair(model_id, attempts):
+        def call_with_contract_repair(model_id, api_key, attempts):
             """Retry one rejected structured completion once, using the same free model and evidence."""
             try:
-                return call_gemini(model_id, attempts=attempts)
+                return call_gemini(model_id, api_key, attempts=attempts)
             except _GeminiStageContractError as contract_error:
                 if response_schema is None or validator is None:
                     raise
@@ -3036,6 +3130,7 @@ def _generate_text(
                 try:
                     return call_gemini(
                         model_id,
+                        api_key,
                         attempts=1,
                         prompt_override=repair_prompt,
                         system_override=repair_system,
@@ -3046,53 +3141,69 @@ def _generate_text(
                         f"({type(repair_error).__name__})."
                     ) from repair_error
 
-        try:
-            output = call_with_contract_repair(primary, GEMINI_MAX_ATTEMPTS)
-            if output:
-                return output
-            gemini_errors.append(f"{primary}:invalid-output")
-        except Exception as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status is None and "failed the requested stage contract" in str(exc):
-                gemini_errors.append(
-                    f"{primary}:contract ({_redact_contract_detail(str(exc))})"
-                )
-                log(
-                    f"Gemini primary {primary} failed the stage contract; "
-                    "checking remaining models/providers."
-                )
-            else:
-                gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
-                log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
-            if status not in (401, 403):
-                for fallback_model in fallback_models:
-                    try:
-                        output = call_with_contract_repair(
-                            fallback_model,
-                            GEMINI_FALLBACK_ATTEMPTS,
-                        )
-                        if output:
-                            return output
-                        gemini_errors.append(f"{fallback_model}:invalid-output")
-                    except Exception as fallback_error:
-                        fallback_status = getattr(
-                            getattr(fallback_error, "response", None), "status_code", None
-                        )
-                        if fallback_status is None and "failed the requested stage contract" in str(fallback_error):
-                            gemini_errors.append(
-                                f"{fallback_model}:contract ({_redact_contract_detail(str(fallback_error))})"
+        for api_key in list(_available_gemini_keys() or gemini_keys):
+            try:
+                output = call_with_contract_repair(primary, api_key, GEMINI_MAX_ATTEMPTS)
+                if output:
+                    return output
+                gemini_errors.append(f"{primary}:invalid-output")
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status in (401, 403, 429):
+                    _mark_gemini_key_unavailable(api_key, status)
+                    gemini_errors.append(f"{primary}:HTTP {status}")
+                    continue
+                if status is None and "failed the requested stage contract" in str(exc):
+                    gemini_errors.append(
+                        f"{primary}:contract ({_redact_contract_detail(str(exc))})"
+                    )
+                    log(
+                        f"Gemini primary {primary} failed the stage contract; "
+                        "checking remaining models/providers."
+                    )
+                else:
+                    gemini_errors.append(f"{primary}:HTTP {status or type(exc).__name__}")
+                    log(f"Gemini primary {primary} failed (HTTP {status or type(exc).__name__}); checking remaining models/providers.")
+                if status not in (401, 403, 429):
+                    rotated = False
+                    for fallback_model in fallback_models:
+                        try:
+                            output = call_with_contract_repair(
+                                fallback_model,
+                                api_key,
+                                GEMINI_FALLBACK_ATTEMPTS,
                             )
-                            log(
-                                f"Gemini fallback {fallback_model} failed the stage contract; continuing."
+                            if output:
+                                return output
+                            gemini_errors.append(f"{fallback_model}:invalid-output")
+                        except Exception as fallback_error:
+                            fallback_status = getattr(
+                                getattr(fallback_error, "response", None), "status_code", None
                             )
-                        else:
-                            gemini_errors.append(
-                                f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
-                            )
-                            log(
-                                f"Gemini fallback {fallback_model} failed "
-                                f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
-                            )
+                            if fallback_status in (401, 403, 429):
+                                _mark_gemini_key_unavailable(api_key, fallback_status)
+                                gemini_errors.append(f"{fallback_model}:HTTP {fallback_status}")
+                                rotated = True
+                                break
+                            if fallback_status is None and "failed the requested stage contract" in str(fallback_error):
+                                gemini_errors.append(
+                                    f"{fallback_model}:contract ({_redact_contract_detail(str(fallback_error))})"
+                                )
+                                log(
+                                    f"Gemini fallback {fallback_model} failed the stage contract; continuing."
+                                )
+                            else:
+                                gemini_errors.append(
+                                    f"{fallback_model}:HTTP {fallback_status or type(fallback_error).__name__}"
+                                )
+                                log(
+                                    f"Gemini fallback {fallback_model} failed "
+                                    f"(HTTP {fallback_status or type(fallback_error).__name__}); continuing."
+                                )
+                    if rotated:
+                        continue
+        if gemini_errors:
+            log("Gemini key pool exhausted; continuing to Manus, OpenRouter, OpenCode and other configured providers.")
         return ""
 
     fallback_attempts = []
@@ -4285,7 +4396,7 @@ def _has_text_provider_configured():
     """Recognize providers only when their credentials and explicit opt-ins agree."""
     gemini_ready = (
         env("ALLOW_GEMINI_API", "false").strip().lower() == "true"
-        and bool(env("GEMINI_API_KEY"))
+        and bool(_gemini_api_keys())
         and env("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() in FREE_GEMINI_MODEL_IDS
     )
     free_routes = any(
@@ -4766,16 +4877,51 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
 
 
 
-YOUTUBE_DESCRIPTION_LIMIT = 5000
+# Stay strictly under YouTube's 5,000-character description ceiling.
+YOUTUBE_DESCRIPTION_LIMIT = 4900
+YOUTUBE_HASHTAG_PATTERN = re.compile(r"(?<!\w)#[A-Za-z0-9_]+")
+YOUTUBE_CREDIT_MARKERS = (
+    "Stock footage:",
+    "Videos by Coverr:",
+    "Video attribution (CC BY):",
+)
+YOUTUBE_PROVIDER_CREDIT_LABELS = (
+    ("coverr", "Coverr"),
+    ("pexels", "Pexels"),
+    ("pixabay", "Pixabay"),
+    ("wikimedia commons video", "Wikimedia Commons"),
+    ("wikimedia commons", "Wikimedia Commons"),
+    ("nasa images video", "NASA"),
+    ("openverse", "Openverse"),
+)
 
 
 def _youtube_description_length(text):
-    """YouTube measures snippet.description in UTF-8 bytes (maximum 5,000)."""
-    return len(str(text or "").encode("utf-8"))
+    """YouTube's description ceiling is 5,000 characters; measure chars and UTF-8 bytes."""
+    value = str(text or "")
+    return max(len(value), len(value.encode("utf-8")))
+
+
+def _strip_youtube_hashtags(text):
+    cleaned = YOUTUBE_HASHTAG_PATTERN.sub("", str(text or ""))
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" *\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _strip_generated_youtube_credits(description):
+    text = str(description or "")
+    cut = len(text)
+    for marker in YOUTUBE_CREDIT_MARKERS:
+        index = text.find(marker)
+        if index != -1:
+            cut = min(cut, index)
+    return text[:cut].rstrip()
 
 
 def _shorten_youtube_text(text, limit):
-    """Shorten text to at most ``limit`` UTF-8 bytes, preferring a word boundary."""
+    """Shorten text to at most ``limit`` characters/bytes, preferring a word boundary."""
     text = str(text or "")
     if limit <= 0:
         return ""
@@ -4785,34 +4931,99 @@ def _shorten_youtube_text(text, limit):
         return ""
     budget = limit - len("…".encode("utf-8"))
     shortened = text.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    if len(shortened) > budget:
+        shortened = shortened[:budget]
     if " " in shortened:
         shortened = shortened.rsplit(" ", 1)[0]
     shortened = shortened.rstrip(" ,;:-–—")
-    return (shortened + "…") if shortened else ""
+    result = (shortened + "…") if shortened else ""
+    while result and _youtube_description_length(result) > limit:
+        result = result[:-1]
+    return result
+
+
+def _provider_level_stock_credit(sources):
+    labels = []
+    seen = set()
+    providers = {
+        str(source.get("provider") or "").strip().casefold()
+        for source in (sources or [])
+    }
+    for provider, label in YOUTUBE_PROVIDER_CREDIT_LABELS:
+        if provider in providers and label not in seen:
+            labels.append(label)
+            seen.add(label)
+    if not labels:
+        return ""
+    return "Stock footage: " + ", ".join(labels) + "."
+
+
+def _compact_cc_by_attribution(grouped, source_page_prefix, budget):
+    """Keep license URLs and as many CC BY works as fit in the remaining budget."""
+    header_lines = [
+        "Video attribution (CC BY):",
+        "Changes: trimmed and converted for this video.",
+        "Commons source pages: " + source_page_prefix,
+    ]
+    entries = []
+    for (license_label, license_url), group_entries in sorted(grouped.items()):
+        header_lines.append(f"{license_label}: {license_url}")
+        entries.extend(group_entries)
+
+    def render(kept, omitted, include_titles=True):
+        lines = list(header_lines)
+        by_creator: dict[str, list[str]] = {}
+        for entry in kept:
+            item = (
+                f"{entry['title']} — {entry['source_ref']}"
+                if include_titles
+                else entry["source_ref"]
+            )
+            by_creator.setdefault(entry["creator"], []).append(item)
+        for creator, items in by_creator.items():
+            lines.append(f"{creator}: " + "; ".join(items))
+        if omitted:
+            lines.append(
+                f"Additional CC BY footage ({omitted} work(s)) is recorded in the video provenance."
+            )
+        return "\n".join(lines)
+
+    kept = list(entries)
+    omitted = 0
+    attribution = render(kept, omitted, include_titles=True)
+    if _youtube_description_length(attribution) > budget:
+        attribution = render(kept, omitted, include_titles=False)
+    while kept and _youtube_description_length(attribution) > budget:
+        kept.pop()
+        omitted += 1
+        attribution = render(kept, omitted, include_titles=False)
+    if _youtube_description_length(attribution) > budget:
+        attribution = _shorten_youtube_text(attribution, budget)
+    return attribution
 
 
 def add_coverr_attribution(package, stock_sources):
-    """Add compact, complete provider and CC BY video credits to the YouTube description."""
+    """Add compact provider-level and bounded CC BY credits under the YouTube cap."""
     updated = dict(package or {})
-    description = str(updated.get("description") or "").strip()
+    description = _strip_youtube_hashtags(
+        _strip_generated_youtube_credits(updated.get("description") or "")
+    )
     sources = list(stock_sources or [])
 
     uses_coverr = any(
         str(source.get("provider") or "").strip().casefold() == "coverr"
         for source in sources
     )
-    if uses_coverr and "coverr.co" not in description.casefold():
-        credit = "Videos by Coverr: https://coverr.co/"
-        description = f"{description}\n\n{credit}".strip()
+    credit_blocks = []
+    if uses_coverr:
+        credit_blocks.append("Videos by Coverr: https://coverr.co/")
+    provider_credit = _provider_level_stock_credit(sources)
+    if provider_credit:
+        credit_blocks.append(provider_credit)
 
-    # Put each license URL once per license group instead of repeating it for every
-    # clip. Each CC BY work still retains its exact title, creator and source URL.
-    # This keeps the mandatory attribution while leaving room for the editorial
-    # description under YouTube's hard 5,000-character limit.
     grouped: dict[tuple[str, str], list[dict]] = {}
     seen_source_urls: set[str] = set()
     source_page_prefix = "https://commons.wikimedia.org/wiki/"
-    compact_source_refs: list[str] = []
     for source in sources:
         provider = str(source.get("provider") or "").strip().casefold()
         license_id = str(source.get("license") or "").strip().casefold()
@@ -4833,94 +5044,58 @@ def add_coverr_attribution(package, stock_sources):
         license_label = re.sub(
             r"\s+", " ", str(source.get("license_version") or "CC BY")
         ).strip()
-        if source_url.startswith(source_page_prefix):
-            source_ref = source_url[len(source_page_prefix):]
-            compact_source_refs.append(source_ref)
-        else:
-            source_ref = source_url
+        source_ref = (
+            source_url[len(source_page_prefix):]
+            if source_url.startswith(source_page_prefix)
+            else source_url
+        )
         grouped.setdefault((license_label, license_url), []).append(
-            {"line": f"- {title} — {creator}: {source_ref}", "title": title,
-             "creator": creator, "source_ref": source_ref}
+            {"title": title, "creator": creator, "source_ref": source_ref}
         )
 
+    credit_prefix = "\n\n".join(credit_blocks)
+    attribution = ""
     if grouped:
-        marker = "Video attribution (CC BY):"
-        # Replace any prior generated block so reruns are idempotent.
-        description = description.split(marker, 1)[0].rstrip()
-        header_lines = [
-            marker,
-            "Changes: trimmed and converted for this video.",
-            "Commons source pages: " + source_page_prefix,
-        ]
-        groups = []
-        for (license_label, license_url), entries in sorted(grouped.items()):
-            groups.append((f"{license_label}: {license_url}", entries))
+        # Prefer keeping every compact CC BY work. Shorten the editorial text
+        # first; drop individual works only when the credit block itself cannot fit.
+        attribution = _compact_cc_by_attribution(
+            grouped, source_page_prefix, YOUTUBE_DESCRIPTION_LIMIT
+        )
 
-        def render_attribution(title_limit=None):
-            lines = list(header_lines)
-            for license_line, entries in groups:
-                lines.append(license_line)
-                for entry in entries:
-                    if title_limit is None:
-                        lines.append(entry["line"])
-                    else:
-                        title = _shorten_youtube_text(entry["title"], title_limit) or "…"
-                        lines.append(f"- {title} — {entry['creator']}: {entry['source_ref']}")
-            return "\n".join(lines)
+    reserved = 0
+    if credit_prefix:
+        reserved += _youtube_description_length(credit_prefix) + 2
+    if attribution:
+        reserved += _youtube_description_length(attribution) + 2
+    editorial_budget = max(40, YOUTUBE_DESCRIPTION_LIMIT - reserved)
+    if _youtube_description_length(description) > editorial_budget:
+        description = _shorten_youtube_text(description, editorial_budget)
 
-        attribution = render_attribution()
-        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
-            # Credit-heavy renders: keep every CC BY work's creator, source page and
-            # license, and shorten only the work titles until the block fits.
-            for title_limit in (120, 90, 60, 40, 24, 12):
-                attribution = render_attribution(title_limit)
-                if _youtube_description_length(attribution) <= YOUTUBE_DESCRIPTION_LIMIT:
-                    break
-        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
-            # Still too long: group works by license and creator, and list each
-            # Commons source page once. A Commons file page title is the work
-            # title, so a title identical to its file name is not repeated; a
-            # differing title is kept next to its source page.
-            from urllib.parse import unquote
+    parts = [description] if description else []
+    if credit_prefix:
+        parts.append(credit_prefix)
+    if attribution:
+        parts.append(attribution)
+    description = "\n\n".join(part for part in parts if part).strip()
 
-            lines = list(header_lines)
-            for (license_label, license_url), entries in sorted(grouped.items()):
-                lines.append(f"{license_label}: {license_url}")
-                by_creator: dict[str, list[str]] = {}
-                for entry in entries:
-                    ref = entry["source_ref"]
-                    file_title = unquote(ref).replace("_", " ")
-                    if file_title.startswith("File:"):
-                        file_title = file_title[len("File:"):]
-                    title_norm = unquote(entry["title"]).replace("_", " ").strip()
-                    if title_norm and title_norm != file_title.strip():
-                        item = f"{entry['title']} ({ref})"
-                    else:
-                        item = ref
-                    by_creator.setdefault(entry["creator"], []).append(item)
-                for creator, items in by_creator.items():
-                    lines.append(f"{creator}: " + "; ".join(items))
-            attribution = "\n".join(lines)
-        if _youtube_description_length(attribution) > YOUTUBE_DESCRIPTION_LIMIT:
-            raise RuntimeError(
-                f"Required footage attributions alone need {_youtube_description_length(attribution)} bytes; "
-                "the 5,000-byte YouTube limit would be exceeded."
-            )
-        available = YOUTUBE_DESCRIPTION_LIMIT - _youtube_description_length(attribution) - 2
-        if _youtube_description_length(description) > available:
-            # Keep the opening summary and search context, not a broken credit list.
-            description = _shorten_youtube_text(description, available)
-        description = f"{description}\n\n{attribution}".strip()
+    if grouped and _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
+        prefix_parts = [part for part in (description.split("\n\nVideo attribution (CC BY):", 1)[0],) if part]
+        prefix = prefix_parts[0] if prefix_parts else ""
+        available = YOUTUBE_DESCRIPTION_LIMIT - _youtube_description_length(prefix) - 2
+        attribution = _compact_cc_by_attribution(
+            grouped, source_page_prefix, max(120, available)
+        )
+        description = f"{prefix}\n\n{attribution}".strip() if prefix else attribution
 
+    description = _strip_youtube_hashtags(description)
     if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-        # No CC BY block absorbed the overflow (for example a long saved editorial
-        # description). Shorten the editorial text instead of failing the render.
         description = _shorten_youtube_text(description, YOUTUBE_DESCRIPTION_LIMIT)
     if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
-        raise RuntimeError(
-            f"YouTube description is {_youtube_description_length(description)} bytes after limiting; "
-            "the 5,000-byte YouTube limit would be exceeded."
-        )
+        description = description[:YOUTUBE_DESCRIPTION_LIMIT]
+    if "#" in description:
+        description = _strip_youtube_hashtags(description)
+        if _youtube_description_length(description) > YOUTUBE_DESCRIPTION_LIMIT:
+            description = _shorten_youtube_text(description, YOUTUBE_DESCRIPTION_LIMIT)
     updated["description"] = description
     return updated
 
@@ -5280,8 +5455,8 @@ def upload_scheduled(yt,path,package,channel,target,on_uploaded=None):
     contains_synthetic_media = bool(package.get("contains_synthetic_media"))
     if _youtube_description_length(package["description"]) > YOUTUBE_DESCRIPTION_LIMIT:
         raise RuntimeError(
-            f"YouTube description is {_youtube_description_length(package['description'])} bytes; "
-            "refusing to upload above the 5,000-byte YouTube limit."
+            f"YouTube description is {_youtube_description_length(package['description'])} characters; "
+            "refusing to upload above the 4,900-character YouTube safety limit."
         )
     body={"snippet":{"title":package["title"][:95],"description":package["description"],
                      "tags":package["tags"][:15],"categoryId":CHANNELS[channel]["category"]},

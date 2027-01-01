@@ -363,6 +363,7 @@ class PrivateQualityCheckPackageTests(unittest.TestCase):
 
 class FootageBriefTests(unittest.TestCase):
     def setUp(self):
+        generate_video._reset_gemini_key_pool_state()
         self.cfg = copy.deepcopy(load_config())
         self.cfg["visuals"]["scenes"] = 7
         self.cfg["script"]["target_seconds"] = 40
@@ -1859,7 +1860,9 @@ class FootageBriefTests(unittest.TestCase):
         }
         result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
-        self.assertLessEqual(len(description), 5000)
+        self.assertLessEqual(len(description), 4900)
+        self.assertLessEqual(len(description.encode("utf-8")), 4900)
+        self.assertNotRegex(description, r"(?<!\w)#\w+")
         self.assertIn("CC BY 4.0: https://creativecommons.org/licenses/by/4.0/", description)
         self.assertEqual(description.count("https://creativecommons.org/licenses/by/4.0/"), 1)
         self.assertIn("Changes: trimmed and converted for this video.", description)
@@ -1900,7 +1903,8 @@ class FootageBriefTests(unittest.TestCase):
         package = {"title": "Credit heavy", "description": "A concise editorial description. " * 6}
         result = longform_pipeline.add_coverr_attribution(package, sources)
         description = result["description"]
-        self.assertLessEqual(len(description.encode("utf-8")), 5000)
+        self.assertLessEqual(len(description), 4900)
+        self.assertLessEqual(len(description.encode("utf-8")), 4900)
         self.assertIn("Changes: trimmed and converted for this video.", description)
         self.assertEqual(description.count("https://creativecommons.org/licenses/by/4.0/"), 1)
         for source in sources:
@@ -1920,13 +1924,55 @@ class FootageBriefTests(unittest.TestCase):
         result = longform_pipeline.add_coverr_attribution(
             package, [{"id": "pexels:1", "provider": "Pexels", "title": "clip"}]
         )
-        self.assertLessEqual(len(result["description"].encode("utf-8")), 5000)
+        self.assertLessEqual(len(result["description"]), 4900)
+        self.assertLessEqual(len(result["description"].encode("utf-8")), 4900)
         self.assertTrue(result["description"].startswith("word word"))
 
     def test_multibyte_description_respects_youtube_byte_limit(self):
         package = {"title": "Unicode", "description": "日本語の説明文です。" * 400}
         result = longform_pipeline.add_coverr_attribution(package, [])
-        self.assertLessEqual(len(result["description"].encode("utf-8")), 5000)
+        self.assertLessEqual(len(result["description"]), 4900)
+        self.assertLessEqual(len(result["description"].encode("utf-8")), 4900)
+
+    def test_credit_overflow_from_164_stock_clips_stays_under_4900_without_hashtags(self):
+        sources = []
+        for index in range(164):
+            sources.append({
+                "id": f"wikimedia-commons-video:overflow-{index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Documentary laboratory process camera angle {index}.webm",
+                "creator": f"Camera operator {index}",
+                "source_url": (
+                    "https://commons.wikimedia.org/wiki/"
+                    f"File:Documentary_laboratory_process_camera_angle_{index}.webm"
+                ),
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            })
+            sources.append({
+                "id": f"pexels:overflow-{index}",
+                "provider": "Pexels",
+                "creator": f"Pexels creator {index}",
+                "source_url": f"https://www.pexels.com/video/{index}",
+            })
+        package = {
+            "title": "Overflow",
+            "description": "A sourced report. #AI #Technology #Longform",
+        }
+        result = longform_pipeline.add_coverr_attribution(package, sources)
+        description = result["description"]
+        self.assertLessEqual(len(description), 4900)
+        self.assertLessEqual(len(description.encode("utf-8")), 4900)
+        self.assertNotRegex(description, r"(?<!\w)#\w+")
+        self.assertIn("Stock footage:", description)
+        self.assertIn("Pexels", description)
+        self.assertIn("Wikimedia Commons", description)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
+            description,
+        )
 
     def test_upload_sends_full_description_within_youtube_limit(self):
         import inspect
@@ -1948,7 +1994,11 @@ class FootageBriefTests(unittest.TestCase):
         }
         package = {"title": "Test", "description": "A concise video description."}
         result = longform_pipeline.add_coverr_attribution(package, [source])
-        self.assertEqual(result["description"], package["description"])
+        self.assertEqual(
+            result["description"],
+            package["description"] + "\n\nStock footage: Wikimedia Commons.",
+        )
+        self.assertNotIn("Video attribution (CC BY):", result["description"])
 
     def test_commons_cc_by_video_without_required_source_links_fails_closed(self):
         source = {
@@ -2791,6 +2841,9 @@ class VoiceAndEditTimingTests(unittest.TestCase):
 
 
 class SceneVisualMatchTests(unittest.TestCase):
+    def setUp(self):
+        generate_video._reset_gemini_key_pool_state()
+
     def _response(self, payload):
         return SimpleNamespace(
             raise_for_status=lambda: None,
@@ -3068,9 +3121,115 @@ class SceneVisualMatchTests(unittest.TestCase):
         self.assertEqual(post.call_count, 1)
         sleep.assert_not_called()
 
+    def test_visual_verifier_rotates_gemini_keys_on_429_without_logging_secrets(self):
+        env_map = {
+            **self._ENV,
+            "GEMINI_API_KEYS": "visual-key-one,visual-key-two",
+            "GEMINI_API_KEY": "visual-key-one",
+        }
+        responses = [self._http_error(429, {"Retry-After": "15"}), self._response(self._MATCH)]
+        with (
+            patch.dict(os.environ, env_map, clear=False),
+            patch.object(generate_video, "_scene_visual_sample_frames", return_value=[b"f1", b"f2", b"f3"]),
+            patch.object(generate_video.time, "sleep") as sleep,
+            patch.object(generate_video.requests, "post", side_effect=responses) as post,
+            patch.object(generate_video, "log") as logged,
+        ):
+            result = self._verify_phone()
+        self.assertTrue(result["passed"])
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0].kwargs["headers"]["x-goog-api-key"], "visual-key-one")
+        self.assertEqual(post.call_args_list[1].kwargs["headers"]["x-goog-api-key"], "visual-key-two")
+        sleep.assert_not_called()
+        logged_text = " ".join(str(call.args[0]) for call in logged.call_args_list)
+        self.assertNotIn("visual-key-one", logged_text)
+        self.assertNotIn("visual-key-two", logged_text)
+
+    def test_local_prerank_prefers_metadata_match_duration_and_freshness(self):
+        ranked = generate_video._prerank_broll_candidates(
+            [
+                {
+                    "id": "pexels:generic",
+                    "provider": "Pexels",
+                    "score": 1.0,
+                    "title": "city skyline at dusk",
+                    "duration": 2.0,
+                    "creator": "Used Creator",
+                },
+                {
+                    "id": "coverr:match",
+                    "provider": "Coverr",
+                    "score": 0.8,
+                    "title": "technician repairing smartphone screen",
+                    "tags": "phone repair technician",
+                    "duration": 12.0,
+                    "creator": "Fresh Creator",
+                },
+            ],
+            "smartphone screen repair technician",
+            recent_ids={"pexels:generic"},
+            used_creators={"Used Creator"},
+        )
+        self.assertEqual(ranked[0]["id"], "coverr:match")
+
+    def test_scene_visual_verify_budget_caps_gemini_calls_after_local_prerank(self):
+        candidates = [
+            {
+                "id": f"coverr:candidate-{index}",
+                "provider": "Coverr",
+                "creator": f"Creator {index}",
+                "score": 1.0 - (index * 0.01),
+                "url": f"https://cdn.coverr.test/{index}.mp4",
+                "source_url": f"https://coverr.co/{index}",
+                "query": "smartphone screen repair technician",
+                "title": f"smartphone screen repair technician {index}",
+                "duration": 12,
+            }
+            for index in range(6)
+        ]
+
+        def fake_download(_candidate, destination, _timeout):
+            Path(destination).write_bytes(b"moving-footage" * 512)
+            return True
+
+        with TemporaryDirectory() as temporary_dir:
+            with (
+                patch.dict(os.environ, {
+                    "AI_GEMS_REQUIRE_SCENE_VISUAL_MATCH": "true",
+                    "GEMINI_API_KEY": "unit-test-key",
+                }, clear=False),
+                patch.object(generate_video, "OUT", Path(temporary_dir)),
+                patch.object(generate_video, "_contextual_fallback_queries", return_value=[]),
+                patch.object(generate_video, "_coverr_search_variants", return_value=["smartphone screen repair technician"]),
+                patch.object(generate_video, "_coverr_video_search", return_value=candidates),
+                patch.object(generate_video, "_coverr_unused_cached_candidates", return_value=[]),
+                patch.object(generate_video, "_pexels_video_search", return_value=[]),
+                patch.object(generate_video, "_pixabay_video_search", return_value=[]),
+                patch.object(generate_video, "_wikimedia_commons_video_search", return_value=[]),
+                patch.object(generate_video, "_nasa_video_search", return_value=[]),
+                patch.object(generate_video, "_download_candidate", side_effect=fake_download),
+                patch.object(generate_video, "_video_motion_score", return_value=3.4),
+                patch.object(generate_video, "_longform_motion_required", return_value=True),
+                patch.object(generate_video, "_verify_scene_visual_match", return_value={
+                    "passed": False, "status": "rejected", "score": 0.1, "observed_subject": "unrelated",
+                }) as verify,
+                patch.object(generate_video, "FOOTAGE_MAX_ALTERNATE_ATTEMPTS", 0),
+            ):
+                asset, provenance = generate_video._fetch_video_asset(
+                    12,
+                    {"broll": "smartphone screen repair technician", "fallback": "", "beat": "A technician repairs a phone."},
+                    1920, 1080, set(), set(), set(), "horizontal",
+                    context_title="Phone repair",
+                )
+        self.assertIsNone(asset)
+        self.assertIsNone(provenance)
+        self.assertLessEqual(verify.call_count, generate_video.GEMINI_VISUAL_MAX_VERIFIES_PER_SCENE)
+        self.assertGreaterEqual(verify.call_count, 1)
+
 
 class VisualDuplicateGuardTests(unittest.TestCase):
     def setUp(self):
+        generate_video._reset_gemini_key_pool_state()
         self._footage_patches = [
             patch.object(generate_video, "_search_cache", {}),
             patch.object(generate_video, "_accepted_footage_sources", []),
@@ -5135,7 +5294,10 @@ class CoverageSourceManifestTests(unittest.TestCase):
         job = self._run_job()
         self.recover.assert_not_called()
         self.assertEqual(job["stock_sources"][:-1], original)
-        self.assertEqual(job["package"]["description"], "Description.")
+        self.assertEqual(
+            job["package"]["description"],
+            "Description.\n\nStock footage: Pexels.",
+        )
 
     def test_standard_renderer_writes_coverage_credits(self):
         self.duration = 4.0
