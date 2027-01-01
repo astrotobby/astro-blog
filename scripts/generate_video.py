@@ -171,14 +171,121 @@ def _strip_coverr_scene_style(value):
     return text[:match.start()].strip(" ,;-") if match else text
 
 
-def _coverr_search_query(primary, fallback=""):
-    """Turn verbose visual prompts into a concise, searchable real-footage query.
+_GENERIC_SINGLE_WORD_QUERIES = frozenset({
+    "exterior", "interior", "building", "office", "city", "urban", "street",
+    "person", "people", "work", "background", "scene", "video", "footage",
+    "technology", "business", "modern", "room", "screen", "computer",
+    "studio", "stage", "crowd", "news", "media", "data", "digital",
+})
 
-    Story headlines often add named entities and newsroom verbs ahead of the
-    actual B-roll brief. Coverr performs better with the concrete subject/action
-    at the end of each brief, not a 12-word editorial prompt containing camera
-    directions. Blend the tail of the primary and category-safe fallback while
-    retaining the story's actual visual subject.
+_STORY_ENTITY_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "over", "under",
+    "about", "after", "before", "between", "their", "there", "these", "those",
+    "would", "could", "should", "where", "which", "while", "when", "what", "why",
+    "how", "have", "been", "were", "will", "just", "more", "most", "some", "such",
+    "than", "then", "they", "them", "your", "ours", "only", "also", "very", "here",
+    "says", "said", "told", "makes", "made", "still", "even", "now", "today",
+    "new", "real", "story", "video", "report", "news", "update", "latest",
+})
+
+
+def _is_generic_single_word_query(query):
+    """Reject one-word generic fallback queries such as 'exterior'."""
+    tokens = [
+        tok for tok in re.findall(r"[a-z0-9]+", str(query or "").casefold())
+        if len(tok) >= 3 and tok not in _COVERR_QUERY_NOISE
+    ]
+    if len(tokens) < 2:
+        return True
+    return len(set(tokens) - _GENERIC_SINGLE_WORD_QUERIES) == 0
+
+
+def _extract_story_entities(meta, context_title=""):
+    """Extract concrete story entities (people, places, objects, topic keywords)."""
+    entities = set()
+    sources = [
+        str(context_title or ""),
+        str((meta or {}).get("topic_context") or ""),
+        str((meta or {}).get("beat") or ""),
+        str((meta or {}).get("broll") or ""),
+    ]
+    for text in sources:
+        for proper in re.findall(r"\b[A-Z][a-zA-Z0-9]{2,}\b", text):
+            low = proper.casefold()
+            if low not in _STORY_ENTITY_STOPWORDS and low not in _GENERIC_SINGLE_WORD_QUERIES:
+                entities.add(low)
+        for token in re.findall(r"[a-z0-9]+", text.casefold()):
+            if (
+                len(token) >= 4
+                and token not in _STORY_ENTITY_STOPWORDS
+                and token not in _COVERR_QUERY_NOISE
+                and token not in _GENERIC_SINGLE_WORD_QUERIES
+            ):
+                entities.add(token)
+    return entities
+
+
+def _story_fallback_multiword_query(meta, context_title=""):
+    """Build a multi-word story-specific fallback query instead of generic category words."""
+    ordered = []
+    for text in (
+        str(context_title or ""),
+        str((meta or {}).get("topic_context") or ""),
+        str((meta or {}).get("beat") or ""),
+    ):
+        for proper in re.findall(r"\b[A-Z][a-zA-Z0-9]{2,}\b", text):
+            low = proper.casefold()
+            if low not in _STORY_ENTITY_STOPWORDS and low not in _GENERIC_SINGLE_WORD_QUERIES and low not in ordered:
+                ordered.append(low)
+        for token in re.findall(r"[a-z0-9]+", text.casefold()):
+            if (
+                len(token) >= 4
+                and token not in _STORY_ENTITY_STOPWORDS
+                and token not in _COVERR_QUERY_NOISE
+                and token not in _GENERIC_SINGLE_WORD_QUERIES
+                and token not in ordered
+            ):
+                ordered.append(token)
+            if len(ordered) >= 4:
+                break
+        if len(ordered) >= 4:
+            break
+    if len(ordered) >= 2:
+        return " ".join(ordered[:4])
+    return "documentary newsroom editorial desk"
+
+
+def _score_candidate_relevance(candidate, meta, query="", context_title=""):
+    """Score a candidate clip's title, description, and tags against story entities."""
+    if not isinstance(candidate, dict):
+        return 0.0
+    tags_raw = candidate.get("tags") or []
+    if isinstance(tags_raw, (list, tuple, set)):
+        tags_text = " ".join(str(t) for t in tags_raw)
+    else:
+        tags_text = str(tags_raw)
+    meta_blob = " ".join(
+        str(candidate.get(key) or "")
+        for key in ("title", "description")
+    ) + " " + tags_text
+    clip_tokens = set(re.findall(r"[a-z0-9]+", meta_blob.casefold()))
+    if not clip_tokens:
+        return 0.0
+
+    story_entities = _extract_story_entities(meta, context_title)
+    query_terms = _footage_query_terms(query)
+    entity_hits = len(clip_tokens & story_entities)
+    query_hits = len(clip_tokens & query_terms)
+    score = (entity_hits * 3.0) + (query_hits * 2.0)
+    if entity_hits == 0 and query_hits == 0 and (story_entities or query_terms):
+        score -= 2.0
+    return score
+
+
+def _coverr_search_query(primary, fallback=""):
+    """Turn verbose visual prompts into a concise, searchable multi-word real-footage query.
+
+    Never collapses a query into a single generic word such as 'exterior'.
     """
     def core_terms(value):
         terms = []
@@ -192,19 +299,20 @@ def _coverr_search_query(primary, fallback=""):
 
     primary_terms = core_terms(primary)
     fallback_terms = core_terms(fallback)
-    # Keep the query focused on one concrete visual brief. Coverr search is
-    # less useful when the primary and category fallback are concatenated: its
-    # token matching can turn six otherwise relevant terms into an empty result.
-    # The caller tries the fallback as a second, separately cached query.
-    # Prefer three concrete tokens so phrases such as "data center servers"
-    # are not reduced to the empty catalogue query "center servers".
     selected = primary_terms[-3:] if len(primary_terms) >= 3 else (
         primary_terms[-2:] if len(primary_terms) >= 2 else fallback_terms[-3:] or fallback_terms[-2:]
     )
-    return " ".join(selected) or "computer work"
+    query = " ".join(selected)
+    if query and not _is_generic_single_word_query(query):
+        return query
+    fb_query = " ".join(fallback_terms[-3:]) if len(fallback_terms) >= 2 else ""
+    if fb_query and not _is_generic_single_word_query(fb_query):
+        return fb_query
+    return "software developer workstation"
+
 
 def _coverr_search_variants(primary, fallback=""):
-    """Return a bounded broadening sequence, from topic-specific to category-safe."""
+    """Return a bounded multi-word broadening sequence, never single generic words."""
     def core_terms(value):
         value = _strip_coverr_scene_style(value)
         return [
@@ -219,15 +327,16 @@ def _coverr_search_variants(primary, fallback=""):
         values.append(" ".join(primary_terms[-3:]))
     if len(primary_terms) >= 2:
         two_token = " ".join(primary_terms[-2:])
-        # Drop leftover fragments such as "center servers" or "arm factory"
-        # that burned Coverr requests and returned no catalogue matches.
         if primary_terms[-2] not in {"center", "arm", "modern"}:
             values.append(two_token)
-    if primary_terms:
-        values.append(primary_terms[-1])
-    if fallback_terms:
+    # Never emit a single generic tail word like 'exterior'.
+    if len(fallback_terms) >= 2:
         values.append(" ".join(fallback_terms[-3:]) if len(fallback_terms) >= 3 else " ".join(fallback_terms))
-    return list(dict.fromkeys(value for value in values if value))
+    filtered = [
+        value for value in dict.fromkeys(values)
+        if value and not _is_generic_single_word_query(value)
+    ]
+    return filtered
 
 
 
@@ -1384,9 +1493,12 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
     for query in scene_queries + contextual_queries:
         cleaned = str(query or "").strip()
         key = cleaned.casefold()
-        if cleaned and key not in seen_queries:
+        if cleaned and not _is_generic_single_word_query(cleaned) and key not in seen_queries:
             seen_queries.add(key)
             queries.append(cleaned)
+    if not queries:
+        story_fb = _story_fallback_multiword_query(meta, context_title or meta.get("topic_context", ""))
+        queries.append(story_fb)
     contextual_query_keys = {str(query).strip().casefold() for query in contextual_queries}
     for query_index, query in enumerate(queries):  # preserve subject-first order
         if time.monotonic() >= stock_deadline:
@@ -1477,7 +1589,16 @@ def _fetch_video_asset(index, meta, target_w, target_h, used_clips, used_creator
             if previous is None or candidate_score > previous_score:
                 unique_candidates[candidate_id] = candidate
         candidates = list(unique_candidates.values())
-        candidates.sort(key=lambda item: item.get("score") or 0, reverse=True)
+        for candidate in candidates:
+            rel = _score_candidate_relevance(
+                candidate, meta, query=query,
+                context_title=context_title or meta.get("topic_context", ""),
+            )
+            candidate["_entity_relevance"] = rel
+        candidates.sort(
+            key=lambda item: (float(item.get("_entity_relevance") or 0.0), float(item.get("score") or 0.0)),
+            reverse=True,
+        )
         # Never let a prolific but broken provider occupy all eight download
         # attempts. Interleave providers while retaining each provider's ranking.
         candidates = _interleave_video_candidates(candidates)
@@ -5870,6 +5991,90 @@ def master_voice(voice_path, tag=""):
     return voice_path
 
 
+def build_transition_sfx_timestamps(
+    scene_windows,
+    total_duration,
+    *,
+    max_accents=12,
+    min_gap_seconds=18.0,
+):
+    """Select subtle chapter/beat transition cut timestamps, avoiding hook & ending."""
+    if not scene_windows or total_duration <= 10.0:
+        return []
+    timestamps = []
+    last_t = -min_gap_seconds
+    for window in list(scene_windows)[1:]:
+        try:
+            start = float(window[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if start < 4.5 or start > float(total_duration) - 4.5:
+            continue
+        if start - last_t < float(min_gap_seconds):
+            continue
+        timestamps.append(round(start, 3))
+        last_t = start
+        if len(timestamps) >= max(1, int(max_accents)):
+            break
+    return timestamps
+
+
+def synthesize_transition_sfx_track(
+    timestamps,
+    total_duration,
+    out_path,
+    *,
+    volume=0.14,
+    sample_rate=48000,
+):
+    """Create a subtle, zero-dependency WAV track of soft air-whoosh transition cues."""
+    if not timestamps or total_duration <= 0:
+        return None
+    import math
+    import struct
+    import wave
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    total_samples = max(1, int(round(float(total_duration) * sample_rate)))
+    # Generate a compact 0.26s soft filtered riser/whoosh cue buffer.
+    cue_dur = 0.26
+    cue_len = int(round(cue_dur * sample_rate))
+    amp = max(0.01, min(0.35, float(volume))) * 32767.0
+    cue = []
+    for i in range(cue_len):
+        t = i / sample_rate
+        progress = i / max(1, cue_len - 1)
+        env = math.sin(math.pi * progress) ** 1.6
+        # Gentle rising harmonic sweep (180Hz -> 520Hz) for a clean, unobtrusive cut accent.
+        freq = 180.0 + 340.0 * progress
+        sample = env * (
+            0.65 * math.sin(2.0 * math.pi * freq * t)
+            + 0.35 * math.sin(2.0 * math.pi * (freq * 1.5) * t)
+        )
+        cue.append(int(max(-32767, min(32767, round(sample * amp)))))
+
+    # Sparse PCM assembly into a single mono 16-bit WAV file.
+    pcm = bytearray(total_samples * 2)
+    for ts in timestamps:
+        start_idx = int(round(float(ts) * sample_rate))
+        if start_idx < 0 or start_idx >= total_samples:
+            continue
+        end_idx = min(total_samples, start_idx + cue_len)
+        for j in range(end_idx - start_idx):
+            offset = (start_idx + j) * 2
+            existing = struct.unpack_from("<h", pcm, offset)[0]
+            mixed = max(-32767, min(32767, existing + cue[j]))
+            struct.pack_into("<h", pcm, offset, mixed)
+
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+    return out_path
+
+
 def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, scene_assets,
              hook_text, total_duration, grade=None, style_profile=None,
              scene_prompts=None, scene_windows=None):
@@ -5912,10 +6117,57 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
                 f"DIJITOL NOMAD style overlays failed; refusing an inconsistent style render: "
                 f"{type(style_error).__name__}: {str(style_error)[:180]}"
             ) from style_error
+    elif (
+        cfg.get("motion_cards", {}).get("enabled")
+        and cfg.get("motion_cards", {}).get("mode") == "overlay"
+        and scene_prompts
+        and scene_windows
+    ):
+        try:
+            import motion_cards
+            planned = motion_cards.plan_story_overlays(
+                list(scene_prompts),
+                list(scene_windows),
+                max_overlays=int(cfg.get("motion_cards", {}).get("max_stat_cards") or 6),
+            )
+            story_filters = motion_cards.build_story_overlay_filters(
+                planned, int(size["w"]), int(size["h"]), OUT
+            )
+            if story_filters:
+                video_chain.extend(story_filters)
+                log(f"Story-matched additive visual overlays enabled: {len(planned)} timed callout(s).")
+        except Exception as overlay_error:
+            log(f"Story overlay pass skipped ({type(overlay_error).__name__}: {str(overlay_error)[:140]})")
     filters = [f"[0:v]{','.join(video_chain)},format=yuv420p[vout]"]
 
+    sfx_track = None
+    if cfg.get("video", {}).get("transition_sfx") and scene_windows:
+        sfx_ts = build_transition_sfx_timestamps(scene_windows, total_duration)
+        if sfx_ts:
+            sfx_vol = float(cfg.get("video", {}).get("transition_sfx_volume", 0.14))
+            sfx_track = synthesize_transition_sfx_track(
+                sfx_ts, total_duration, OUT / f"transition_sfx_{size['w']}x{size['h']}.wav",
+                volume=sfx_vol,
+            )
+            if sfx_track:
+                inputs += ["-i", str(Path(sfx_track).resolve())]
+
     total = f"{total_duration:.3f}"
-    if music:
+    if music and sfx_track:
+        volume = cfg.get("video", {}).get("music_volume", 0.12)
+        fade_out = max(total_duration - 2.5, 0)
+        filters += [
+            f"[1:a]aresample=48000,apad,atrim=0:{total},asplit=3[vmain][vkey][vkey2]",
+            f"[2:a]aresample=48000,atrim=0:{total},highpass=f=50,"
+            f"equalizer=f=3000:t=q:w=1.5:g=-5,volume={volume},"
+            f"afade=t=in:d=1.2,afade=t=out:st={fade_out:.3f}:d=2.5[bg]",
+            "[bg][vkey]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=400[duck]",
+            f"[3:a]aresample=48000,atrim=0:{total}[sfxraw]",
+            "[sfxraw][vkey2]sidechaincompress=threshold=0.03:ratio=4:attack=15:release=250[sfxduck]",
+            "[vmain][duck][sfxduck]amix=inputs=3:duration=first:normalize=0,"
+            "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]",
+        ]
+    elif music:
         volume = cfg.get("video", {}).get("music_volume", 0.12)
         fade_out = max(total_duration - 2.5, 0)
         filters += [
@@ -5925,6 +6177,14 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
             f"afade=t=in:d=1.2,afade=t=out:st={fade_out:.3f}:d=2.5[bg]",
             "[bg][vkey]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=400[duck]",
             "[vmain][duck]amix=inputs=2:duration=first:normalize=0,"
+            "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]",
+        ]
+    elif sfx_track:
+        filters += [
+            f"[1:a]aresample=48000,apad,atrim=0:{total},asplit=2[vmain][vkey]",
+            f"[2:a]aresample=48000,atrim=0:{total}[sfxraw]",
+            "[sfxraw][vkey]sidechaincompress=threshold=0.03:ratio=4:attack=15:release=250[sfxduck]",
+            "[vmain][sfxduck]amix=inputs=2:duration=first:normalize=0,"
             "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]",
         ]
     else:
