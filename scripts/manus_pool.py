@@ -80,7 +80,8 @@ def select_relevant_source_excerpt(
     def terms(value: str) -> set[str]:
         return {
             token for token in re.findall(r"[a-z0-9][a-z0-9'-]*", str(value or "").casefold())
-            if len(token) >= 3 and token not in _SOURCE_EXCERPT_STOPWORDS
+            if (len(token) >= 3 or token in {"ai", "uk", "us", "eu", "ny", "tv"})
+            and token not in _SOURCE_EXCERPT_STOPWORDS
         }
 
     topic_terms = terms(f"{lead_title} {source_title}")
@@ -145,6 +146,8 @@ def select_relevant_source_excerpt(
             selected.append(item)
             used_chars += extra
 
+    if not selected:
+        return text[:limit]
     selected.sort(key=lambda item: item[0])
     excerpt = " ".join(item[1] for item in selected)
     return excerpt[:limit].rstrip()
@@ -1363,6 +1366,14 @@ class ManusPool:
             source_audit, "core_story_facts"
         )
         core_profile = _core_story_evidence_profile(core_story_facts)
+        print(
+            "Manus source audit profile: "
+            f"supported_facts={len(distinct_facts)}, "
+            f"core_facts={core_profile['unique_facts']}, "
+            f"independent_publishers={len(core_profile['publishers'])}, "
+            f"substantive_fulltext_publishers={len(core_profile['substantive_publishers'])}.",
+            flush=True,
+        )
 
         if len(distinct_facts) < 5 or not _core_evidence_passes(core_profile):
             print(
