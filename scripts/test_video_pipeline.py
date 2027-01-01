@@ -1019,7 +1019,7 @@ class FootageBriefTests(unittest.TestCase):
         )
         self.assertEqual(
             variants,
-            ["software developer laptop", "developer laptop", "laptop", "technology office team"],
+            ["software developer laptop", "developer laptop", "technology office team"],
         )
 
     def test_coverr_search_strips_truncated_scene_style_suffixes(self):
@@ -1035,7 +1035,7 @@ class FootageBriefTests(unittest.TestCase):
         self.assertEqual(generate_video._coverr_search_query(fallback), "ceremony trophy stage")
         self.assertEqual(
             generate_video._coverr_search_variants(broll, fallback),
-            ["arrivals press photographers", "press photographers", "photographers", "ceremony trophy stage"],
+            ["arrivals press photographers", "press photographers", "ceremony trophy stage"],
         )
         self.assertEqual(
             generate_video._coverr_search_query(
