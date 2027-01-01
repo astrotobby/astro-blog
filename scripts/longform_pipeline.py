@@ -4633,6 +4633,9 @@ def build_render_script(job_id,lead,sources,package,cfg,channel=None):
       "est_words":package["word_count"]}
     if channel == "digital_nomad":
         result["style_profile"] = "dijitol_nomad_animated_tech_explainer"
+    if channel:
+        # Tag the render script so footage history uses the rolling per-channel TTL.
+        result["channel"] = channel
     return result
 
 

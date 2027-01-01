@@ -60,8 +60,9 @@ MUSIC_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".flac"}
 FOOTAGE_CACHE_FILE = STATE / "footage_search_cache.json"
 FOOTAGE_CACHE_TTL_SECONDS = 24 * 60 * 60
 FOOTAGE_HISTORY_FILE = STATE / "footage_history.json"
-# Visual history is permanent: assets never expire and the registry is never truncated.
-FOOTAGE_HISTORY_DAYS = None
+# Cross-video visual exclusion uses a rolling TTL window (default 30 days per channel)
+# so stock providers do not starve to zero, while same-video uniqueness remains strict.
+FOOTAGE_HISTORY_DAYS = 30
 FOOTAGE_HISTORY_LIMIT = None
 VISUAL_PHASH_THRESHOLD = 5
 VISUAL_SCAN_FRAME_FRACTIONS = (0.08, 0.18, 0.28, 0.38, 0.50, 0.62, 0.72, 0.82, 0.92)
@@ -377,8 +378,45 @@ def _load_footage_history():
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
         raise RuntimeError("Global visual history has an invalid schema; refusing asset selection")
     items = raw["items"]
-    # Do not prune by age: a used visual stays blocked permanently.
     return [item for item in items if isinstance(item, dict) and item.get("id")]
+
+
+def _footage_history_ttl_days(default=None):
+    """Return the rolling cross-video exclusion window in days (None disables expiry)."""
+    raw = str(os.environ.get("LONGFORM_FOOTAGE_HISTORY_DAYS") or "").strip().casefold()
+    if raw in {"none", "permanent", "infinite", "0"}:
+        return None
+    if raw:
+        try:
+            days = float(raw)
+            return days if days > 0 else None
+        except ValueError:
+            pass
+    return FOOTAGE_HISTORY_DAYS if default is None else default
+
+
+def _active_footage_history(history, *, now=None, channel=None, max_age_days=None):
+    """Filter cross-video history to the rolling TTL window (per-channel when tagged)."""
+    ttl_days = _footage_history_ttl_days() if max_age_days is None else max_age_days
+    current_ts = time.time() if now is None else float(now)
+    cutoff = None if ttl_days is None else current_ts - (float(ttl_days) * 86400.0)
+    target_channel = str(channel or "").strip().casefold() or None
+    active = []
+    for item in history or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        item_channel = str(item.get("channel") or "").strip().casefold() or None
+        if target_channel and item_channel and item_channel != target_channel:
+            continue
+        if cutoff is not None:
+            try:
+                used_at = float(item.get("used_at", 0) or 0)
+            except (TypeError, ValueError):
+                used_at = 0.0
+            if used_at >= 1_000_000_000 and used_at < cutoff:
+                continue
+        active.append(item)
+    return active
 
 
 def _save_footage_history(items):
@@ -3914,17 +3952,19 @@ def _recover_unique_real_footage(index, prompt, target_w, target_h, slug, varian
 
 
 def fetch_scene_assets(script, cfg, variant):
-    """Fetch unique assets; reject repeats within a video and across both channels."""
+    """Fetch unique assets; enforce strict same-video uniqueness and rolling cross-video TTL."""
     target_size = cfg["video"][variant]
     target_w, target_h = target_size["w"], target_size["h"]
     post = script["post"]
     post_slug = post["slug"]
+    channel_tag = str((script or {}).get("channel") or (post or {}).get("channel") or "").strip().casefold() or None
     used_clips, used_creators = set(), set()
     history = _load_footage_history()
 
-    # No variant exception: once a visual has appeared in any rendered video,
-    # neither channel nor another aspect-ratio export may select it again.
-    applicable_history = list(history)
+    # Apply rolling TTL (default 30 days per channel) for cross-video exclusion so
+    # stock providers do not starve to zero, while keeping same-video uniqueness strict.
+    applicable_history = _active_footage_history(history, channel=channel_tag)
+    same_video_history = []
     recent_ids = {item["id"] for item in applicable_history}
     assets, provenance = [], []
     scene_count = len(script["scene_prompts"])
@@ -3955,11 +3995,52 @@ def fetch_scene_assets(script, cfg, variant):
                 )
                 if str(value or "").strip()
             ) or post_slug
-            asset, meta, source = _fetch_scene(
-                index, prompt, target_w, target_h, retry_slug,
-                hero_image, used_clips, used_creators, recent_ids, variant, context_title,
-                force_original=(attempt == VISUAL_SELECTION_ATTEMPTS - 1),
-            )
+            try:
+                asset, meta, source = _fetch_scene(
+                    index, prompt, target_w, target_h, retry_slug,
+                    hero_image, used_clips, used_creators, recent_ids, variant, context_title,
+                    force_original=(attempt == VISUAL_SELECTION_ATTEMPTS - 1),
+                )
+            except RuntimeError as exc:
+                if not (_longform_motion_required() and "has no sufficiently active unique real-world footage" in str(exc)):
+                    raise
+                recovered = _recover_unique_real_footage(
+                    index, prompt, target_w, target_h,
+                    f"{post_slug}-scene-{index}-ttl-recovery-{attempt}",
+                    variant, used_clips, used_creators, recent_ids,
+                    context_title, applicable_history,
+                )
+                if not recovered and recent_ids - used_clips:
+                    log(
+                        f"scene {index + 1}: stock providers returned 0 fresh candidates within the "
+                        "rolling history window; falling back to oldest previously used real-world "
+                        "footage while preserving strict same-video uniqueness"
+                    )
+                    same_video_ids = set(used_clips)
+                    recovered = _recover_unique_real_footage(
+                        index, prompt, target_w, target_h,
+                        f"{post_slug}-scene-{index}-oldest-fallback-{attempt}",
+                        variant, used_clips, used_creators, same_video_ids,
+                        context_title, same_video_history,
+                    )
+                    if not recovered:
+                        asset, meta, source = _fetch_scene(
+                            index, prompt, target_w, target_h, f"{retry_slug}-oldest",
+                            hero_image, used_clips, used_creators, same_video_ids, variant, context_title,
+                            force_original=False,
+                        )
+                    else:
+                        recovery_asset, recovery_meta, recovery_source, recovery_hashes = recovered
+                        meta = recovery_meta
+                        selected = (str(recovery_asset), meta, recovery_source, recovery_hashes, None, [])
+                        break
+                elif recovered:
+                    recovery_asset, recovery_meta, recovery_source, recovery_hashes = recovered
+                    meta = recovery_meta
+                    selected = (str(recovery_asset), meta, recovery_source, recovery_hashes, None, [])
+                    break
+                else:
+                    raise
             hashes = list((meta or {}).pop("_motion_hashes", []) or _visual_hashes(Path(asset)))
             duplicate = _find_visual_duplicate(hashes, applicable_history)
             if duplicate:
@@ -3994,6 +4075,18 @@ def fetch_scene_assets(script, cfg, variant):
                         variant, used_clips, used_creators, recent_ids,
                         context_title, applicable_history,
                     )
+                    if not recovered and recent_ids - used_clips:
+                        log(
+                            f"scene {index + 1}: broadened recovery found 0 fresh clips within the "
+                            "rolling window; falling back to oldest previously used real-world footage "
+                            "(same-video uniqueness preserved)"
+                        )
+                        recovered = _recover_unique_real_footage(
+                            index, prompt, target_w, target_h,
+                            f"{post_slug}-scene-{index}-motion-oldest-recovery",
+                            variant, used_clips, used_creators, set(used_clips),
+                            context_title, same_video_history,
+                        )
                     if recovered:
                         recovery_asset, recovery_meta, recovery_source, recovery_hashes = recovered
                         meta = recovery_meta
@@ -4077,13 +4170,17 @@ def fetch_scene_assets(script, cfg, variant):
             source_id = source.get("id")
             if source_id:
                 recent_ids.add(source_id)
-            applicable_history.append(_history_record(
+            new_record = _history_record(
                 source_id or f"visual:{hashes[0]}",
                 source.get("provider") or "stock-footage",
                 hashes,
                 slug=post_slug,
                 variant=variant,
-            ))
+            )
+            if channel_tag:
+                new_record["channel"] = channel_tag
+            applicable_history.append(new_record)
+            same_video_history.append(new_record)
         else:
             # Generated fallback images are first-class assets in the global ledger.
             # Record every scene, not only provider-backed stock, so an identical
@@ -4113,15 +4210,19 @@ def fetch_scene_assets(script, cfg, variant):
                     "title": f"Generated alternate scene {index + 1}",
                     "visual_hashes": alt_hashes,
                 })
-            applicable_history.append(_history_record(
+            alt_record = _history_record(
                 (alt_source or {}).get("id") or f"generated-image:{alt_hashes[0]}",
                 (alt_source or {}).get("provider") or "generated-image",
                 alt_hashes, slug=post_slug, variant=variant,
-            ))
+            )
+            if channel_tag:
+                alt_record["channel"] = channel_tag
+            applicable_history.append(alt_record)
+            same_video_history.append(alt_record)
 
-    # Save immediately after this master. The Actions cache persists it between
-    # the four daily runs for Astro Tobby and DIJITOL NOMAD.
-    _save_footage_history(applicable_history)
+    # Save immediately after this master, preserving historical records alongside
+    # newly selected assets (latest used_at wins on dedup).
+    _save_footage_history(list(history) + same_video_history)
     return assets, provenance
 
 # ---------- 3. Scene assembly ----------
@@ -4378,7 +4479,8 @@ def _strict_recovery_search_context(scene_assets, script, cfg, variant):
         for value in (post.get("title"), post.get("source_title"), post.get("description"))
         if str(value or "").strip()
     ) or post_slug
-    history = list(_load_footage_history())
+    channel_tag = str((script or {}).get("channel") or (post or {}).get("channel") or "").strip().casefold() or None
+    history = _active_footage_history(_load_footage_history(), channel=channel_tag)
     known_ids = {str(item.get("id")) for item in history if item.get("id")}
     for index, (asset, meta) in enumerate(scene_assets):
         for label, candidate in _strict_scene_clip_candidates(asset, meta):
