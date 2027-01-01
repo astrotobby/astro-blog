@@ -247,7 +247,11 @@ def post_youtube(render, cfg, dry, skip_main=False, skip_short=False):
                 try:
                     from thumbnail import set_thumbnail_for
                     _vid = _url.rstrip("/").split("/")[-1]
-                    out["youtube"]["thumbnail"] = set_thumbnail_for(yt, _vid, p["yt_title"])
+                    out["youtube"]["thumbnail"] = set_thumbnail_for(
+                        yt, _vid, p["yt_title"],
+                        visual_path=render.get("youtube_keyframe"),
+                        video_path=main_video,
+                    )
                     log("youtube thumbnail set for " + _vid)
                 except Exception as _te:  # noqa  (never let a thumbnail error break the upload)
                     log("youtube thumbnail failed: " + str(_te)[:200])

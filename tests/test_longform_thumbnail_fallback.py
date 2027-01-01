@@ -94,6 +94,8 @@ class LongformThumbnailFallbackTests(unittest.TestCase):
         for brand in ("astro tobby", "astrosignal", "ai-gems", "dijitol nomad"):
             self.assertNotIn(brand, lowered)
         self.assertIn("REVEAL", display)
+        self.assertGreaterEqual(len(display.split()), 2)
+        self.assertLessEqual(len(display.split()), 4)
 
 
 if __name__ == "__main__":
