@@ -569,8 +569,8 @@ def sentences(text: str):
     entities and symbol-soup survive upstream stripping in some posts — TTS would
     read them aloud ('pipe pipe dash dash') — so anything that isn't mostly prose
     is dropped here."""
-    text = (text.replace("&", "&").replace("&#39;", "'")
-                .replace(""", '"').replace("→", " ").replace("`", ""))
+    text = (text.replace("\x26amp;", "&").replace("\x26#39;", "'")
+                .replace("\x26quot;", '"').replace("→", " ").replace("`", ""))
     out = []
     for s in re.split(r"(?<=[.!?])\s+", text):
         s = " ".join(s.split())
