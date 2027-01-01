@@ -10,11 +10,15 @@
   "ref_slice_seconds": [66.70, 76.95],
   "ref_text": "I want it to be as charismatic as I am right now, as the way you can hear it. This voice is so confident and so charismatic. So I want you to use this voice.",
   "params": {
-    "speed": 1.10,
+    "speed": 1.12,
     "nfe_step": 48,
     "cfg_strength": 2.5,
     "seed": 42,
-    "remove_silence": false
+    "remove_silence": true
+  },
+  "pacing": {
+    "crossfade_seconds": 0.015,
+    "max_internal_pause_seconds": 0.16
   },
   "audio_filters": "none",
   "applies_to": [

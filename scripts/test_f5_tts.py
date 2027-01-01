@@ -55,13 +55,21 @@ class MasterVoiceConfigTests(unittest.TestCase):
             "I want it to be as charismatic as I am right now, as the way you can hear it. "
             "This voice is so confident and so charismatic. So I want you to use this voice.",
         )
-        self.assertEqual(settings["speed"], 1.10)
+        self.assertEqual(settings["speed"], 1.12)
         self.assertEqual(settings["nfe_step"], 48)
         self.assertEqual(settings["cfg_strength"], 2.5)
         self.assertEqual(settings["seed"], 42)
-        self.assertIs(settings["remove_silence"], False)
-        self.assertEqual(cfg["params"]["remove_silence"], False)
+        self.assertIs(settings["remove_silence"], True)
+        self.assertEqual(cfg["params"]["remove_silence"], True)
+        self.assertEqual(cfg["params"]["speed"], 1.12)
         self.assertEqual(cfg["audio_filters"], "none")
+        self.assertEqual(settings["crossfade_seconds"], 0.015)
+        self.assertEqual(settings["max_internal_pause_seconds"], 0.16)
+        self.assertEqual(cfg["pacing"]["crossfade_seconds"], 0.015)
+        self.assertEqual(cfg["pacing"]["max_internal_pause_seconds"], 0.16)
+        self.assertEqual(tts_f5.CROSSFADE_SECONDS, 0.015)
+        self.assertEqual(tts_f5.MAX_INTERNAL_PAUSE_SECONDS, 0.16)
+        self.assertEqual(tts_f5.DEFAULT_MAX_CHARS, 280)
         self.assertEqual(cfg["source_sha256"], tts_f5.SOURCE_SHA256)
         self.assertEqual(settings["ref_audio"], tts_f5.reference_audio_path())
 
@@ -91,6 +99,18 @@ class ChunkingAndCrossfadeTests(unittest.TestCase):
         self.assertEqual(" ".join(chunks).split(), text.split())
         self.assertTrue(all(chunk.endswith(".") for chunk in chunks))
 
+    def test_default_chunk_size_reduces_cpu_invocations_without_dropping_words(self):
+        sentence = (
+            "This narration sentence is long enough that two copies overflow a "
+            "220-character budget but still pack together at 280 characters."
+        )
+        text = " ".join([sentence] * 40)
+        compact = tts_f5.split_narration_chunks(text, max_chars=220)
+        widened = tts_f5.split_narration_chunks(text, max_chars=tts_f5.DEFAULT_MAX_CHARS)
+        self.assertLess(len(widened), len(compact))
+        self.assertEqual(" ".join(widened).split(), text.split())
+        self.assertTrue(all(len(chunk) <= tts_f5.DEFAULT_MAX_CHARS or " " not in chunk for chunk in widened))
+
     def test_crossfade_joins_chunks_without_dropping_duration_abruptly(self):
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -99,12 +119,99 @@ class ChunkingAndCrossfadeTests(unittest.TestCase):
             out = tmp_path / "joined.wav"
             _write_tone(first, seconds=0.50, value=2000)
             _write_tone(second, seconds=0.50, value=1000)
-            tts_f5.crossfade_wavs([first, second], out, fade_seconds=0.15)
+            tts_f5.crossfade_wavs([first, second], out, fade_seconds=0.015)
             with wave.open(str(out), "rb") as wav:
                 duration = wav.getnframes() / wav.getframerate()
-            # Two 0.50s clips with a 0.15s overlap should land near 0.85s.
-            self.assertGreater(duration, 0.80)
-            self.assertLess(duration, 0.90)
+            # Two 0.50s clips with a 0.015s overlap should land near 0.985s.
+            self.assertGreater(duration, 0.97)
+            self.assertLess(duration, 1.00)
+
+    def test_internal_dead_air_is_capped_at_160ms_without_voice_filters(self):
+        rate = 24000
+        speech = array("h", [1800] * int(rate * 0.20))
+        silence = array("h", [0] * int(rate * 0.50))
+        samples = array("h")
+        samples.extend(speech)
+        samples.extend(silence)
+        samples.extend(speech)
+        compressed = tts_f5.cap_internal_pauses(samples, rate)
+        duration = len(compressed) / rate
+        # 0.20 + 0.16 + 0.20 = 0.56s after compressing the 0.50s internal pause,
+        # minus the 15ms joins on either side of the kept pause.
+        self.assertGreater(duration, 0.50)
+        self.assertLess(duration, 0.58)
+        source = Path(tts_f5.__file__).read_text(encoding="utf-8")
+        cli_source = (ROOT / "scripts" / "f5_tts_cli.py").read_text(encoding="utf-8")
+        for blob in (source, cli_source):
+            lowered = blob.lower()
+            self.assertNotIn("rubberband=", lowered)
+            self.assertNotIn("asetrate=", lowered)
+            self.assertNotIn("atempo=", lowered)
+            self.assertNotIn("equalizer=", lowered)
+            self.assertNotIn("highpass=", lowered)
+            self.assertNotIn("af=", lowered)
+        self.assertIn("FORBIDDEN_VOICE_FILTERS", source)
+        self.assertEqual(tts_f5.approved_settings()["audio_filters"], "none")
+
+
+class F5CliRemoveSilenceTests(unittest.TestCase):
+    def test_cli_passes_remove_silence_through_to_engine_infer(self):
+        import f5_tts_cli
+
+        captured = {}
+
+        class FakeEngine:
+            def infer(self, **kwargs):
+                captured.update(kwargs)
+                path = Path(kwargs["file_wave"])
+                _write_tone(path, seconds=0.3)
+                return [0], 24000, None
+
+        fake_api = type(sys)("f5_tts.api")
+        fake_api.F5TTS = lambda model: FakeEngine()
+        fake_pkg = type(sys)("f5_tts")
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ref = tmp_path / "ref.wav"
+            _write_tone(ref, seconds=0.3)
+            with patch.dict(sys.modules, {"f5_tts": fake_pkg, "f5_tts.api": fake_api}):
+                written = f5_tts_cli.synthesize_chunks(
+                    ["A complete sentence for the master voice."],
+                    ref,
+                    tts_f5.APPROVED_REF_TEXT,
+                    tmp_path / "out",
+                    model="F5TTS_v1_Base",
+                    speed=1.12,
+                    nfe_step=48,
+                    cfg_strength=2.5,
+                    seed=42,
+                    remove_silence=True,
+                )
+        self.assertEqual(len(written), 1)
+        self.assertTrue(captured["remove_silence"])
+        self.assertEqual(captured["speed"], 1.12)
+        self.assertEqual(captured["nfe_step"], 48)
+        self.assertEqual(captured["cfg_strength"], 2.5)
+
+    def test_cli_rejects_remove_silence_false(self):
+        import f5_tts_cli
+
+        with TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "ref.wav"
+            _write_tone(ref, seconds=0.3)
+            with self.assertRaisesRegex(RuntimeError, "remove_silence=True"):
+                f5_tts_cli.synthesize_chunks(
+                    ["A complete sentence for the master voice."],
+                    ref,
+                    tts_f5.APPROVED_REF_TEXT,
+                    Path(tmp) / "out",
+                    model="F5TTS_v1_Base",
+                    speed=1.12,
+                    nfe_step=48,
+                    cfg_strength=2.5,
+                    seed=42,
+                    remove_silence=False,
+                )
 
 
 class NoFallbackGuaranteeTests(unittest.TestCase):
@@ -198,7 +305,9 @@ class NoFallbackGuaranteeTests(unittest.TestCase):
             def fake_writer(chunks, settings, work_dir):
                 self.assertEqual(settings["seed"], 42)
                 self.assertEqual(settings["nfe_step"], 48)
-                self.assertFalse(settings["remove_silence"])
+                self.assertTrue(settings["remove_silence"])
+                self.assertEqual(settings["speed"], 1.12)
+                self.assertEqual(settings["crossfade_seconds"], 0.015)
                 paths = []
                 for index, _chunk in enumerate(chunks, start=1):
                     path = Path(work_dir) / f"chunk_{index:04d}.wav"

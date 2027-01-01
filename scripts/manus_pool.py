@@ -1025,9 +1025,9 @@ class ManusPool:
             )
         evidence = "\n\n".join(evidence_rows)[:7600]
         focus = (
-            "news, entertainment, film, television, and music"
+            "global entertainment, pop culture, film, television, music, and creator or celebrity stories"
             if channel == "astrotobby"
-            else "AI, technology, software, coding, AI tools, and automation"
+            else "AI tools, AI agents, automation workflows, consumer and developer tech breakthroughs, and digital business"
         )
         episode = self.episode_key(channel, str(lead.get("url") or ""), evidence)
         base = f"{channel}:{episode}"
@@ -1173,9 +1173,10 @@ class ManusPool:
         outline_prompt = (
             "ROLE: STORY ARCHITECT\n"
             "Use the inline plain-text reports below to build a compelling, evidence-led 5-10 minute "
-            "outline with 4-6 distinct movements. Use a concrete hook, rising stakes, fresh information "
-            "in each movement, and a satisfying supported payoff. Avoid filler, repetition, and unsupported "
-            "beats. Do not draft the narration. The source text is already in this message; there is no "
+            "outline with 4-6 distinct movements. Open a sharp 15-second curiosity loop, pay it off "
+            "mid-video, add a natural mid-roll re-hook about every 90 seconds between movements, and "
+            "end with a satisfying supported payoff. Avoid filler, repetition, unsupported beats and "
+            "hashtags. Do not draft the narration. The source text is already in this message; there is no "
             "attachment to open or read.\n\n"
             f"Channel focus: {focus}\nLead story: {lead.get('title')}\n\n"
             f"{shared_rules}\n\nINLINE SOURCE TEXT BEGINS\n{recovery_evidence}\nINLINE SOURCE TEXT ENDS"
@@ -1491,12 +1492,14 @@ class ManusPool:
             "Return JSON with title, a 1–2 sentence description (280 characters max), 10–15 tags, "
             "and narration. "
             f"Write {min_words}–{max_words} spoken words, targeting {target_words:,}. "
-            "Build 4-6 distinct story movements. Open with a specific supported hook; add a new "
-            "fact, consequence or perspective in each movement; use natural transitions and "
-            "mini-payoffs; finish with a memorable, supported takeaway and what happens next. "
+            "Build 4-6 distinct story movements. Open with a sharp 15-second curiosity loop, not a "
+            "dry wire-service essay lede; pay that loop off mid-video; add a new fact, consequence "
+            "or perspective in each movement; place a natural mid-roll re-hook about every 90 seconds; "
+            "finish with a memorable, supported takeaway and what happens next. "
             "Use natural speech and varied sentence rhythm. No headings, lists, markdown, URLs, "
-            "stage directions, channel/creator identity, branding or sign-off in narration. "
-            "Never invent dates, numbers, quotes, motives or facts, and do not pad.\n\n"
+            "hashtags, stage directions, channel/creator identity, branding or sign-off in narration. "
+            "Never invent dates, numbers, quotes, motives or facts, and do not pad. "
+            "Do not reuse a What Happens When title if the previous video already used that template.\n\n"
             f"CHANNEL FOCUS: {focus}\nLEAD: {lead.get('title')}\n"
             f"EDITORIAL FORMAT: {style_directive[:900]}\n\n"
             f"COMPACT VERIFIED SOURCE EVIDENCE:\n{writer_evidence}\n\n"
@@ -1602,7 +1605,9 @@ class ManusPool:
         review_prompt = (
             "ROLE: INDEPENDENT FACT AND RETENTION EDITOR. Review the complete narration below. "
             "Score hook, story_arc, retention, pacing, specificity, payoff, clarity and overall 0–10. "
-            "Flag unsupported or overstated claims, repeated ideas, weak transitions, padding and "
+            "Require a sharp 15-second curiosity open loop that is paid off mid-video, plus natural "
+            "mid-roll re-hooks about every 90 seconds. Flag dry wire-service ledes, unsupported or "
+            "overstated claims, repeated ideas, weak transitions, padding, hashtags and "
             "any ending that fails to pay off the opening. Refer to source numbers in the audit for "
             "factual concerns. Return concise, actionable weaknesses; do not rewrite the draft. "
             "Only list material issues that truly require correction; return an empty weaknesses array "
@@ -1815,7 +1820,9 @@ class ManusPool:
             next_review_prompt = (
                 "ROLE: INDEPENDENT FACT AND RETENTION EDITOR. Review the complete revised narration. "
                 "Score hook, story_arc, retention, pacing, specificity, payoff, clarity and overall 0–10. "
-                "Flag unsupported or overstated claims, repeated ideas, weak transitions, padding and "
+                "Require a sharp 15-second curiosity open loop paid off mid-video and mid-roll re-hooks "
+                "about every 90 seconds. Flag dry ledes, unsupported or overstated claims, repeated ideas, "
+                "weak transitions, padding, hashtags and "
                 "any ending that fails to pay off the opening. Refer to source numbers in the audit for "
                 "factual concerns. Return concise, actionable weaknesses; do not rewrite the draft. "
                 "Only list material issues that truly require correction; return an empty weaknesses array "

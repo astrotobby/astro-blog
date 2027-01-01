@@ -30,9 +30,12 @@ class LongformEngagementTests(unittest.TestCase):
         self.assertEqual(result["overall"], 8.5)
         self.assertEqual(result["hook"], 8.0)
         prompt = generate.call_args.args[0]
-        self.assertIn("first 1-2 sentences", prompt)
+        self.assertIn("first 15 seconds", prompt)
+        self.assertIn("curiosity", prompt)
+        self.assertIn("90 seconds", prompt)
         self.assertIn("meaningful questions", prompt)
         self.assertIn("satisfying ending", prompt)
+        self.assertIn("hashtags are forbidden", prompt.lower())
 
     def test_long_engagement_review_preserves_hook_and_payoff_within_prompt_budget(self):
         response = {

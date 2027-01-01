@@ -1794,7 +1794,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         ]
         package = {"title": "Recovered story", "narration": "Approved narration"}
 
-        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None):
+        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None, **_kwargs):
             if broaden:
                 return recovered, sources
             raise RuntimeError("Primary scan found no three-publisher evidence bundle")
@@ -1820,7 +1820,7 @@ class NarrativeQualityRecoveryTests(unittest.TestCase):
         recovered_sources = [{"publisher": "Publisher A"}, {"publisher": "Publisher B"}, {"publisher": "Publisher C"}]
         package = {"title": "Recovered story", "narration": "Approved narration"}
 
-        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None):
+        def fake_discover(channel, used_titles, broaden=False, time_budget_seconds=None, **_kwargs):
             if not used_titles:
                 return first, [{"publisher": "Publisher Z"}]
             if broaden:
@@ -2991,7 +2991,15 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(pipeline.CHANNELS["astrotobby"]["channel_id"], "UCxndvpcFaVhN1bJxgWIjG_A")
         self.assertEqual(pipeline.CHANNELS["digital_nomad"]["channel_id"], "UCE_cklDludc6nkU1_4K6JzA")
         self.assertTrue(any("site:cnn.com" in q for q in queries))
-        self.assertTrue(any("site:bbc.com/news" in q and "site:bbc.co.uk/news" in q for q in queries))
+        self.assertTrue(any("entertainment-arts" in q for q in queries))
+        joined_queries = " ".join(queries).casefold()
+        self.assertNotIn("world or politics", joined_queries)
+        self.assertNotIn("kenya", joined_queries)
+        self.assertNotIn("nairobi", joined_queries)
+        gdelt = " ".join(pipeline.CHANNEL_GDELT_QUERIES["astrotobby"]).casefold()
+        self.assertNotRegex(gdelt, r"\bnfl\b")
+        self.assertNotIn("geopolit", gdelt)
+        self.assertIn("pop culture", gdelt)
         publishers = {name for name, _url in pipeline.CHANNEL_FEEDS["astrotobby"]}
         self.assertIn("The Guardian Culture", publishers)
         self.assertIn("BBC Entertainment & Arts", publishers)
@@ -3612,6 +3620,116 @@ class LLMGatewayFallbackTests(unittest.TestCase):
         }
         with patch.object(pipeline, "env", side_effect=lambda name, default=None: values.get(name, default)):
             self.assertTrue(pipeline._has_text_provider_configured())
+
+
+class ChannelNicheAndRetentionPromptTests(unittest.TestCase):
+    def test_astrotobby_queries_stay_on_entertainment_without_kenya_or_geopolitics(self):
+        blobs = []
+        blobs.extend(pipeline.CHANNELS["astrotobby"]["queries"])
+        blobs.extend(pipeline.CHANNEL_GDELT_QUERIES["astrotobby"])
+        blobs.extend(url for _name, url in pipeline.CHANNEL_FEEDS["astrotobby"])
+        joined = " ".join(blobs).casefold()
+        for banned in ("kenya", "kenyan", "nairobi", "world or politics", "geopolit"):
+            self.assertNotIn(banned, joined)
+        self.assertNotRegex(joined, r"\bnfl\b")
+        self.assertNotRegex(joined, r"\bnba\b")
+        self.assertTrue(pipeline._is_astrotobby_niche_story({
+            "title": "Zendaya confirms new film as box office race heats up",
+            "publisher": "Variety",
+        }))
+        self.assertFalse(pipeline._is_astrotobby_niche_story({
+            "title": "NATO leaders debate a new ceasefire after overnight airstrikes",
+            "publisher": "BBC",
+        }))
+        self.assertFalse(pipeline._channel_story_allowed(
+            "astrotobby",
+            {"title": "OpenAI releases a new ChatGPT model for developers", "publisher": "The Verge"},
+        ))
+
+    def test_digital_nomad_queries_cover_tools_agents_automation_and_digital_business(self):
+        joined = " ".join(
+            list(pipeline.CHANNELS["digital_nomad"]["queries"])
+            + list(pipeline.CHANNEL_GDELT_QUERIES["digital_nomad"])
+        ).casefold()
+        for required in ("ai tool", "ai agent", "automation", "developer", "digital business"):
+            self.assertIn(required, joined)
+        publishers = {name for name, _url in pipeline.CHANNEL_FEEDS["digital_nomad"]}
+        self.assertIn("TechCrunch", publishers)
+        self.assertIn("Engadget", publishers)
+
+    def test_digital_nomad_skips_consecutive_cybersecurity_breach_stories(self):
+        previous = ["Major ransomware data breach hits a hospital network"]
+        cyber = {"title": "Hackers exploit a zero-day in a popular VPN", "summary": "cybersecurity incident"}
+        tools = {"title": "New AI agent automates a developer workflow", "summary": "AI tools"}
+        self.assertFalse(pipeline._channel_story_allowed("digital_nomad", cyber, previous))
+        self.assertTrue(pipeline._channel_story_allowed("digital_nomad", tools, previous))
+        self.assertTrue(pipeline._channel_story_allowed("digital_nomad", cyber, ["A laptop chip breakthrough"]))
+
+    def test_what_happens_when_titles_are_not_repeated_back_to_back(self):
+        previous = ["What Happens When an AI Agent Gets Access to Email"]
+        rewritten = pipeline.rewrite_repeated_what_happens_when_title(
+            "What Happens When ChatGPT Controls a Real Inbox",
+            previous,
+        )
+        self.assertFalse(pipeline.title_uses_what_happens_when(rewritten))
+        kept = pipeline.rewrite_repeated_what_happens_when_title(
+            "What Happens When ChatGPT Controls a Real Inbox",
+            ["Inside a verified coding agent"],
+        )
+        self.assertTrue(pipeline.title_uses_what_happens_when(kept))
+
+    def test_package_contract_rejects_hashtags(self):
+        raw = json.dumps(_valid_package_payload(title="Verified story #AI"))
+        issues = pipeline.package_candidate_contract_issues(raw)
+        self.assertIn("hashtags are forbidden", issues)
+        self.assertFalse(pipeline.valid_package_candidate(raw))
+
+    def test_create_package_prompt_requires_retention_hooks_and_zero_hashtags(self):
+        captured = {}
+        narration = " ".join(["verified"] * 1200) + "."
+        response = json.dumps({
+            "title": "Verified technology story",
+            "description": "A sourced long-form report.",
+            "tags": ["technology", "news", "analysis"],
+            "narration": narration,
+        })
+        source = {
+            "publisher": "Example Publisher",
+            "published_at": "2026-11-19T00:00:00Z",
+            "title": "Primary report about the event",
+            "url": "https://news.example/report",
+            "article_text": "The verified report describes the event, the people involved and the documented timeline. " * 20,
+            "summary": "A corroborating summary.",
+        }
+
+        def fake_generate(prompt, *_args, **_kwargs):
+            captured["prompt"] = prompt
+            return response
+
+        review = {
+            "hook": 8.5, "story_arc": 8.5, "retention": 8.5, "pacing": 8.5,
+            "specificity": 8.5, "payoff": 8.5, "clarity": 8.5, "overall": 8.5,
+            "weaknesses": [],
+        }
+        with (
+            patch.object(pipeline.manus_pool.ManusPool, "is_configured", return_value=False),
+            patch.object(pipeline, "_has_text_provider_configured", return_value=True),
+            patch.object(pipeline, "_generate_text", side_effect=fake_generate),
+            patch.object(pipeline, "review_narrative_engagement", return_value=review),
+            patch.object(pipeline, "repair_narration_integrity", side_effect=lambda narration, *_args, **_kwargs: narration),
+        ):
+            pipeline.create_package(
+                "digital_nomad",
+                {"title": "Verified lead story", "url": "https://news.example/lead"},
+                [source],
+                previous_titles=["What Happens When an AI Agent Gets Access to Email"],
+            )
+        prompt = captured["prompt"]
+        self.assertIn("15-second curiosity loop", prompt)
+        self.assertIn("90 seconds", prompt)
+        self.assertIn("zero hashtags", prompt)
+        self.assertIn("What Happens When", prompt)
+        self.assertIn("AI tools, AI agents, automation workflows", prompt)
 
 
 if __name__ == "__main__":

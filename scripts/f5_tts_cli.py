@@ -8,12 +8,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
+
+APPROVED_SPEED = 1.12
+APPROVED_NFE_STEP = 48
+APPROVED_CFG_STRENGTH = 2.5
+APPROVED_SEED = 42
+APPROVED_REMOVE_SILENCE = True
 
 
 def _log(msg: str) -> None:
     print(f"[f5-tts] {msg}", file=sys.stderr, flush=True)
+
+
+def _configure_cpu_threads() -> int:
+    """Use every available CPU thread on hosted runners without spawning extra models."""
+    threads = max(1, int(os.cpu_count() or 1))
+    os.environ.setdefault("OMP_NUM_THREADS", str(threads))
+    os.environ.setdefault("MKL_NUM_THREADS", str(threads))
+    try:
+        import torch
+
+        torch.set_num_threads(threads)
+        interop = max(1, min(4, threads))
+        try:
+            torch.set_num_interop_threads(interop)
+        except RuntimeError:
+            pass
+    except Exception:
+        pass
+    return threads
 
 
 def _load_chunks(path: Path) -> list[str]:
@@ -42,8 +68,14 @@ def synthesize_chunks(
     seed: int,
     remove_silence: bool,
 ) -> list[Path]:
-    if remove_silence:
-        raise RuntimeError("Approved master voice requires remove_silence=False")
+    if not remove_silence:
+        raise RuntimeError("Approved master voice requires remove_silence=True")
+    if abs(float(speed) - APPROVED_SPEED) > 1e-9:
+        raise RuntimeError(f"Approved master voice requires speed={APPROVED_SPEED}")
+    if int(nfe_step) != APPROVED_NFE_STEP:
+        raise RuntimeError(f"Approved master voice requires nfe_step={APPROVED_NFE_STEP}")
+    if abs(float(cfg_strength) - APPROVED_CFG_STRENGTH) > 1e-9:
+        raise RuntimeError(f"Approved master voice requires cfg_strength={APPROVED_CFG_STRENGTH}")
     if not ref_audio.is_file():
         raise RuntimeError(f"F5-TTS reference audio is missing: {ref_audio}")
     if not (ref_text or "").strip():
@@ -51,7 +83,8 @@ def synthesize_chunks(
 
     from f5_tts.api import F5TTS
 
-    _log(f"loading model={model} device=auto")
+    threads = _configure_cpu_threads()
+    _log(f"loading model={model} device=auto cpu_threads={threads}")
     engine = F5TTS(model=model)
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -66,7 +99,7 @@ def synthesize_chunks(
             nfe_step=int(nfe_step),
             cfg_strength=float(cfg_strength),
             seed=int(seed),
-            remove_silence=False,
+            remove_silence=True,
             file_wave=str(out_wav),
         )
         if wav is None or not out_wav.is_file() or out_wav.stat().st_size < 1024:
@@ -82,11 +115,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref-text", required=True)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--model", default="F5TTS_v1_Base")
-    parser.add_argument("--speed", type=float, default=1.10)
-    parser.add_argument("--nfe-step", type=int, default=48)
-    parser.add_argument("--cfg-strength", type=float, default=2.5)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--remove-silence", action="store_true")
+    parser.add_argument("--speed", type=float, default=APPROVED_SPEED)
+    parser.add_argument("--nfe-step", type=int, default=APPROVED_NFE_STEP)
+    parser.add_argument("--cfg-strength", type=float, default=APPROVED_CFG_STRENGTH)
+    parser.add_argument("--seed", type=int, default=APPROVED_SEED)
+    parser.add_argument(
+        "--remove-silence",
+        action=argparse.BooleanOptionalAction,
+        default=APPROVED_REMOVE_SILENCE,
+    )
     args = parser.parse_args(argv)
 
     try:

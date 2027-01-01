@@ -18,7 +18,10 @@ class DigitalNomadStyleTests(unittest.TestCase):
     def test_profile_yaml_loads_and_preserves_channel_contract(self):
         profile = digital_nomad_style.load_profile()
         self.assertEqual(profile["profile_id"], "dijitol_nomad_animated_tech_explainer")
-        self.assertIn("artificial intelligence", profile["channel_niche"])
+        self.assertIn("AI tools", profile["channel_niche"])
+        self.assertIn("AI agents", profile["channel_niche"])
+        self.assertIn("automation workflows", profile["channel_niche"])
+        self.assertIn("digital business", profile["channel_niche"])
         self.assertEqual(profile["video_format"]["minimum_duration_seconds"], 300)
         self.assertEqual(profile["video_format"]["maximum_duration_seconds"], 600)
         self.assertTrue(any("en-US-AndrewNeural" in item for item in profile["visual_style"]["audio"]))
@@ -31,6 +34,8 @@ class DigitalNomadStyleTests(unittest.TestCase):
         self.assertIn("AI", directive)
         self.assertIn("never invent", directive.lower())
         self.assertIn("mini-payoff", directive)
+        self.assertIn("15-second curiosity", directive)
+        self.assertIn("90 seconds", directive)
         self.assertIn("5–10", directive)
 
     def test_overlays_are_sparse_and_created_only_for_usable_scenes(self):

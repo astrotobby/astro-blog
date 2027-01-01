@@ -79,13 +79,14 @@ STOP = set("what when where which who why how the a an and or of to in on for wi
 TRUSTED = ("reuters", "associated press", "ap news", "bbc", "cnn", "the verge", "techcrunch", "ars technica", "wired", "bloomberg", "cnbc", "hollywood reporter", "variety", "deadline", "billboard", "the guardian", "npr", "fortune", "engadget")
 CHANNELS = {
  "astrotobby": {"title":"Astro Tobby","owner":"goodlucktobby@gmail.com","channel_id":"UCxndvpcFaVhN1bJxgWIjG_A","category":"24","slots":("10:00","15:00","20:00"),"fresh":72,
-   "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity) when:3d','(box office OR movie OR TV series OR music industry) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:cnn.com (world OR politics OR US OR celebrity) when:7d','site:bbc.com/news OR site:bbc.co.uk/news (world OR entertainment OR film OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d',
-    'site:variety.com when:2d (film OR television OR music OR celebrity)',
+   "queries":['(entertainment OR film OR streaming OR television OR music OR celebrity OR "pop culture" OR creator OR YouTuber) when:3d','(box office OR movie OR "TV series" OR "music industry" OR album OR concert OR awards) when:3d','site:cnn.com (entertainment OR film OR streaming OR television OR music OR celebrity) when:7d','site:bbc.com/news/entertainment-arts OR site:bbc.co.uk/news/entertainment-arts when:7d',
+    'site:variety.com when:2d (film OR television OR music OR celebrity OR streaming)',
     'site:deadline.com when:2d (film OR television OR streaming OR music)',
     'site:hollywoodreporter.com when:2d (film OR television OR music OR celebrity)',
-    'site:npr.org when:2d (arts OR entertainment OR film OR television OR music)']},
+    'site:npr.org when:2d (arts OR entertainment OR film OR television OR music)',
+    'site:billboard.com when:3d (music OR album OR artist OR tour OR awards)']},
  "digital_nomad": {"title":"DIJITOL NOMAD","owner":"chanzera3@gmail.com","channel_id":"UCE_cklDludc6nkU1_4K6JzA","category":"28","slots":("12:00","18:00"),"fresh":168,
-   "queries":['("artificial intelligence" OR AI OR automation OR software OR technology OR developer) when:7d','("AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) when:7d']}
+   "queries":['("AI tool" OR "AI agent" OR "workflow automation" OR LLM OR "generative AI") when:7d','(developer OR software OR coding OR "open source" OR API OR "consumer tech") when:7d','(smartphone OR laptop OR chip OR semiconductor OR gadget OR "tech breakthrough") when:7d','(startup OR SaaS OR "digital business" OR ecommerce OR fintech OR creator economy) when:7d','(cybersecurity OR "data breach" OR ransomware) when:7d']}
 }
 
 CHANNEL_FEEDS = {
@@ -98,12 +99,15 @@ CHANNEL_FEEDS = {
   ("Deadline", "https://deadline.com/feed/"),
   ("The Hollywood Reporter", "https://www.hollywoodreporter.com/feed/"),
   ("NPR Arts & Entertainment", "https://feeds.npr.org/1008/rss.xml"),
+  ("Billboard", "https://www.billboard.com/feed/"),
  ],
  "digital_nomad": [
   ("BBC Technology", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
   ("The Guardian Technology", "https://www.theguardian.com/technology/rss"),
   ("The Verge", "https://www.theverge.com/rss/index.xml"),
   ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index"),
+  ("TechCrunch", "https://techcrunch.com/feed/"),
+  ("Engadget", "https://www.engadget.com/rss.xml"),
  ],
 }
 
@@ -112,15 +116,37 @@ CHANNEL_FEEDS = {
 # from its publisher and pass the full-text, freshness, and independent-source gates.
 CHANNEL_GDELT_QUERIES = {
  "astrotobby": (
-  '(film OR entertainment OR streaming OR television OR music OR celebrity OR "box office" OR "movie release" OR "TV series" OR awards OR album OR musician) sourcelang:english',
-  '(NFL OR NBA OR sports OR Netflix OR Disney OR streaming OR "Christmas Day") sourcelang:english',
-  '(celebrity OR music OR album OR awards OR television OR festival OR parade) sourcelang:english',
+  '(film OR entertainment OR streaming OR television OR music OR celebrity OR "box office" OR "movie release" OR "TV series" OR awards OR album OR musician OR "pop culture") sourcelang:english',
+  '(Netflix OR Disney OR HBO OR Hollywood OR "film festival" OR "streaming service" OR concert OR tour) sourcelang:english',
+  '(celebrity OR music OR album OR awards OR television OR festival OR YouTuber OR influencer OR creator) sourcelang:english',
  ),
  "digital_nomad": (
-  '("artificial intelligence" OR AI OR automation OR software OR technology OR developer OR "AI agent" OR "open source" OR LLM OR robotics OR cybersecurity OR cloud) sourcelang:english',
-  '(startup OR cybersecurity OR semiconductor OR robotics OR "data center" OR developer) sourcelang:english',
+  '("AI tool" OR "AI agent" OR "workflow automation" OR LLM OR "generative AI" OR "open source" OR developer) sourcelang:english',
+  '(smartphone OR laptop OR semiconductor OR gadget OR "consumer tech" OR startup OR SaaS OR "digital business") sourcelang:english',
+  '(cybersecurity OR "data breach" OR ransomware) sourcelang:english',
  ),
 }
+
+ASTROTOBBY_NICHE_PATTERN = re.compile(
+    r"\b(entertainment|film|movie|cinema|hollywood|box[\s-]?office|tv|television|series|"
+    r"streaming|netflix|disney|hulu|hbo|music|album|song|concert|tour|singer|rapper|"
+    r"celebrity|actor|actress|star|oscar|grammy|emmy|award|festival|pop culture|"
+    r"creator|youtuber|influencer|tiktoker|comedian)\b",
+    re.IGNORECASE,
+)
+ASTROTOBBY_OFF_NICHE_PATTERN = re.compile(
+    r"\b(geopolitic|invasion|airstrike|missile|ceasefire|nato|parliament|election|"
+    r"white house|congress|senate|ukraine|gaza|sanction|war in|warfare|"
+    r"artificial intelligence|chatgpt|openai|large language model|ai model)\b",
+    re.IGNORECASE,
+)
+DIGITAL_NOMAD_CYBER_PATTERN = re.compile(
+    r"\b(cybersecurity|cyber[\s-]?attack|data breach|ransomware|malware|zero[\s-]?day|"
+    r"hackers?|phishing|infosec)\b",
+    re.IGNORECASE,
+)
+WHAT_HAPPENS_WHEN_TITLE_PATTERN = re.compile(r"^\s*what happens when\b", re.IGNORECASE)
+KENYA_QUERY_PATTERN = re.compile(r"\b(kenya|kenyan|nairobi|mombasa)\b", re.IGNORECASE)
 
 
 ASTROTOBBY_YOUTUBE_REFERENCES = [
@@ -613,6 +639,87 @@ def _named_entity_pairs(title):
         for left, right in zip(words, words[1:])
     }
     return pairs - ignored
+
+
+def _story_text(item):
+    if isinstance(item, dict):
+        return " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "summary", "package_title", "topic_title")
+        )
+    return str(item or "")
+
+
+ASTROTOBBY_ENTERTAINMENT_PUBLISHERS = (
+    "variety", "deadline", "hollywood reporter", "billboard", "entertainment",
+    "rolling stone", "pitchfork", "nme",
+)
+
+
+def _is_astrotobby_niche_story(item):
+    """Keep Astro Tobby on entertainment, pop culture, film, TV, music and creator stories."""
+    text = _story_text(item)
+    if not text.strip():
+        return False
+    hard_off_niche = bool(re.search(
+        r"\b(war|invasion|missile|airstrike|election|parliament|geopolitic|ukraine|gaza|nato)\b",
+        text,
+        re.IGNORECASE,
+    ))
+    if hard_off_niche:
+        return False
+    if ASTROTOBBY_NICHE_PATTERN.search(text):
+        return True
+    publisher = ""
+    if isinstance(item, dict):
+        publisher = f"{item.get('publisher') or ''} {item.get('publisher_url') or ''} {item.get('url') or ''}"
+    publisher = publisher.casefold()
+    if any(name in publisher for name in ASTROTOBBY_ENTERTAINMENT_PUBLISHERS):
+        return not bool(ASTROTOBBY_OFF_NICHE_PATTERN.search(text))
+    return False
+
+
+def _is_digital_nomad_cyber_story(item):
+    return bool(DIGITAL_NOMAD_CYBER_PATTERN.search(_story_text(item)))
+
+
+def title_uses_what_happens_when(title):
+    return bool(WHAT_HAPPENS_WHEN_TITLE_PATTERN.search(str(title or "")))
+
+
+def _previous_digital_nomad_was_cyber(used_titles):
+    titles = [str(item or "").strip() for item in (used_titles or []) if str(item or "").strip()]
+    if not titles:
+        return False
+    return any(_is_digital_nomad_cyber_story(title) for title in titles[-2:])
+
+
+def _previous_title_used_what_happens_when(used_titles):
+    titles = [str(item or "").strip() for item in (used_titles or []) if str(item or "").strip()]
+    if not titles:
+        return False
+    return any(title_uses_what_happens_when(title) for title in titles[-2:])
+
+
+def _channel_story_allowed(channel, item, used_titles=None):
+    if channel == "astrotobby":
+        return _is_astrotobby_niche_story(item)
+    if channel == "digital_nomad" and _previous_digital_nomad_was_cyber(used_titles):
+        return not _is_digital_nomad_cyber_story(item)
+    return True
+
+
+def rewrite_repeated_what_happens_when_title(title, previous_titles=None):
+    """Ban back-to-back 'What Happens When...' titles on DIJITOL NOMAD."""
+    current = str(title or "").strip()
+    if not current or not title_uses_what_happens_when(current):
+        return current
+    if not _previous_title_used_what_happens_when(previous_titles):
+        return current
+    rewritten = WHAT_HAPPENS_WHEN_TITLE_PATTERN.sub("", current).strip(" :-–—,")
+    if rewritten:
+        rewritten = rewritten[0].upper() + rewritten[1:]
+    return rewritten or current
 
 
 def _matches_used_topic(title, used_titles, threshold=0.55):
@@ -1281,8 +1388,9 @@ DISCOVERY_BROADENED_CANDIDATE_LIMIT = 48
 ALTERNATE_DISCOVERY_TIME_BUDGET_SECONDS = 180
 
 
-def discover(channel, used_titles, broaden=False, time_budget_seconds=None):
+def discover(channel, used_titles, broaden=False, time_budget_seconds=None, previous_titles=None):
     profile=CHANNELS[channel]
+    published_titles = list(previous_titles if previous_titles is not None else used_titles or [])
     candidates={}
     source_rows=publisher_feeds(channel)
     if channel=="astrotobby":
@@ -1324,7 +1432,8 @@ def discover(channel, used_titles, broaden=False, time_budget_seconds=None):
     eligible=[row for row in ranked
               if _age(row)<=profile["fresh"]
               and not _matches_used_topic(row["title"],used_titles)
-              and not _is_expired_promotional_event(row)]
+              and not _is_expired_promotional_event(row)
+              and _channel_story_allowed(channel, row, published_titles)]
     if not eligible:
         raise RuntimeError(f"No fresh and unused {channel} story found")
 
@@ -1439,6 +1548,9 @@ def discover(channel, used_titles, broaden=False, time_budget_seconds=None):
         if _is_expired_promotional_event(lead):
             log(f"Skipping expired seasonal deal story: {lead.get('title','')}")
             continue
+        if not _channel_story_allowed(channel, lead, published_titles):
+            log(f"Skipping off-niche or consecutively repetitive {channel} story: {lead.get('title','')}")
+            continue
         if not _has_sufficient_longform_evidence(sources):
             # Broad feeds often contain only a one-line teaser. Add exact-headline
             # and entity/keyword RSS searches, then widen the independent bundle.
@@ -1475,6 +1587,9 @@ def discover(channel, used_titles, broaden=False, time_budget_seconds=None):
                     continue
                 if _is_expired_promotional_event(lead) or _age(lead)>profile["fresh"]:
                     log(f"Skipping promoted full-text lead because its event/article is stale: {lead.get('title','')}")
+                    continue
+                if not _channel_story_allowed(channel, lead, published_titles):
+                    log(f"Skipping promoted full-text lead because it is off-niche or consecutively repetitive: {lead.get('title','')}")
                     continue
                 lead_full_text = True
                 log(
@@ -2644,6 +2759,10 @@ def package_candidate_contract_issues(candidate):
         issues.append("missing title")
     if not description:
         issues.append("missing description")
+    if YOUTUBE_HASHTAG_PATTERN.search(title) or YOUTUBE_HASHTAG_PATTERN.search(description) or YOUTUBE_HASHTAG_PATTERN.search(narration):
+        issues.append("hashtags are forbidden")
+    if isinstance(tags, list) and any("#" in str(tag) for tag in tags):
+        issues.append("hashtags are forbidden")
     if isinstance(tags, str):
         tags = [part.strip() for part in tags.split(",") if part.strip()]
     if not isinstance(tags, list) or not tags:
@@ -2672,6 +2791,10 @@ def valid_package_candidate(candidate):
             return False
         if isinstance(tags, str):
             tags = [part.strip() for part in tags.split(",") if part.strip()]
+        if YOUTUBE_HASHTAG_PATTERN.search(title) or YOUTUBE_HASHTAG_PATTERN.search(description) or YOUTUBE_HASHTAG_PATTERN.search(narration):
+            return False
+        if isinstance(tags, list) and any("#" in str(tag) for tag in tags):
+            return False
         return bool(
             title
             and description
@@ -3594,12 +3717,15 @@ not factual correctness. Score every dimension from 1 to 10 and return ONLY vali
 }}
 
 Scoring guide:
-- hook: does the first 1-2 sentences create immediate curiosity, stakes, or a concrete surprise?
-  Penalize greetings, channel introductions, generic scene-setting, and slow starts.
+- hook: does the first 15 seconds open a sharp curiosity loop, stakes, or a concrete surprise
+  that the video later pays off? Penalize greetings, channel introductions, dry wire-service
+  essay ledes, generic scene-setting, and slow starts.
 - story_arc: does the narration move through a coherent beginning, development, complication,
   resolution and satisfying ending rather than a disconnected list?
 - retention: does each section earn the next minute with new information, meaningful questions,
-  reveals, consequences or useful examples, while paying off earlier curiosity?
+  reveals, consequences or useful examples, while paying off earlier curiosity? Require natural
+  mid-roll re-hooks about every 90 seconds between movements so watch time holds through the
+  5-10 minute runtime. The opening curiosity loop must be paid off mid-video, not only at the end.
 - pacing: are sentence lengths varied, transitions natural, and explanations tight without
   repetitive summaries, filler, clichés or long stretches of abstraction? Penalize dense
   academic or corporate phrasing, abrupt topic jumps, and press-release summaries.
@@ -3609,10 +3735,12 @@ Scoring guide:
 - clarity: can a general audience follow the terms, stakes and causal links on first listen?
 - overall: your honest total assessment; do not inflate the score.
 
-A strong result starts with the most compelling supported fact or consequence, gives the viewer
-a reason to stay, alternates explanation with concrete developments, uses natural transitions
-and delivers a clear final payoff. It feels like a polished documentary/explainer, not an AI
-essay or a bullet list being read aloud. Do not reward fake cliffhangers or manufactured drama.
+A strong result starts with a sharp 15-second curiosity open loop, gives the viewer
+a reason to stay, re-hooks about every 90 seconds between movements, alternates explanation
+with concrete developments, uses natural transitions and delivers a clear mid-video and final
+payoff. It feels like a polished documentary/explainer, not an AI essay, a dry wire-service
+lede, or a bullet list being read aloud. Do not reward fake cliffhangers or manufactured drama.
+Hashtags are forbidden in the title, description, tags and narration.
 A passing script must score at least 7.5 overall and at least 7.0 in every individual dimension.
 Do not hide a weak dimension behind a high average. Return up to six specific, non-redundant,
 priority-ordered weaknesses that a writer can directly fix.
@@ -3767,8 +3895,11 @@ TARGETED CRAFT FIXES:
 {chr(10).join('- ' + item for item in craft_rules)}
 
 Non-negotiable craft rules:
-- The first sentence must lead with the sharpest supported consequence or surprising fact, not a dry
-  comparison, generic scene-setting, or abstract statement. Put the stakes in the first 20 seconds.
+- Open with a sharp 15-second curiosity loop: the first sentences must create a specific unanswered
+  question or surprising supported consequence, not a dry wire-service essay lede, generic
+  scene-setting, or abstract statement. Pay that open loop off mid-video.
+- Between movements, add a natural mid-roll re-hook about every 90 seconds so the 5-10 minute
+  runtime keeps earning the next minute. Do not use hashtags anywhere.
 - Every paragraph must contribute a new fact, consequence, example, perspective, or necessary bridge.
   If it only restates the thesis, delete it.
 - Explain one idea at a time. Prefer short conversational sentences a narrator can say in one breath,
@@ -4443,7 +4574,7 @@ def _has_text_provider_configured():
     ))
 
 
-def create_package(channel,lead,sources):
+def create_package(channel,lead,sources, previous_titles=None):
     if not (
         _has_text_provider_configured()
         or manus_pool.ManusPool.is_configured()
@@ -4485,7 +4616,7 @@ def create_package(channel,lead,sources):
             ) from style_error
     prompt=f"""
 Channel: {profile['title']}
-Editorial focus: {'news, entertainment, film, television and music' if channel=='astrotobby' else 'AI, technology, software, coding, AI tools and automation'}
+Editorial focus: {'global entertainment, pop culture, film, television, music, and creator or celebrity stories' if channel=='astrotobby' else 'AI tools, AI agents, automation workflows, consumer and developer tech breakthroughs, and digital business'}
 Lead story: {lead['title']}
 Owner-supplied Astrotobby video and channel references (use only when directly relevant; these are metadata/link references, not transcripts):
 {editorial_references}
@@ -4494,7 +4625,8 @@ Source bundle:
 {chr(10).join(evidence)[:15000]}
 
 Return ONLY valid JSON: title, description, tags (array), narration (string).
-Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items.
+Title: compelling, accurate, <=95 characters. Description: exactly 1-2 short, natural sentences, maximum 280 characters total. Keep it brief and viewer-focused. Do not include source names, citations, references, footnotes, URLs, links, bibliography, hashtags, bullets or markdown in the description. Tags: 10-15 items. Use zero hashtags in the title, description, tags and narration.
+{"Do not reuse a What Happens When title template; the previous DIJITOL NOMAD video already used that pattern." if channel=="digital_nomad" and _previous_title_used_what_happens_when(previous_titles) else "Avoid repeating the same title template used by the previous video on this channel."}
 Narration must be {MIN_LONGFORM_WORDS:,}-{MAX_LONGFORM_WORDS-100:,} spoken words, target about {TARGET_LONGFORM_WORDS:,}, absolute minimum {MIN_LONGFORM_WORDS:,}.
 Never mention or display the creator's own channel or project identity:
 Astro Tobby, Astrotobby, Astrosignal, DIJITOL NOMAD, or AI-GEMS. Do not add a creator
@@ -4508,12 +4640,14 @@ when that creates a stronger narrative. Each movement must add new information o
 Do not repeat the same promise-versus-reality contrast, legal summary, background explanation, or thesis
 in multiple sections. Use only supplied evidence; never pad or invent. If evidence cannot support a detail,
 state the uncertainty naturally rather than guessing. Do not print movement names or headings in the narration.
-Make the opening 1-2 sentences arresting and specific: start with the most surprising supported fact, immediate consequence,
-or a compelling question the story can actually answer. No greeting, channel intro or generic "today we're looking at" opening.
+Open with a sharp 15-second curiosity loop: the first spoken sentences must create a specific unanswered question or
+surprising supported consequence that this episode can actually answer. No dry wire-service essay lede, greeting, channel
+intro or generic "today we're looking at" opening. Pay that opening loop off mid-video, not only in the closing line.
 Make the stakes understandable early. Each movement must add a new fact, consequence, example or perspective; use natural
-transitions and varied sentence rhythm. Sustain curiosity with meaningful questions and mini-payoffs roughly every 45-60 seconds,
-then resolve them. Avoid repeated summaries, filler, hype, artificial cliffhangers and bullet-list narration. End with a memorable
-takeaway and a concrete, source-supported "what happens next" insight.
+transitions and varied sentence rhythm. Between movements, place a natural mid-roll re-hook about every 90 seconds so the
+5-10 minute runtime keeps earning the next minute. Avoid repeated summaries, filler, hype, artificial cliffhangers and
+bullet-list narration. End with a memorable takeaway and a concrete, source-supported "what happens next" insight.
+Use strictly zero hashtags in the title, description, tags and spoken narration.
 Check every sentence and paragraph join for completeness. Never append a continuation after an unfinished clause; every sentence must have a grammatical ending, and every transition must read naturally when spoken aloud.
 Use multiple sources. Clearly distinguish facts from analysis. Do not invent information to fill length.
 No markdown headings, bullets, timecodes, stage directions or URLs in the spoken narration.
@@ -4720,12 +4854,17 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         + ", ".join(f"{key}={review[key]:.1f}/10" for key in (*ENGAGEMENT_DIMENSIONS, "overall"))
     )
     narration = strip_video_brand_names(narration)
+    narration = _strip_youtube_hashtags(narration)
     words = assert_longform_word_gate(narration, "Final packaged narration")
     final_integrity_issues = narration_integrity_issues(narration)
     if final_integrity_issues:
         raise NarrativeQualityGateError("Narration continuity gate failed: " + "; ".join(final_integrity_issues[:3]))
     title=strip_video_brand_names(re.sub(r"\s+"," ",str(data.get("title") or lead["title"])).strip())[:95]
+    title=_strip_youtube_hashtags(title)
+    if channel == "digital_nomad":
+        title = rewrite_repeated_what_happens_when_title(title, previous_titles)[:95]
     desc=strip_video_brand_names(str(data.get("description") or "").strip())
+    desc=_strip_youtube_hashtags(desc)
     # Keep YouTube descriptions concise and free of citations/source lists for both channels.
     # Research citations remain in the internal evidence and narration workflow, not the description.
     desc=re.sub(r"(?is)\n\s*(?:sources?(?: and further reading)?|references?|citations?|further reading)\s*:.*$", "", desc)
@@ -4740,7 +4879,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
         desc=desc[:280].rsplit(" ",1)[0].rstrip(" ,;:-") + "."
     raw_tags=data.get("tags") or []
     if isinstance(raw_tags,str): raw_tags=raw_tags.split(",")
-    tags=[re.sub(r"[^A-Za-z0-9]","",str(x).replace(" ",""))[:30] for x in raw_tags if str(x).strip()][:15]
+    tags=[re.sub(r"[^A-Za-z0-9]","",str(x).replace(" ", "").replace("#", ""))[:30] for x in raw_tags if str(x).strip()][:15]
     if not title or not desc or not tags: raise RuntimeError("Model omitted title, description or tags")
     promotion = None
     try:
@@ -4778,9 +4917,12 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
 
 
 
-def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGAGEMENT_MAX_TOPIC_ATTEMPTS):
+def create_quality_checked_package(
+    channel, used_titles, max_topic_attempts=ENGAGEMENT_MAX_TOPIC_ATTEMPTS, previous_titles=None
+):
     """Try another independently corroborated story when one story cannot clear editorial QA."""
     attempted_titles = list(used_titles or [])
+    published_titles = list(previous_titles if previous_titles is not None else used_titles or [])
     rejected_topics = []
     last_quality_error = None
     max_attempts = max(1, min(int(max_topic_attempts), 5))
@@ -4788,7 +4930,7 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
     for attempt in range(max_attempts):
         try:
             lead, sources = discover(
-                channel, attempted_titles, broaden=broaden_search
+                channel, attempted_titles, broaden=broaden_search, previous_titles=published_titles
             )
         except RuntimeError as discovery_error:
             if not broaden_search:
@@ -4801,7 +4943,7 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
                 )
                 try:
                     lead, sources = discover(
-                        channel, attempted_titles, broaden=True
+                        channel, attempted_titles, broaden=True, previous_titles=published_titles
                     )
                     broaden_search = True
                 except RuntimeError as broadened_error:
@@ -4825,7 +4967,7 @@ def create_quality_checked_package(channel, used_titles, max_topic_attempts=ENGA
             else:
                 raise
         try:
-            package = create_package(channel, lead, sources)
+            package = create_package(channel, lead, sources, previous_titles=published_titles)
             return lead, sources, package
         except (NarrativeQualityGateError, manus_pool.ManusQualityError) as exc:
             # A Manus quality rejection is a reason to reject this topic, not to
@@ -6247,8 +6389,23 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
                 f"{len(sources)} independently attributed sources; no LLM generation requested."
             )
         else:
-            previous=[x.get("title","") for x in ledger.get("recent_topics",[])]
-            lead,sources,package=create_quality_checked_package(channel,previous)
+            previous=[]
+            channel_previous=[]
+            for row in ledger.get("recent_topics",[]):
+                job_id = str(row.get("job_id") or "")
+                row_channel = str(row.get("channel") or "")
+                lead_title = str(row.get("title") or "")
+                package_title = str(row.get("package_title") or "")
+                previous.extend([title for title in (lead_title, package_title) if title])
+                belongs = (
+                    row_channel == channel
+                    or (not row_channel and (channel in job_id or not job_id))
+                )
+                if belongs:
+                    channel_previous.extend([title for title in (lead_title, package_title) if title])
+            lead,sources,package=create_quality_checked_package(
+                channel, previous, previous_titles=channel_previous or previous
+            )
         workflow_run_id = os.environ.get("GITHUB_RUN_ID", "")
         job.update({
             "workflow_run_id": workflow_run_id,
@@ -6274,7 +6431,13 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         jobs[key] = job
         if not any(x.get("job_id") == key for x in ledger.get("recent_topics", [])):
             recent = ledger.setdefault("recent_topics", [])
-            recent.append({"title": lead["title"], "job_id": key})
+            recent.append({
+                "title": lead["title"],
+                "package_title": package["title"],
+                "channel": channel,
+                "job_id": key,
+                "used_at": datetime.now(timezone.utc).isoformat(),
+            })
             ledger["recent_topics"] = recent[-120:]
         save_ledger(ledger, dry_run)
     if skip_render:
