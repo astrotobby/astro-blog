@@ -4389,6 +4389,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
             model,
             validator=valid_package_candidate,
             diagnoser=package_candidate_contract_issues,
+            response_schema=LONGFORM_PACKAGE_RESPONSE_SCHEMA,
         )
     data=parse_model_json(raw)
     narration=strip_video_brand_names(data.get("narration",""))
