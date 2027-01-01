@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/thumbnail.py"
+      - "tests/test_subject_thumbnails.py"
+      - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/test_longform_engagement_repair.py"
       - "tests/test_longform_research_quality.py"
       - "scripts/manus_pool.py"
@@ -40,6 +43,9 @@ on:
   pull_request:
     paths:
       - "scripts/longform_pipeline.py"
+      - "scripts/thumbnail.py"
+      - "tests/test_subject_thumbnails.py"
+      - "tests/test_longform_thumbnail_fallback.py"
       - "scripts/test_longform_engagement_repair.py"
       - "scripts/manus_pool.py"
       - "tests/test_longform_research_quality.py"
@@ -89,10 +95,20 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements-longform.txt
           python -m pip install --disable-pip-version-check "markdown-it-py==3.0.0" "python-frontmatter==1.1.0"
 
+      - name: Ensure FFmpeg is available for thumbnail frame extraction
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version >/dev/null
+          ffprobe -version >/dev/null
+
       - name: Compile changed Python modules
         run: |
           python -m py_compile scripts/manus_pool.py \
             scripts/longform_pipeline.py \
+            scripts/thumbnail.py \
             scripts/build_script.py \
             scripts/generate_video.py \
             scripts/tts_f5.py \
@@ -120,6 +136,11 @@ jobs:
 
       - name: Long-form source, scheduler and media tests
         run: python scripts/test_longform_pipeline.py
+
+      - name: Subject-driven YouTube thumbnail tests
+        run: python -m unittest discover -s tests -p "test_subject_thumbnails.py" -v
+      - name: Long-form thumbnail duplicate fallback tests
+        run: python -m unittest discover -s tests -p "test_longform_thumbnail_fallback.py" -v
 
       - name: Long-form engagement quality tests
         run: python -m unittest discover -s tests -p "test_longform_engagement.py" -v

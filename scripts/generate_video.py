@@ -6394,6 +6394,111 @@ def finalize(video_path, voice_path, word_timings, music, size, out_path, cfg, s
 
 # ---------- 5. Master variants ----------
 
+_THUMB_VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+_THUMB_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _story_visual_paths(scene_assets):
+    """Collect local opening/story visual files from renderer scene assets."""
+    paths = []
+    seen = set()
+    for item in scene_assets or []:
+        candidates = []
+        if isinstance(item, (list, tuple)) and item:
+            candidates.append(item[0])
+            meta = item[1] if len(item) > 1 else None
+            if isinstance(meta, dict) and meta.get("alt"):
+                candidates.append(meta.get("alt"))
+        elif item:
+            candidates.append(item)
+        for candidate in candidates:
+            path = Path(candidate)
+            key = str(path)
+            if key in seen or not path.is_file() or path.stat().st_size < 32:
+                continue
+            seen.add(key)
+            paths.append(path)
+    return paths
+
+
+def _sample_visual_frames(path, fractions=(0.18, 0.42, 0.68)):
+    """Return RGB frames from a still or moving story visual."""
+    from PIL import Image
+
+    path = Path(path)
+    suffix = path.suffix.lower()
+    frames = []
+    if suffix in _THUMB_IMAGE_SUFFIXES:
+        with Image.open(path) as image:
+            frames.append(image.convert("RGB"))
+        return frames
+    if suffix not in _THUMB_VIDEO_SUFFIXES:
+        return frames
+    duration = ffprobe_duration(path)
+    if duration <= 0:
+        return frames
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is required to extract a story keyframe")
+    for fraction in fractions:
+        timestamp = max(0.0, min(max(duration - 0.05, 0.0), duration * float(fraction)))
+        proc = subprocess.run(
+            [
+                ffmpeg, "-v", "error", "-ss", f"{timestamp:.3f}", "-i", str(path),
+                "-frames:v", "1", "-vf",
+                "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            ],
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        if proc.returncode != 0 or len(proc.stdout or b"") < 512:
+            continue
+        with Image.open(io.BytesIO(proc.stdout)) as frame:
+            frames.append(frame.convert("RGB"))
+    return frames
+
+
+def extract_story_keyframe(scene_assets=None, video_path=None, out_path=None, job_id="story"):
+    """Pick a high-contrast opening/story frame for the YouTube thumbnail.
+
+    Prefers real B-roll from the first scenes so the thumbnail shows the story
+    subject without burned-in captions. Falls back to the rendered master, then
+    returns None when no visual frame can be extracted.
+    """
+    from thumbnail import frame_subject_score
+
+    ranked = []
+    for index, path in enumerate(_story_visual_paths(scene_assets)[:6]):
+        try:
+            frames = _sample_visual_frames(path)
+        except Exception as exc:
+            log(f"story keyframe skipped for {path.name}: {str(exc)[:160]}")
+            continue
+        opening_bonus = max(0.0, 10.0 - index * 1.6)
+        for frame in frames:
+            ranked.append((frame_subject_score(frame) + opening_bonus, frame, str(path)))
+
+    if not ranked and video_path and Path(video_path).is_file():
+        try:
+            for frame in _sample_visual_frames(video_path, fractions=(0.12, 0.22, 0.35)):
+                ranked.append((frame_subject_score(frame), frame, str(video_path)))
+        except Exception as exc:
+            log(f"story keyframe master fallback failed: {str(exc)[:160]}")
+
+    if not ranked:
+        return None
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    _score, best, source = ranked[0]
+    destination = Path(out_path) if out_path else (OUT / f"story-keyframe-{job_id}.jpg")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    best.save(destination, "JPEG", quality=92, optimize=True)
+    log(f"Selected story keyframe from {Path(source).name} -> {destination.name}")
+    return destination
+
+
 def render_variant(name, narration, script, cfg, scene_assets, music):
     tag = "" if name == "vertical" else "_yt"
     render_started = time.monotonic()
@@ -6560,8 +6665,14 @@ def main():
         videos["horizontal"] = str(horizontal)
         asset_sources["horizontal"] = horizontal_sources
         youtube_sources = horizontal_sources
+        youtube_keyframe = extract_story_keyframe(
+            horizontal_assets, video_path=horizontal, job_id=script["post"].get("slug") or "youtube"
+        )
     else:
         horizontal_duration = None
+        youtube_keyframe = extract_story_keyframe(
+            vertical_assets, video_path=vertical, job_id=script["post"].get("slug") or "youtube"
+        )
 
     output = {
         "post": script["post"],
@@ -6572,6 +6683,8 @@ def main():
         "assets": asset_sources,
         "voice_provider": provider,
     }
+    if youtube_keyframe:
+        output["youtube_keyframe"] = str(youtube_keyframe)
     write_json("render.json", output)
     log(f"Render complete (voice: {provider}).")
 

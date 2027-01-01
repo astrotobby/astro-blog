@@ -14,6 +14,7 @@ from common import OUT, ROOT, env, load_config, log, parse_gemini_api_keys, writ
 import build_script
 import generate_video as renderer
 import manus_pool
+import thumbnail
 
 EAT = ZoneInfo("Africa/Nairobi")
 
@@ -5864,17 +5865,14 @@ def _select_unique_thumbnail_candidate(candidate_timestamps, render_candidate, p
 
 
 def _thumbnail_display_title(title):
-    """Return only the primary story idea, with no channel or project branding."""
-    clean_title = strip_video_brand_names(title)
-    primary_idea = re.split(r"\s+[—–|:]\s+", clean_title, maxsplit=1)[0].strip()
-    return " ".join(re.findall(r"[A-Za-z0-9$%']+", primary_idea.upper())[:7])
+    """Return a 2-4 word unbranded visual hook, never the full video title."""
+    return thumbnail.hook_phrase(strip_video_brand_names(title))
 
 
 
-def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_sources):
+def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_sources,
+                             scene_assets=None, keyframe_path=None):
     """Create a unique cinematic thumbnail, trying alternate frames without weakening no-repeat."""
-    from PIL import Image, ImageDraw, ImageFont
-
     duration = renderer.ffprobe_duration(video_path)
     if duration < 2:
         raise RuntimeError("Thumbnail generation requires a valid rendered video")
@@ -5888,47 +5886,47 @@ def build_cinematic_thumbnail(video_path, title, job_id, channel, current_scene_
     # excluded. Only the first non-duplicate candidate is added to the registry.
     current_ids = {str(item.get("id")) for item in current_scene_sources if item.get("id")}
     prior_video_history = [item for item in history if str(item.get("id") or "") not in current_ids]
+    hook = _thumbnail_display_title(title)
+    story_keyframe = Path(keyframe_path) if keyframe_path else None
+    if story_keyframe is None or not story_keyframe.is_file():
+        story_keyframe = renderer.extract_story_keyframe(
+            scene_assets, video_path=None, job_id=job_id
+        )
+    candidate_timestamps = _thumbnail_candidate_timestamps(duration, seed)
+    first_timestamp = candidate_timestamps[0]
 
     def render_candidate(timestamp):
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", f"{timestamp:.3f}", "-i", str(video_path),
-                "-frames:v", "1", "-vf",
-                "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1",
-                "-q:v", "2", str(frame),
-            ],
-            check=True,
-            timeout=120,
+        visual = None
+        source_video = video_path
+        # Prefer the curated opening/story keyframe on the first candidate so the
+        # thumbnail shows a real subject. Later timestamps keep the no-repeat search.
+        if (
+            story_keyframe
+            and story_keyframe.is_file()
+            and abs(float(timestamp) - float(first_timestamp)) < 0.001
+        ):
+            visual = story_keyframe
+            source_video = None
+        composed, meta = thumbnail.compose_thumbnail(
+            title,
+            visual_path=visual,
+            video_path=source_video,
+            output_path=thumb,
+            timestamp=timestamp,
+            hook=hook,
         )
-        image = Image.open(frame).convert("RGB")
-        if image.size != (1280, 720):
-            raise RuntimeError("Thumbnail frame has unexpected dimensions")
-        overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        for x in range(1280):
-            alpha = int(190 * max(0, 1 - x / 1280) ** 0.72)
-            draw.line((x, 0, x, 720), fill=(5, 9, 18, alpha))
-        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        # Thumbnails are deliberately unbranded: no channel name, logo,
-        # project label, watermark, or publisher stamp.
-        label = _thumbnail_display_title(title)
-        font = ImageFont.truetype(font_path, 66)
-        while draw.textbbox((0, 0), label, font=font, stroke_width=1)[2] > 900 and font.size > 38:
-            font = ImageFont.truetype(font_path, font.size - 3)
-        draw.text(
-            (64, 475), label, font=font, fill=(255, 255, 255, 255),
-            stroke_width=2, stroke_fill=(0, 0, 0, 220),
-        )
-        Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB").save(
-            thumb, "JPEG", quality=91, optimize=True,
-        )
-        if thumb.stat().st_size > 2_000_000:
+        if visual:
+            frame.write_bytes(Path(visual).read_bytes())
+        else:
+            thumbnail.extract_video_frame(video_path, timestamp, frame)
+        if composed.stat().st_size > 2_000_000:
             raise RuntimeError("Generated thumbnail exceeds YouTube's 2 MB limit")
-        return frame, thumb
+        if meta["width"] != 1280 or meta["height"] != 720:
+            raise RuntimeError("Thumbnail frame has unexpected dimensions")
+        return frame, composed
 
     selected_timestamp, frame, thumb, hashes = _select_unique_thumbnail_candidate(
-        _thumbnail_candidate_timestamps(duration, seed),
+        candidate_timestamps,
         render_candidate,
         prior_video_history,
     )
@@ -6423,7 +6421,11 @@ def run_job(channel,slot,target_date=None,dry_run=False,skip_render=False,publis
         )
     else:
         visual_audit=validate_visual_manifest(channel,key,len(script.get("scene_prompts") or []),stock_sources)
-    thumbnail_path,thumbnail_record=build_cinematic_thumbnail(Path(video),package["title"],key,channel,stock_sources)
+    story_keyframe = renderer.extract_story_keyframe(assets, video_path=Path(video), job_id=key)
+    thumbnail_path,thumbnail_record=build_cinematic_thumbnail(
+        Path(video),package["title"],key,channel,stock_sources,
+        scene_assets=assets, keyframe_path=story_keyframe,
+    )
     stock_sources.append(thumbnail_record)
     job.update({"status":"rendered","media":media,"visual_audit":visual_audit,"thumbnail_path":str(thumbnail_path),"voice_provider":voice,"stock_sources":stock_sources,
                 "rendered_at":datetime.now(timezone.utc).isoformat()})

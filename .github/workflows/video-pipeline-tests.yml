@@ -54,6 +54,9 @@ on:
       - "scripts/create_longform_social_release.py"
       - "scripts/test_longform_source_media_release.py"
       - "scripts/longform_pipeline.py"
+      - "scripts/thumbnail.py"
+      - "scripts/platforms.py"
+      - "tests/test_subject_thumbnails.py"
       - "scripts/local_image_backend.py"
       - "scripts/test_local_image_backend.py"
       - "scripts/prepare_local_image_backend.sh"
@@ -106,6 +109,9 @@ on:
       - "scripts/test_longform_source_media_release.py"
       - "scripts/setup_wav2lip.sh"
       - "scripts/longform_pipeline.py"
+      - "scripts/thumbnail.py"
+      - "scripts/platforms.py"
+      - "tests/test_subject_thumbnails.py"
       - "scripts/local_image_backend.py"
       - "scripts/test_local_image_backend.py"
       - "scripts/prepare_local_image_backend.sh"
@@ -271,6 +277,8 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_musetalk_output_relay.py' -v
       - name: Test long-form thumbnail duplicate fallback
         run: python -m unittest discover -s tests -p 'test_longform_thumbnail_fallback.py' -v
+      - name: Test subject-driven high-CTR YouTube thumbnails
+        run: python -m unittest discover -s tests -p 'test_subject_thumbnails.py' -v
       - name: Test permanent long-form source media release and checksum manifest
         run: python -m unittest scripts.test_longform_source_media_release -v
       - name: Test narration engagement and unbranded video copy
