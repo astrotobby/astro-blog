@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import base64
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import hashlib
 import io
 import json
@@ -2679,7 +2680,29 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
                 if not transient:
                     raise
                 if attempt < attempts - 1:
-                    delay = min(8.0, 2.0 * (2 ** attempt))
+                    retry_after = getattr(
+                        getattr(exc, "response", None), "headers", {}
+                    ).get("Retry-After")
+                    delay = None
+                    if retry_after:
+                        try:
+                            delay = float(retry_after)
+                        except (TypeError, ValueError):
+                            try:
+                                retry_at = parsedate_to_datetime(str(retry_after))
+                                if retry_at.tzinfo is None:
+                                    retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
+                                delay = (
+                                    retry_at.astimezone(dt.timezone.utc)
+                                    - dt.datetime.now(dt.timezone.utc)
+                                ).total_seconds()
+                            except (TypeError, ValueError, OverflowError):
+                                delay = None
+                    # Respect Gemini's server-provided backoff up to a bounded
+                    # ceiling; otherwise use short exponential retry spacing.
+                    if delay is None:
+                        delay = min(30.0, 2.0 * (2 ** attempt))
+                    delay = min(60.0, max(1.0, delay))
                     log(
                         f"Gemini visual verifier {model} temporarily unavailable "
                         f"(HTTP {status or type(exc).__name__}); retry {attempt + 1}/{attempts - 1} "
