@@ -2456,6 +2456,37 @@ def _generate_with_anthropic_api(prompt, system, model):
 
 
 MIN_PACKAGE_CANDIDATE_NARRATION_WORDS = 200
+LONGFORM_PACKAGE_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "narration": {"type": "string"},
+    },
+    "required": ["title", "description", "tags", "narration"],
+}
+ENGAGEMENT_REVIEW_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "hook": {"type": "number"},
+        "story_arc": {"type": "number"},
+        "retention": {"type": "number"},
+        "pacing": {"type": "number"},
+        "specificity": {"type": "number"},
+        "payoff": {"type": "number"},
+        "clarity": {"type": "number"},
+        "overall": {"type": "number"},
+        "weaknesses": {"type": "array", "items": {"type": "string"}},
+        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
+        "repeated_ideas": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "hook", "story_arc", "retention", "pacing", "specificity",
+        "payoff", "clarity", "overall", "weaknesses", "unsupported_claims",
+        "repeated_ideas",
+    ],
+}
 _PROVIDER_OUTPUT_REPAIR_MAX_CHARS = 250_000
 _LAST_STAGE_CONTRACT_REJECTION = ""
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -2839,6 +2870,7 @@ def _generate_text(
     diagnoser=None,
     prefer_fallback=False,
     provider_order=None,
+    response_schema=None,
 ):
     """Route a script stage through a coordinated pool and validate before accepting it.
 
@@ -2873,9 +2905,17 @@ def _generate_text(
 
         def call_gemini(model_id, attempts=GEMINI_MAX_ATTEMPTS):
             last_error = None
+            generation_config = {"maxOutputTokens": 11000}
+            if response_schema:
+                # Structured output makes the requested stage contract explicit.
+                # The post-generation validator remains authoritative.
+                generation_config.update({
+                    "responseMimeType": "application/json",
+                    "responseJsonSchema": response_schema,
+                })
             request_body = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 11000},
+                "generationConfig": generation_config,
             }
             if system:
                 request_body["systemInstruction"] = {"parts": [{"text": system}]}
@@ -3411,6 +3451,7 @@ Narration:
         validator=valid_scorecard,
         prefer_fallback=True,
         provider_order=SCRIPT_REVIEW_PROVIDER_ORDER,
+        response_schema=ENGAGEMENT_REVIEW_RESPONSE_SCHEMA,
     )
     data = parse_model_json(raw)
     scores = {}
@@ -4342,6 +4383,7 @@ No markdown headings, bullets, timecodes, stage directions or URLs in the spoken
                 model,
                 validator=valid_package_candidate,
                 diagnoser=package_candidate_contract_issues,
+                response_schema=LONGFORM_PACKAGE_RESPONSE_SCHEMA,
             )
     else:
         raw = _generate_text(
