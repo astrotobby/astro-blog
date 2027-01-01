@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import base64
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import hashlib
 import io
 import json
@@ -32,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -2570,6 +2572,34 @@ def _parse_visual_match_json(value: str) -> dict:
 
 
 _VISUAL_MATCH_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+# A single production video can require dozens of scene verdicts. Keep calls
+# below common free-tier RPM ceilings by default, while allowing project-specific
+# tuning from the workflow environment.
+GEMINI_VISUAL_MIN_INTERVAL_SECONDS = 6.0
+_GEMINI_VISUAL_REQUEST_LOCK = threading.Lock()
+_GEMINI_VISUAL_LAST_REQUEST_AT = 0.0
+
+
+def _wait_for_gemini_visual_request_slot() -> None:
+    """Serialize scene-verifier requests with a configurable minimum spacing."""
+    global _GEMINI_VISUAL_LAST_REQUEST_AT
+    try:
+        interval = float(
+            env("GEMINI_VISUAL_MIN_INTERVAL_SECONDS")
+            or GEMINI_VISUAL_MIN_INTERVAL_SECONDS
+        )
+    except (TypeError, ValueError):
+        interval = GEMINI_VISUAL_MIN_INTERVAL_SECONDS
+    interval = min(60.0, max(0.0, interval))
+    if interval <= 0:
+        return
+    with _GEMINI_VISUAL_REQUEST_LOCK:
+        now = time.monotonic()
+        remaining = (_GEMINI_VISUAL_LAST_REQUEST_AT + interval) - now
+        if remaining > 0:
+            time.sleep(remaining)
+            now = time.monotonic()
+        _GEMINI_VISUAL_LAST_REQUEST_AT = now
 
 
 def _scene_visual_match_models(primary: str) -> list[str]:
@@ -2641,6 +2671,7 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
         }
         for attempt in range(attempts):
             try:
+                _wait_for_gemini_visual_request_slot()
                 response = requests.post(
                     url,
                     headers=headers,
@@ -2679,7 +2710,29 @@ def _post_scene_visual_match_request(api_key: str, primary: str, parts: list) ->
                 if not transient:
                     raise
                 if attempt < attempts - 1:
-                    delay = min(8.0, 2.0 * (2 ** attempt))
+                    retry_after = getattr(
+                        getattr(exc, "response", None), "headers", {}
+                    ).get("Retry-After")
+                    delay = None
+                    if retry_after:
+                        try:
+                            delay = float(retry_after)
+                        except (TypeError, ValueError):
+                            try:
+                                retry_at = parsedate_to_datetime(str(retry_after))
+                                if retry_at.tzinfo is None:
+                                    retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
+                                delay = (
+                                    retry_at.astimezone(dt.timezone.utc)
+                                    - dt.datetime.now(dt.timezone.utc)
+                                ).total_seconds()
+                            except (TypeError, ValueError, OverflowError):
+                                delay = None
+                    # Respect Gemini's server-provided backoff up to a bounded
+                    # ceiling; otherwise use short exponential retry spacing.
+                    if delay is None:
+                        delay = min(30.0, 2.0 * (2 ** attempt))
+                    delay = min(60.0, max(1.0, delay))
                     log(
                         f"Gemini visual verifier {model} temporarily unavailable "
                         f"(HTTP {status or type(exc).__name__}); retry {attempt + 1}/{attempts - 1} "
