@@ -1843,7 +1843,7 @@ class FootageBriefTests(unittest.TestCase):
     def test_commons_cc_by_attribution_compacts_license_links_and_preserves_every_work(self):
         sources = [
             {
-                "id": f"wikimedia-commons-video:credit-{index}",
+                "id": f"wikimedia-commons-video:{90000 + index}",
                 "provider": "Wikimedia Commons Video",
                 "title": f"Documentary server room operation, camera angle {index}.webm",
                 "creator": f"Camera operator {index}",
@@ -1891,7 +1891,7 @@ class FootageBriefTests(unittest.TestCase):
             title, creator = base[index % len(base)]
             name = title if index < len(base) else "Copy %d %s" % (index, title)
             sources.append({
-                "id": "wikimedia-commons-video:heavy-%d" % index,
+                "id": "wikimedia-commons-video:%d" % (910000 + index),
                 "provider": "Wikimedia Commons Video",
                 "title": name,
                 "creator": creator,
@@ -1910,7 +1910,7 @@ class FootageBriefTests(unittest.TestCase):
         for source in sources:
             self.assertIn(source["creator"], description)
             self.assertIn(
-                source["source_url"].removeprefix("https://commons.wikimedia.org/wiki/"),
+                f"https://commons.wikimedia.org/w/index.php?curid={910000 + sources.index(source)}",
                 description,
             )
         # Reruns rebuild the same bounded description.
@@ -1997,7 +1997,7 @@ class FootageBriefTests(unittest.TestCase):
         sources = []
         for index in range(164):
             sources.append({
-                "id": f"wikimedia-commons-video:overflow-{index}",
+                "id": f"wikimedia-commons-video:{920000 + index}",
                 "provider": "Wikimedia Commons Video",
                 "title": f"Documentary laboratory process camera angle {index}.webm",
                 "creator": f"Camera operator {index}",
