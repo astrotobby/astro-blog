@@ -1919,6 +1919,65 @@ class FootageBriefTests(unittest.TestCase):
             description,
         )
 
+    def test_cc_by_compacts_long_commons_paths_to_page_ids_without_omitting_works(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:{720000 + index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Very long documentary source recording title {index} " + ("camera footage " * 5),
+                "creator": "Documentary Camera Collective",
+                "source_url": (
+                    "https://commons.wikimedia.org/wiki/File:"
+                    + ("Very_long_documentary_source_recording_camera_footage_" * 2)
+                    + f"{index}.webm"
+                ),
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(1, 46)
+        ]
+        result = longform_pipeline.add_coverr_attribution(
+            {"title": "Page ID compact", "description": "A concise documentary description."},
+            sources,
+        )
+        description = result["description"]
+        self.assertLessEqual(len(description.encode("utf-8")), 4900)
+        self.assertIn("CC BY 4.0", description)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", description)
+        self.assertIn("Changes: trimmed and converted for this video.", description)
+        self.assertIn("Documentary Camera Collective", description)
+        for index in range(1, 46):
+            self.assertIn(
+                f"https://commons.wikimedia.org/w/index.php?curid={720000 + index}",
+                description,
+            )
+        self.assertNotIn("Additional CC BY footage", description)
+        self.assertEqual(
+            longform_pipeline.add_coverr_attribution(result, sources)["description"],
+            description,
+        )
+
+    def test_cc_by_never_silently_drops_sources_when_even_page_ids_exceed_budget(self):
+        sources = [
+            {
+                "id": f"wikimedia-commons-video:{800000 + index}",
+                "provider": "Wikimedia Commons Video",
+                "title": f"Clip {index}",
+                "creator": f"Creator {index}",
+                "source_url": f"https://commons.wikimedia.org/wiki/File:Clip_{index}.webm",
+                "license": "by",
+                "license_version": "CC BY 4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            }
+            for index in range(150)
+        ]
+        with self.assertRaisesRegex(RuntimeError, "No work was omitted"):
+            longform_pipeline.add_coverr_attribution(
+                {"title": "Too many sources", "description": "Description."},
+                sources,
+            )
+
     def test_long_description_without_cc_by_credits_is_shortened_not_failed(self):
         package = {"title": "Long", "description": "word " * 1300}
         result = longform_pipeline.add_coverr_attribution(
